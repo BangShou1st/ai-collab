@@ -37,4 +37,9 @@ public final class Ed25519InternalTokenProvider implements InternalTokenProvider
     public String indexAdminToken() {
         return issuer.issueIndexAdminToken();
     }
+
+    @Override
+    public String agentRunToken(UUID runId, long epoch, UUID userId, UUID projectId) {
+        return issuer.issueAgentRunToken(runId, epoch, userId, projectId);
+    }
 }

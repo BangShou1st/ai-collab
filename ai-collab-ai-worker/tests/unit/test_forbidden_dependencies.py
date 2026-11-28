@@ -105,7 +105,22 @@ P1_ALLOWED: frozenset[str] = frozenset(
 # 不放行 Alembic / SQLAlchemy / asyncpg / psycopg2 / pgvector 包；"数据库客户端"前缀保持不变。
 P2_ALLOWED: frozenset[str] = frozenset({"psycopg", "psycopg-binary", "psycopg-pool"})
 
-ALLOWED: frozenset[str] = P1_ALLOWED | P2_ALLOWED
+# P4 契约（docs/design/p4-agent-contract-2026-11-28.md §0/§4.2/§8.3）：Agent 推理循环迁
+# LangGraph。仍按包名**精确**放行（不放宽 "langgraph" 前缀）：langgraph 及其 checkpoint
+# postgres saver 与必然带入的 checkpoint 内核、prebuilt、SDK 与 ormsgpack 序列化层；
+# 其余 langgraph-* 分发（api/cli/dev 等）与 alembic/sqlalchemy/pgvector/numpy 仍然命中。
+P4_ALLOWED: frozenset[str] = frozenset(
+    {
+        "langgraph",
+        "langgraph-checkpoint",
+        "langgraph-checkpoint-postgres",
+        "langgraph-prebuilt",
+        "langgraph-sdk",
+        "ormsgpack",
+    }
+)
+
+ALLOWED: frozenset[str] = P1_ALLOWED | P2_ALLOWED | P4_ALLOWED
 
 
 def find_violations(names: Iterable[str]) -> list[tuple[str, str]]:
@@ -223,7 +238,8 @@ def test_guard_itself_detects_representative_forbidden_packages() -> None:
     forbidden = [
         "langchain",
         "langchain-community",
-        "langgraph",
+        "langgraph-api",
+        "langgraph-cli",
         "llama-index-core",
         "psycopg2-binary",
         "botocore",
@@ -255,6 +271,25 @@ def test_p2_allowlist_is_exactly_psycopg3() -> None:
     assert {"psycopg", "psycopg-binary", "psycopg-pool"} == P2_ALLOWED
     still_forbidden = ["psycopg2", "psycopg2-binary", "asyncpg", "sqlalchemy", "psycopg-c"]
     assert {name for name, _family in find_violations(still_forbidden)} == set(still_forbidden)
+
+
+def test_p4_allowlist_is_exactly_langgraph_packages() -> None:
+    """P4：白名单只多出 LangGraph 推理栈的精确包名；同族其它分发与禁用四件套仍命中。"""
+
+    in_lock = {normalize(name) for name in lock_package_names()} & P4_ALLOWED
+    assert P4_ALLOWED == in_lock, f"锁文件里的 langgraph 栈与白名单不一致：{sorted(in_lock)}"
+    still_forbidden = [
+        "langchain",
+        "langchain-community",
+        "langgraph-api",
+        "langgraph-cli",
+        "llamaindex",
+        "crewai",
+    ]
+    assert {name for name, _family in find_violations(still_forbidden)} == set(still_forbidden)
+    # P4 契约 §8.3：langgraph 及其 postgres saver 不得带进 alembic/sqlalchemy/pgvector/numpy。
+    rejected_in_lock = {normalize(name) for name in lock_package_names()} & P2_REJECTED
+    assert not rejected_in_lock, f"P4 不得引入：{'、'.join(sorted(rejected_in_lock))}"
 
 
 #: P2-R1 第 1 条点名不引入的包（不在 §6.2 前缀里，单独断言不出现在锁文件中）。

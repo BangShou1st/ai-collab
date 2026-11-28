@@ -10,12 +10,24 @@ import com.shitulelv.aicollab.common.exception.ErrorCode;
 import com.shitulelv.aicollab.project.domain.policy.ProjectAccessGuard;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.data.redis.connection.RedisConnectionFactory;
+import org.springframework.data.redis.connection.stream.MapRecord;
+import org.springframework.data.redis.connection.stream.StreamOffset;
+import org.springframework.data.redis.connection.stream.StreamReadOptions;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.listener.PatternTopic;
+import org.springframework.data.redis.listener.RedisMessageListenerContainer;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
+import jakarta.annotation.PostConstruct;
+import jakarta.annotation.PreDestroy;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ArrayBlockingQueue;
@@ -29,20 +41,26 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * Agent 运行事件的 SSE 投递。
+ * Agent 运行事件的 SSE 投递（P4 跨实例版，契约 §3.8）。
  *
- * <p><b>所有网络写出都在专用发送线程上执行</b>：持久事件、初始 replay、正文预览帧与
- * heartbeat 归一到每订阅唯一的一条串行发送路径。模型读流线程、事务 {@code afterCommit}
- * 回调（Agent 运行线程）与 {@code @Scheduled} 调度线程只做非阻塞投递/唤醒，绝不等待
- * 客户端网络写——慢订阅者因此既不拖住模型响应，也不拖住结果收口或调度线程。</p>
+ * <p><b>所有网络写出都在专用发送线程上执行</b>：持久事件、补发、正文帧与 heartbeat 归到
+ * 每订阅唯一的一条串行发送路径。请求线程、Redis 监听线程与 {@code @Scheduled} 调度线程只做
+ * 非阻塞投递/唤醒，绝不等待客户端网络写。</p>
  *
- * <p>持久事实仍以 {@code agent_run_event} 为准：发送端按订阅游标（实际写出的最大序号）
- * 批量追赶，因此并发 {@code afterCommit} 的到达顺序不影响投递顺序，也不会跳过已经提交的
- * 较小序号。临时正文帧与 heartbeat 不改动游标，允许合并/丢弃，断线重放只补持久事件。</p>
+ * <p><b>跨实例投递（先订阅再补发，契约 §3.8）</b>：</p>
+ * <ol>
+ *   <li>登记本地订阅 + Redis Pub/Sub 订阅 {@code aicollab:agent:run:{runId}:live}
+ *       （模式订阅 {@code aicollab:agent:run:*:live}，由 {@link #liveRelay} 分发唤醒）；</li>
+ *   <li>补发：持久事件从 {@code agent_run_event} 按游标追赶（DB 是持久事实来源，Stream
+ *       过期后仍然完整）；正文帧从 per-run Stream 取每个 {@code modelCallId} 的最新一帧；</li>
+ *   <li>实时转发：任意实例 {@code XADD + PUBLISH} 后，本实例收到 live 唤醒 → 从上次
+ *       Stream entryId 之后增量 XRANGE → 按 entryId 去重（消除订阅与补发交界窗口）→
+ *       正文帧照发、持久事件仍以 DB 游标判定（seq ≤ 游标跳过）。</li>
+ * </ol>
  *
- * <p>生命周期不变量：同一 run 的订阅登记与摘除在 map key 上原子串行化（{@code compute}/
- * {@code computeIfPresent}），旧连接清理不会摘掉并发登记的新连接；投递异常后不再立即自我
- * 重排，等下一次外部唤醒（事件/heartbeat/重连）再试，避免无间隔重试挤占共享发送能力。</p>
+ * <p>持久事实仍以 {@code agent_run_event} 为准；临时正文帧与 heartbeat 不改动持久游标，
+ * 断线重放只补持久事件 + 最新正文快照。生命周期不变量与旧版一致：同一 run 的订阅登记与
+ * 摘除在 map key 上原子串行化；投递异常后不再立即自我重排，等下一次外部唤醒再试。</p>
  */
 @Service
 public class AgentEventStreamService {
@@ -58,20 +76,28 @@ public class AgentEventStreamService {
 
     /** 订阅发送线程数：进程内共享、有界，慢订阅者只占用这里的 worker。 */
     private static final int SEND_WRITERS = 4;
-    /** 发送任务队列上限：有界。饱和时拒绝投递（AbortPolicy）并复位待发标记，由下一次事件或 heartbeat 重试；绝不在业务线程做网络写。 */
+    /** 发送任务队列上限：有界。饱和时拒绝投递（AbortPolicy）并复位待发标记。 */
     private static final int SEND_QUEUE_CAPACITY = 128;
     /** 单次持久事件读取批量上限（与 {@link AgentEventRepository#list} 一致）。 */
     private static final int BATCH_LIMIT = 500;
-    /** 单轮发送最多推进的持久事件数：超过后让出 worker，保留积压标记留待下一轮继续追赶。 */
+    /** 单轮发送最多推进的持久事件数。 */
     private static final int MAX_EVENTS_PER_PASS = 2000;
+    /** 实时唤醒通道模式：{@code aicollab:agent:run:*:live}。 */
+    private static final String LIVE_PATTERN = AgentRunEventRedisPublisher.STREAM_PREFIX + "*"
+            + AgentRunEventRedisPublisher.LIVE_SUFFIX;
+    /** 单次增量 XRANGE 读取条数上限。 */
+    private static final long DELTA_READ_COUNT = 200L;
 
     private final ProjectAccessGuard access;
     private final AgentRepository runs;
     private final AgentEventRepository events;
     private final AgentHistoryVisibilityService visibility;
+    private final StringRedisTemplate redis;
+    private final com.fasterxml.jackson.databind.ObjectMapper json =
+            new com.fasterxml.jackson.databind.ObjectMapper();
     private final ConcurrentHashMap<UUID, CopyOnWriteArrayList<Subscription>> subscriptions =
             new ConcurrentHashMap<>();
-    /** 统一订阅发送线程池：进程内共享、有界，不按运行/连接创建。 */
+    /** 统一订阅发送线程池。 */
     private final ThreadPoolExecutor senders = new ThreadPoolExecutor(
             SEND_WRITERS, SEND_WRITERS, 0, TimeUnit.SECONDS,
             new ArrayBlockingQueue<>(SEND_QUEUE_CAPACITY),
@@ -80,26 +106,96 @@ public class AgentEventStreamService {
                 thread.setDaemon(true);
                 return thread;
             });
+    /** Redis live 唤醒中继（实例级，一次注册全程复用）。 */
+    private final LiveRelay liveRelay = new LiveRelay();
 
-    public AgentEventStreamService(
-            ProjectAccessGuard access, AgentRepository runs, AgentEventRepository events,
-            AgentHistoryVisibilityService visibility) {
+    public AgentEventStreamService(ProjectAccessGuard access, AgentRepository runs,
+            AgentEventRepository events, AgentHistoryVisibilityService visibility,
+            StringRedisTemplate redis) {
         this.access = access;
         this.runs = runs;
         this.events = events;
         this.visibility = visibility;
+        this.redis = redis;
     }
 
-    @jakarta.annotation.PreDestroy
+    /** 实例启动时注册模式订阅；Redis 未就绪时降级为仅进程内唤醒（补发路径仍完整）。 */
+    @PostConstruct
+    public void startLiveRelay() {
+        liveRelay.start();
+    }
+
+    @PreDestroy
     public void shutdown() {
         senders.shutdownNow();
+        liveRelay.stop();
+    }
+
+    /** Redis Pub/Sub → 本地订阅唤醒（实例级中继；载荷是 Stream entryId，仅当唤醒用）。 */
+    private final class LiveRelay implements org.springframework.data.redis.connection.MessageListener {
+        private RedisMessageListenerContainer container;
+
+        void start() {
+            try {
+                RedisConnectionFactory factory = redis.getConnectionFactory();
+                if (factory == null) {
+                    return;
+                }
+                container = new RedisMessageListenerContainer();
+                container.setConnectionFactory(factory);
+                container.addMessageListener(this, new PatternTopic(LIVE_PATTERN));
+                container.afterPropertiesSet();
+                container.start();
+            } catch (RuntimeException failure) {
+                log.warn("agent event live relay unavailable: error={}",
+                        failure.getClass().getSimpleName());
+                container = null;
+            }
+        }
+
+        void stop() {
+            if (container != null) {
+                try {
+                    container.destroy();
+                } catch (Exception ignored) {
+                    // 关闭失败不影响进程退出。
+                }
+                container = null;
+            }
+        }
+
+        @Override
+        public void onMessage(org.springframework.data.redis.connection.Message message,
+                byte[] pattern) {
+            if (message == null || message.getChannel() == null) {
+                return;
+            }
+            String channel = new String(message.getChannel(), StandardCharsets.UTF_8);
+            if (!channel.startsWith(AgentRunEventRedisPublisher.STREAM_PREFIX)
+                    || !channel.endsWith(AgentRunEventRedisPublisher.LIVE_SUFFIX)) {
+                return;
+            }
+            String runId = channel.substring(
+                    AgentRunEventRedisPublisher.STREAM_PREFIX.length(),
+                    channel.length() - AgentRunEventRedisPublisher.LIVE_SUFFIX.length());
+            UUID parsed = parseUuid(runId);
+            if (parsed == null) {
+                return;
+            }
+            wakeAll(parsed);
+        }
+    }
+
+    private static UUID parseUuid(String raw) {
+        try {
+            return UUID.fromString(raw.trim());
+        } catch (RuntimeException invalid) {
+            return null;
+        }
     }
 
     /**
-     * 建立订阅并把初始 replay 交给发送线程。请求线程只登记订阅并唤醒一次发送端：
-     * 先登记后唤醒，保证登记之前提交的持久事件也会被随后的游标追赶读到，登记之后的事件
-     * 会经由 {@link #publish} 唤醒同一个发送端。登记在 map key 上原子完成：与旧连接的
-     * 摘除串行化后，不会把订阅加入一个正被整体移除的列表。
+     * 建立订阅并启动首次补发（契约 §3.8：先登记订阅与 Pub/Sub，再追赶）。
      */
     public SseEmitter subscribe(UUID projectId, UUID runId, UUID userId, long cursor) {
         access.requireMember(projectId, userId);
@@ -122,41 +218,22 @@ public class AgentEventStreamService {
         return emitter;
     }
 
-    /**
-     * 持久事件已提交：只标记该运行的订阅并唤醒发送端。真正写出由发送端按游标追赶完成，
-     * 因此调用线程（Agent 运行线程或事务 afterCommit）不会触碰客户端网络。
-     */
+    /** 持久事件已提交：唤醒该运行的本地订阅（发送端按 DB 游标追赶）。 */
     public void publish(AgentRunEventView event) {
-        for (Subscription subscription : subscriptions.getOrDefault(
-                event.runId(), new CopyOnWriteArrayList<>())) {
-            if (!subscription.projectId.equals(event.projectId())) continue;
-            subscription.durablePending.set(true);
-            wake(subscription);
-        }
+        wakeAll(event.runId());
     }
 
-    /**
-     * 临时正文帧：只推送给当前订阅，不落库、不占持久事件序号、不更新订阅游标，
-     * 断线重放不会补发（前端用持久事件收口）。
-     *
-     * <p><b>非阻塞</b>：调用方是模型读流线程，这里只更新待发快照并唤醒发送线程，
-     * 绝不等待客户端网络写完成——否则可选的展示订阅会把已经就绪的模型响应拖成
-     * {@code AI_MODEL_TIMEOUT}，进而触发多余的 provider 重试。快照是自包含的累计文本，
-     * 只保留最新一帧，旧帧可安全丢弃。
-     */
-    public void publishContentDelta(UUID projectId, UUID runId, Object payload) {
+    private void wakeAll(UUID runId) {
         for (Subscription subscription : subscriptions.getOrDefault(
                 runId, new CopyOnWriteArrayList<>())) {
-            if (subscription.closed || !subscription.projectId.equals(projectId)) continue;
-            subscription.pendingContent.set(payload);
+            if (subscription.closed) continue;
+            subscription.durablePending.set(true);
+            subscription.deltaPending.set(true);
             wake(subscription);
         }
     }
 
-    /**
-     * 调度线程只登记"该发一次 heartbeat"的意图并唤醒发送端，不直接写连接：
-     * 慢订阅者的网络写不再占用 {@code @Scheduled} 调用线程。
-     */
+    /** 调度线程只登记"该发一次 heartbeat"的意图并唤醒发送端。 */
     @Scheduled(fixedDelayString = "${agent.events.heartbeat-ms:20000}")
     public void heartbeat() {
         subscriptions.values().forEach(list -> list.forEach(subscription -> {
@@ -165,19 +242,11 @@ public class AgentEventStreamService {
         }));
     }
 
-    /**
-     * 外部唤醒：推进唤醒代次并调度一次投递。代次用于区分「本轮失败」与「失败期间来了
-     * 新唤醒」，保证异常退出后不会被过期标记立即自我重排，也不丢失新唤醒。
-     */
     private void wake(Subscription subscription) {
         subscription.wakeupGeneration.incrementAndGet();
         schedule(subscription);
     }
 
-    /**
-     * 为订阅排一次投递；投递被 CAS 挡住时也推进唤醒代次，让在跑的一轮在退出时看到
-     * "有新唤醒"并补排，被挡住的这次唤醒不会丢失。
-     */
     private void schedule(Subscription subscription) {
         if (subscription.closed) return;
         if (!subscription.sending.compareAndSet(false, true)) {
@@ -192,14 +261,8 @@ public class AgentEventStreamService {
     }
 
     /**
-     * 发送线程上的单次投递：循环冲刷待发正文快照、按游标追赶持久事件、发送 heartbeat，
-     * 直到没有新工作为止。迟到的投递只置位标记，由 {@code finally} 的兜底重排接住，
-     * 不会丢失唤醒。
-     *
-     * <p>异常退出（如持久读取瞬时失败）不立即自我重排：未清的待发标记留在订阅上，
-     * 但只有 {@link #wake} 推进了唤醒代次才重新调度——否则快速返回的读取错误会无间隔
-     * 反复重试，挤占共享发送线程。游标不越过未成功写出的事件，下一次外部唤醒从原游标
-     * 接着追赶。</p>
+     * 发送线程上的单次投递：冲刷正文快照（首次全量 reduce / 之后增量 XRANGE）、按 DB 游标
+     * 追赶持久事件、发送 heartbeat，直到没有新工作为止。异常退出不立即自我重排。
      */
     private void deliver(Subscription subscription) {
         long wakeup = subscription.wakeupGeneration.get();
@@ -207,45 +270,107 @@ public class AgentEventStreamService {
         try {
             while (!subscription.closed) {
                 subscription.durablePending.set(false);
-                sendPendingContent(subscription);
+                sendDeltaSnapshots(subscription);
                 boolean backlog = catchUpDurable(subscription);
                 sendHeartbeat(subscription);
                 if (subscription.closed) break;
                 if (!backlog
                         && !subscription.durablePending.get()
-                        && subscription.pendingContent.get() == null
+                        && !subscription.deltaPending.get()
                         && !subscription.heartbeatPending.get()) {
                     break;
                 }
             }
         } catch (RuntimeException unexpected) {
-            // 持久读取等瞬时失败不拆连接：保留订阅，等下一次外部唤醒再试
             failed = true;
             log.debug("Agent 事件流投递异常，保留订阅等待外部唤醒重试 runId={}",
                     subscription.runId, unexpected);
         } finally {
             subscription.sending.set(false);
-            // 正常退出：停顿时投递方 CAS 失败、或本轮未读完的积压，补排一次。
-            // 异常退出：仅当失败期间来了新的外部唤醒（代次变化）才补排，避免无间隔重试。
             boolean newerWakeup = subscription.wakeupGeneration.get() != wakeup;
             if (!subscription.closed
                     && (!failed || newerWakeup)
                     && (subscription.durablePending.get()
-                        || subscription.pendingContent.get() != null
+                        || subscription.deltaPending.get()
                         || subscription.heartbeatPending.get())) {
                 schedule(subscription);
             }
         }
     }
 
-    /** 冲刷待发正文快照（只保留最新一帧，允许丢弃中间帧）。 */
-    private void sendPendingContent(Subscription subscription) {
-        Object payload = subscription.pendingContent.getAndSet(null);
+    /**
+     * 正文帧投递：首次对整条 per-run Stream 做一次"每个 modelCallId 取最新一帧"的 reduce
+     * （MAXLEN 2000 有界）；之后按上次 entryId 增量 XRANGE（按 entryId 去重，先订阅后补发
+     * 的交界窗口由该去重消除）。帧的 SSE id 是 Stream entryId，不参与持久游标。
+     */
+    private void sendDeltaSnapshots(Subscription subscription) {
+        subscription.deltaPending.set(false);
+        if (subscription.closed) return;
+        List<MapRecord<String, Object, Object>> records;
+        try {
+            String from = subscription.lastStreamEntryId.get();
+            StreamReadOptions options = StreamReadOptions.empty().count(DELTA_READ_COUNT);
+            StreamOffset<String> offset = StreamOffset.create(
+                    AgentRunEventRedisPublisher.STREAM_PREFIX + subscription.runId,
+                    from == null
+                            ? org.springframework.data.redis.connection.stream.ReadOffset.from("0")
+                            : org.springframework.data.redis.connection.stream.ReadOffset.from(from));
+            records = redis.opsForStream().read(options, offset);
+        } catch (RuntimeException redisFailure) {
+            // Redis 不可用时正文帧降级为无（持久事件走 DB），不拆连接。
+            return;
+        }
+        if (records == null || records.isEmpty()) {
+            return;
+        }
+        boolean firstPass = subscription.lastStreamEntryId.get() == null;
+        Map<String, String> latestByCall = firstPass ? new LinkedHashMap<>() : null;
+        String lastEntryId = subscription.lastStreamEntryId.get();
+        for (MapRecord<String, Object, Object> record : records) {
+            lastEntryId = record.getId().toString();
+            Object kind = record.getValue().get(AgentRunEventRedisPublisher.FIELD_KIND);
+            Object payload = record.getValue().get(AgentRunEventRedisPublisher.FIELD_PAYLOAD);
+            if (!AgentRunEventRedisPublisher.KIND_DELTA.equals(String.valueOf(kind))
+                    || payload == null) {
+                continue;
+            }
+            String payloadText = String.valueOf(payload);
+            if (firstPass) {
+                // 首次订阅：同 modelCallId 只保留最新一帧（最新快照语义，中间帧可丢弃）。
+                latestByCall.put(callKeyOf(payloadText), payloadText);
+            } else {
+                sendDelta(subscription, payloadText);
+            }
+            if (subscription.closed) return;
+        }
+        if (latestByCall != null) {
+            for (String payloadText : latestByCall.values()) {
+                sendDelta(subscription, payloadText);
+                if (subscription.closed) return;
+            }
+        }
+        subscription.lastStreamEntryId.set(lastEntryId);
+    }
+
+    /** 从 payload JSON 提取 modelCallId 作为 reduce 键；解析失败退回独立键（不丢帧）。 */
+    private String callKeyOf(String payloadText) {
+        try {
+            var node = json.readTree(payloadText);
+            String callId = node.path("modelCallId").asText(null);
+            return callId == null || callId.isBlank()
+                    ? "ad-hoc-" + System.nanoTime() : callId;
+        } catch (IOException malformed) {
+            return "ad-hoc-" + System.nanoTime();
+        }
+    }
+
+    private void sendDelta(Subscription subscription, Object payload) {
         if (payload == null || subscription.closed) return;
         try {
             visibility.whileRunVisible(subscription.projectId, subscription.runId, () -> {
                 try {
-                    subscription.emitter.send(SseEmitter.event().name("MODEL_CONTENT").data(payload));
+                    subscription.emitter.send(SseEmitter.event()
+                            .name("MODEL_CONTENT").data(payload));
                 } catch (IOException | IllegalStateException failure) {
                     close(subscription);
                 }
@@ -256,11 +381,8 @@ public class AgentEventStreamService {
     }
 
     /**
-     * 按持久游标有序追赶 {@code agent_run_event}：每批读取后按序写出，游标只随实际写出的
-     * 持久事件推进。并发 afterCommit 的到达顺序不参与排序，因此不会先发较大序号、
-     * 再因为游标跳过较小序号；读空即表示已追平，等待下一次唤醒。
-     *
-     * @return {@code true} 表示本轮达到上限仍有积压，需要继续下一轮
+     * 按持久游标有序追赶 {@code agent_run_event}（DB 是持久事实来源；跨实例事件经 live 唤醒
+     * 后同样从这里读到）。游标只随实际写出的持久事件推进；终态事件按序送出后关闭连接。
      */
     private boolean catchUpDurable(Subscription subscription) {
         int budget = MAX_EVENTS_PER_PASS;
@@ -316,7 +438,7 @@ public class AgentEventStreamService {
         }
     }
 
-    /** 发送线程上终止订阅：置关闭、清待发、摘除 fanout，并正常完成连接。 */
+    /** 发送线程上终止订阅：置关闭、摘除 fanout，并正常完成连接。 */
     private void close(Subscription subscription) {
         boolean first = !subscription.closed;
         remove(subscription);
@@ -329,14 +451,8 @@ public class AgentEventStreamService {
         }
     }
 
-    /**
-     * 生命周期回调（完成/超时/错误）与发送失败共用：幂等摘除，迟到的投递不会复活订阅。
-     * 摘除与 {@link #subscribe} 的登记在同一个 map key 上原子串行化：旧连接观察到的
-     * "空列表删条目" 不会吃掉并发登记的新订阅；只有真正移除最后一个订阅时才清理条目。
-     */
     private void remove(Subscription subscription) {
         subscription.closed = true;
-        subscription.pendingContent.set(null);
         subscriptions.computeIfPresent(subscription.runId, (ignored, list) -> {
             list.remove(subscription);
             return list.isEmpty() ? null : list;
@@ -349,15 +465,17 @@ public class AgentEventStreamService {
         private final SseEmitter emitter;
         private long lastSequence;
         private volatile boolean closed;
-        /** 待发送的临时正文帧（自包含累计快照，覆盖旧帧安全）：投递线程写、发送线程取。 */
-        private final AtomicReference<Object> pendingContent = new AtomicReference<>();
-        /** 有新的持久事件待追赶（publish/初始 replay 置位）。 */
+        /** 正文帧待发标记（增量 XRANGE 有新数据）。 */
+        private final AtomicBoolean deltaPending = new AtomicBoolean();
+        /** 已投递到的 Stream entryId（null=尚未做过首次快照）。 */
+        private final AtomicReference<String> lastStreamEntryId = new AtomicReference<>();
+        /** 有新的持久事件待追赶。 */
         private final AtomicBoolean durablePending = new AtomicBoolean();
-        /** 是否有一次 heartbeat 待写出（只保留意图，不积压）。 */
+        /** 是否有一次 heartbeat 待写出。 */
         private final AtomicBoolean heartbeatPending = new AtomicBoolean();
-        /** 该订阅的发送任务是否已排队/在执行：保证同一连接只有一个写出者。 */
+        /** 该订阅的发送任务是否已排队/在执行。 */
         private final AtomicBoolean sending = new AtomicBoolean();
-        /** 外部唤醒代次：每次事件/heartbeat/重连唤醒递增，用于异常退出后判断是否有新唤醒。 */
+        /** 外部唤醒代次。 */
         private final AtomicLong wakeupGeneration = new AtomicLong();
 
         private Subscription(UUID projectId, UUID runId, SseEmitter emitter, long lastSequence) {

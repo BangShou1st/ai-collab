@@ -200,6 +200,39 @@ public final class InternalTokenIssuer {
     /** P3 契约 §3.1（Q14=a）：问答生成端点专用 scope（与 {@code knowledge:search} 解耦）。 */
     public static final String SCOPE_KNOWLEDGE_QA = "knowledge:qa";
 
+    /** P4 契约 §3.1：Agent 运行 scope 前缀，完整形如 {@code agent:run:{runId}}。 */
+    public static final String AGENT_RUN_SCOPE_PREFIX = "agent:run:";
+
+    /** P4 契约 §3.1：Agent 运行令牌的 runId claim（UUID 字符串）。 */
+    public static final String CLAIM_RID = "rid";
+
+    /** {@code agent:run:{runId}} scope 值（P4 契约 §3.1）。 */
+    public static String agentRunScope(UUID runId) {
+        return AGENT_RUN_SCOPE_PREFIX + Objects.requireNonNull(runId, "runId");
+    }
+
+    /**
+     * P4 Agent 运行令牌（契约 §3.1）：{@code scope="agent:run:{runId} credentials:lease usage:report"}，
+     * 带 {@code uid/pid/rid/ep/purp=["AGENT","EMBEDDING","RERANK"]}——P3-R1/R2 同款决定：
+     * search_project_knowledge 在 Python 本地检索时必然触发 EMBEDDING（rerank 绑定时还有 RERANK）
+     * 租借，租借 purpose 是资源授权，与端点访问 scope 分离。exp ≤ 300s。
+     */
+    public String issueAgentRunToken(UUID runId, long epoch, UUID userId, UUID projectId) {
+        Objects.requireNonNull(runId, "runId");
+        Objects.requireNonNull(userId, "userId");
+        Objects.requireNonNull(projectId, "projectId");
+        Map<String, Object> extra = new LinkedHashMap<>();
+        extra.put(CLAIM_UID, userId.toString());
+        extra.put(CLAIM_PID, projectId.toString());
+        extra.put(CLAIM_RID, runId.toString());
+        extra.put(CLAIM_EP, epoch);
+        extra.put(CLAIM_PURP, List.of("AGENT", "EMBEDDING", "RERANK"));
+        return issue(SERVICE_AUDIENCES,
+                List.of(agentRunScope(runId), SCOPE_CREDENTIALS_LEASE, SCOPE_USAGE_REPORT),
+                extra, p1TtlSeconds());
+    }
+
+
     /**
      * Java → Python {@code POST /v1/knowledge/search} 入站令牌（P2 契约 §4.1）：
      * {@code scope="knowledge:search credentials:lease usage:report"}、{@code purp=["EMBEDDING","RERANK"]}、

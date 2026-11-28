@@ -62,7 +62,7 @@ public class DocumentResearchDelegateAgentTool implements AgentTool {
         if (context.invocationId() == null) {
             throw new IllegalArgumentException("委派调用缺少 invocation 身份");
         }
-        // 防御边界（R4）：受理只经 AgentToolCallExecutor.executeDelegation → repository
+        // 防御边界（R4）：受理只经仓储层幂等受理 → repository
         // 的单一持久化事务完成。普通批次执行到达这里说明委派已被拒绝（如混合批次），
         // 必须如实拒绝，不得制造"没有创建子运行的成功 DELEGATED 回执"。
         throw new IllegalStateException(

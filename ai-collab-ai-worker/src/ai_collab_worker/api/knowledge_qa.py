@@ -17,7 +17,7 @@ import time
 from collections.abc import AsyncIterator
 from typing import Annotated, Any, Final
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from ai_collab_worker.api.auth import require_claims
@@ -130,7 +130,7 @@ async def qa_capabilities(_service: QaServiceDep) -> dict[str, Any]:
 
 
 @router.post(QA_STREAM_PATH, summary="知识问答流式生成（SSE：token* → finalize | error）")
-async def stream_knowledge_qa(request: Request, service: QaServiceDep) -> StreamingResponse:
+async def stream_knowledge_qa(request: Request, service: QaServiceDep) -> Response:
     started = time.perf_counter()
     # 1. 鉴权（流建立前失败 → 统一错误信封 401）
     try:

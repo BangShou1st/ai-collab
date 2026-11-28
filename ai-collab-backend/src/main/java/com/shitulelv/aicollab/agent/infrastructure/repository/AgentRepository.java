@@ -128,7 +128,7 @@ public class AgentRepository {
     }
 
     /**
-     * 读取会话聚合预算（AgentWorker 模型轮准入用）。会话行不存在时返回 null，
+     * 读取会话聚合预算（会话预算分级评估用）。会话行不存在时返回 null，
      * 调用方按"不限"处理（并发删除会话不应阻断运行中的收尾）。
      */
     public SessionAggregateBudget sessionAggregateBudget(UUID sessionId) {
@@ -258,6 +258,25 @@ public class AgentRepository {
     public Optional<AgentRunView> findRun(UUID projectId, UUID runId) {
         return jdbc.query("SELECT * FROM agent_run WHERE project_id=? AND id=?",
                 AgentRunMappers.runMapper(), projectId, runId).stream().findFirst();
+    }
+
+    /** P4 派发用：当前认领代次（NULL 视为 0，与 V107 默认一致）。 */
+    public long claimVersionOf(UUID projectId, UUID runId) {
+        Long value = jdbc.queryForObject(
+                "SELECT claim_version FROM agent_run WHERE project_id=? AND id=?",
+                Long.class, projectId, runId);
+        return value == null ? 0L : value;
+    }
+
+    /** P4：重排队时递增认领代次（旧 worker 的 in-flight 回调随 epoch 失效）。 */
+    @Transactional
+    public long bumpClaimVersion(UUID projectId, UUID runId) {
+        Long value = jdbc.queryForObject("""
+                UPDATE agent_run SET claim_version=COALESCE(claim_version,0)+1, updated_at=now()
+                WHERE project_id=? AND id=?
+                RETURNING claim_version
+                """, Long.class, projectId, runId);
+        return value == null ? 0L : value;
     }
 
     /** 指定运行的全部子运行（委派等待与结果回收判定使用；只读）。 */

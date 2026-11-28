@@ -14,7 +14,7 @@ Java 正则 → Python ``re`` 的对齐要点（全部金标准钉住）：
 from __future__ import annotations
 
 import re
-from typing import Final
+from typing import Any, Final
 
 from ai_collab_worker.retrieval.javatext import is_blank, lower, trim
 from ai_collab_worker.retrieval.query.models import (
@@ -219,9 +219,10 @@ def _determine_operator_for_key(key: str) -> FilterOperator:
 
 
 def _normalize_filter_value(field: str, value: str) -> str:
-    if value is None:
+    value_any: Any = value
+    if value_any is None:
         return ""
-    trimmed = trim(value)
+    trimmed = trim(value_any)
     quoted = len(trimmed) >= 2 and (
         (trimmed.startswith('"') and trimmed.endswith('"'))
         or (trimmed.startswith("'") and trimmed.endswith("'"))

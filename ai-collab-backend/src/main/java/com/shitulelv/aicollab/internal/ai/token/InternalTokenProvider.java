@@ -44,4 +44,12 @@ public interface InternalTokenProvider {
     default String indexAdminToken() {
         throw new UnsupportedOperationException("index admin token not supported");
     }
+
+    /**
+     * P4 Agent 运行派发/回调令牌（P4 契约 §3.1，scope {@code agent:run:{runId}}，
+     * claims {@code uid/pid/rid/ep/purp}）。默认 fail closed，与 {@link #knowledgeSearchToken(UUID, UUID)} 同口径。
+     */
+    default String agentRunToken(UUID runId, long epoch, UUID userId, UUID projectId) {
+        throw new UnsupportedOperationException("agent run token not supported");
+    }
 }

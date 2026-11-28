@@ -20,6 +20,13 @@
 租约到期后由 Java 补偿重派）。Redis 断连时指数退避重连，期间 :meth:`readiness_failure` 返回
 ``redis_unavailable``（``/readyz`` 503）。消费组创建幂等：``BUSYGROUP`` 视为已存在。
 
+**per-taskType 传输适配器**（P4）：claim/heartbeat/result/fail 调 Java 的方式由
+:class:`TaskTransport` 决定。默认 :class:`AiJobTransport` = 现有 ``ai_job`` 端点行为
+（P1/P2/P3 任务语义零变化）；``AGENT_RUN`` 等新任务类型经 ``transports`` 参数注入自己的
+适配器（如 agent run 的 claim/heartbeat/fail 走 ``/internal/ai/agent/runs/**`` 端点）。
+heartbeat 响应新增 ``pauseRequested`` 信号：为真时与 cancel 一样在下一个 await 点中止，
+由 ``context.pause_requested`` 承载，处理器自行决定上报语义。
+
 消息字段：``taskType``、``taskId``、``epoch``、``token``。``token`` 只在内存里传给 Java，绝不进
 日志；日志只记 ``task_id`` / ``task_type`` / ``epoch`` / ``outcome``。
 """
@@ -154,7 +161,11 @@ class TaskMessage:
 
 @dataclass
 class TaskContext:
-    """处理器看到的任务上下文；``token`` 会被 heartbeat 换发的新令牌刷新。"""
+    """处理器看到的任务上下文；``token`` 会被 heartbeat 换发的新令牌刷新。
+
+    ``epoch`` 是**认领后的生效 epoch**（agent run 的 claim 响应会携带新 epoch；
+    ai_job 任务的认领不改变 epoch）。
+    """
 
     task_id: str
     task_type: str
@@ -162,12 +173,137 @@ class TaskContext:
     lease_token: str = field(repr=False)
     token: str = field(repr=False)
     cancel_requested: bool = False
+    pause_requested: bool = False
     abandoned: bool = False
 
     def claims(self) -> Mapping[str, object]:
         """当前任务令牌里的路由字段（``uid``/``pid``/``purp``/``tid``/``ep``），不验签。"""
 
         return peek_claims(self.token) or {}
+
+
+@dataclass(frozen=True)
+class ClaimResult:
+    """认领结果的统一形状；``epoch`` 是认领后的生效值。"""
+
+    lease_token: str = field(repr=False)
+    token: str = field(repr=False)
+    lease_expires_at: str | None = None
+    epoch: int = 0
+
+
+@dataclass(frozen=True)
+class HeartbeatSignal:
+    """心跳结果的统一形状（P4 新增 ``pauseRequested``）。"""
+
+    token: str | None = None
+    cancel_requested: bool = False
+    pause_requested: bool = False
+
+
+class TaskTransport(Protocol):
+    """per-taskType 的 Java 回调适配器（P4）：claim/heartbeat/result/fail 的实现可替换。"""
+
+    async def claim(
+        self, task_id: str, *, task_type: str, epoch: int, worker_id: str, bearer_token: str
+    ) -> ClaimResult: ...
+
+    async def heartbeat(
+        self, task_id: str, *, epoch: int, lease_token: str, bearer_token: str
+    ) -> HeartbeatSignal: ...
+
+    async def result(
+        self,
+        task_id: str,
+        *,
+        epoch: int,
+        lease_token: str,
+        payload: Mapping[str, object],
+        bearer_token: str,
+    ) -> None: ...
+
+    async def fail(
+        self,
+        task_id: str,
+        *,
+        epoch: int,
+        lease_token: str,
+        error_code: str,
+        retryable: bool,
+        bearer_token: str,
+    ) -> None: ...
+
+
+class AiJobTransport:
+    """默认适配器：现有 ``ai_job`` 端点行为（P1/P2/P3 语义零变化）。"""
+
+    def __init__(self, callbacks: TaskCallbacks) -> None:
+        self._callbacks = callbacks
+
+    async def claim(
+        self, task_id: str, *, task_type: str, epoch: int, worker_id: str, bearer_token: str
+    ) -> ClaimResult:
+        response = await self._callbacks.claim(
+            task_id,
+            task_type=task_type,
+            epoch=epoch,
+            worker_id=worker_id,
+            bearer_token=bearer_token,
+        )
+        return ClaimResult(
+            lease_token=response.lease_token,
+            token=response.token,
+            lease_expires_at=response.lease_expires_at,
+            epoch=epoch,
+        )
+
+    async def heartbeat(
+        self, task_id: str, *, epoch: int, lease_token: str, bearer_token: str
+    ) -> HeartbeatSignal:
+        response = await self._callbacks.heartbeat(
+            task_id, epoch=epoch, lease_token=lease_token, bearer_token=bearer_token
+        )
+        return HeartbeatSignal(
+            token=response.token,
+            cancel_requested=response.cancel_requested,
+            pause_requested=False,
+        )
+
+    async def result(
+        self,
+        task_id: str,
+        *,
+        epoch: int,
+        lease_token: str,
+        payload: Mapping[str, object],
+        bearer_token: str,
+    ) -> None:
+        await self._callbacks.result(
+            task_id,
+            epoch=epoch,
+            lease_token=lease_token,
+            payload=payload,
+            bearer_token=bearer_token,
+        )
+
+    async def fail(
+        self,
+        task_id: str,
+        *,
+        epoch: int,
+        lease_token: str,
+        error_code: str,
+        retryable: bool,
+        bearer_token: str,
+    ) -> None:
+        await self._callbacks.fail(
+            task_id,
+            epoch=epoch,
+            lease_token=lease_token,
+            error_code=error_code,
+            retryable=retryable,
+            bearer_token=bearer_token,
+        )
 
 
 class TaskFailedError(Exception):
@@ -235,12 +371,15 @@ class StreamConsumer:
         shutdown_timeout: float = DEFAULT_SHUTDOWN_SECONDS,
         backoff_initial: float = BACKOFF_INITIAL_SECONDS,
         backoff_max: float = BACKOFF_MAX_SECONDS,
+        transports: Mapping[str, TaskTransport] | None = None,
     ) -> None:
         if concurrency < 1:
             msg = "concurrency 必须 ≥ 1"
             raise ValueError(msg)
         self._redis = redis
         self._callbacks = callbacks
+        self._default_transport: TaskTransport = AiJobTransport(callbacks)
+        self._transports: Final[Mapping[str, TaskTransport]] = dict(transports or {})
         self._handlers = dict(handlers)
         self.worker_id: Final[str] = worker_id
         self._concurrency = concurrency
@@ -409,6 +548,11 @@ class StreamConsumer:
 
     # ---- 单条消息 ------------------------------------------------------------
 
+    def _transport_for(self, task_type: str) -> TaskTransport:
+        """per-taskType 适配器：未注册的走默认 ai_job 行为（P1/P2/P3 零变化）。"""
+
+        return self._transports.get(task_type, self._default_transport)
+
     async def _process(self, message_id: str, fields: Mapping[str, Any] | None) -> None:
         message = TaskMessage.parse(message_id, fields)
         if message is None:
@@ -424,9 +568,10 @@ class StreamConsumer:
             _count(message.task_type, OUTCOME_UNKNOWN_TYPE)
             await self._ack(message_id)
             return
+        transport = self._transport_for(message.task_type)
 
         try:
-            claim = await self._callbacks.claim(
+            claim = await transport.claim(
                 message.task_id,
                 task_type=message.task_type,
                 epoch=message.epoch,
@@ -454,19 +599,21 @@ class StreamConsumer:
         context = TaskContext(
             task_id=message.task_id,
             task_type=message.task_type,
-            epoch=message.epoch,
+            epoch=claim.epoch,
             lease_token=claim.lease_token,
             token=claim.token,
         )
-        outcome = await self._execute(handler, context)
+        outcome = await self._execute(transport, handler, context)
         if outcome == OUTCOME_INTERRUPTED:
             return
         _count(message.task_type, outcome)
         await self._ack(message_id)
 
-    async def _execute(self, handler: TaskHandler, context: TaskContext) -> str:
+    async def _execute(
+        self, transport: TaskTransport, handler: TaskHandler, context: TaskContext
+    ) -> str:
         run: asyncio.Task[Mapping[str, object]] = asyncio.ensure_future(handler(context))
-        beat = asyncio.create_task(self._heartbeat_loop(context, run))
+        beat = asyncio.create_task(self._heartbeat_loop(transport, context, run))
         final: tuple[str, str, bool] | None = None
         payload: Mapping[str, object] | None = None
         outcome = OUTCOME_FAILED
@@ -479,6 +626,9 @@ class StreamConsumer:
             elif context.cancel_requested:
                 outcome = OUTCOME_CANCELED
                 final = ("fail", ERROR_CANCELED, False)
+            elif context.pause_requested:
+                # P4：暂停由处理器自行上报（agent run 的 complete(PAUSED)），此处只归类。
+                outcome = OUTCOME_CANCELED
             else:
                 # 停机取消：不回调、不 ACK，租约到期后由 Java 补偿重派。
                 _count(context.task_type, OUTCOME_INTERRUPTED)
@@ -507,11 +657,11 @@ class StreamConsumer:
             # heartbeat 已判定租约丢失：不再回调。
             return OUTCOME_ABANDONED
         if outcome == OUTCOME_SUCCEEDED and payload is not None:
-            if not await self._report_result(context, payload):
+            if not await self._report_result(transport, context, payload):
                 outcome = OUTCOME_RESULT_REJECTED
         elif final is not None:
             _kind, code, retryable = final
-            await self._report_fail(context, code, retryable)
+            await self._report_fail(transport, context, code, retryable)
         logger.info(
             "ai task done task_id=%s task_type=%s epoch=%d outcome=%s",
             context.task_id,
@@ -522,7 +672,10 @@ class StreamConsumer:
         return outcome
 
     async def _heartbeat_loop(
-        self, context: TaskContext, run: asyncio.Task[Mapping[str, object]]
+        self,
+        transport: TaskTransport,
+        context: TaskContext,
+        run: asyncio.Task[Mapping[str, object]],
     ) -> None:
         first = True
         while not run.done():
@@ -532,7 +685,7 @@ class StreamConsumer:
                     return
             first = False
             try:
-                response = await self._callbacks.heartbeat(
+                response = await transport.heartbeat(
                     context.task_id,
                     epoch=context.epoch,
                     lease_token=context.lease_token,
@@ -560,12 +713,19 @@ class StreamConsumer:
                 context.cancel_requested = True
                 run.cancel()
                 return
+            if response.pause_requested:
+                logger.info("ai task pause requested task_id=%s", context.task_id)
+                context.pause_requested = True
+                run.cancel()
+                return
 
-    async def _report_result(self, context: TaskContext, payload: Mapping[str, object]) -> bool:
+    async def _report_result(
+        self, transport: TaskTransport, context: TaskContext, payload: Mapping[str, object]
+    ) -> bool:
         """上报 result；返回 ``False`` 表示 Java 拒收了结果内容且已补发 ``fail``。"""
 
         async def call() -> None:
-            await self._callbacks.result(
+            await transport.result(
                 context.task_id,
                 epoch=context.epoch,
                 lease_token=context.lease_token,
@@ -578,12 +738,14 @@ class StreamConsumer:
             return True
         # 结果内容被拒（400/422 等）：立刻补发 fail，任务直接进终态，而不是卡在 RUNNING
         # 等租约过期被补偿扫描重派、再算一遍同样被拒的结果。
-        await self._report_fail(context, _rejection_code(error), False)
+        await self._report_fail(transport, context, _rejection_code(error), False)
         return False
 
-    async def _report_fail(self, context: TaskContext, code: str, retryable: bool) -> None:
+    async def _report_fail(
+        self, transport: TaskTransport, context: TaskContext, code: str, retryable: bool
+    ) -> None:
         async def call() -> None:
-            await self._callbacks.fail(
+            await transport.fail(
                 context.task_id,
                 epoch=context.epoch,
                 lease_token=context.lease_token,
@@ -674,10 +836,14 @@ __all__ = [
     "ERROR_CANCELED",
     "GROUP_NAME",
     "STREAM_KEY",
+    "AiJobTransport",
+    "ClaimResult",
+    "HeartbeatSignal",
     "StreamConsumer",
     "TaskCallbacks",
     "TaskContext",
     "TaskFailedError",
     "TaskHandler",
     "TaskMessage",
+    "TaskTransport",
 ]

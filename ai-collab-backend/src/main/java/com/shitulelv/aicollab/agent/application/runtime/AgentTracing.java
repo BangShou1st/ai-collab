@@ -18,7 +18,7 @@ import java.util.function.Supplier;
  * 以及规划生成管线各提供一个包装方法。所有方法在 {@link Tracer} 缺失（测试便捷装配、
  * tracing 未启用）时直接透传调用，span 创建/异常记录/结束全程不抛出，观测失败不影响业务结果。</p>
  *
- * <p>注入方式遵循项目既有的最小侵入模式（参考 {@code RoutingAgentModelExecutor} 对
+ * <p>注入方式遵循项目既有的最小侵入模式（
  * {@code AgentRuntimeMetrics} 的可选注入）：Bean 经 {@code ObjectProvider} 延迟解析创建
  * （无 Tracer 时得到 no-op 实例），业务类以可选依赖接收，避免改动既有测试构造器。</p>
  */

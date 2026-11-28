@@ -57,16 +57,11 @@ public class AgentRunEventRecorder {
      * 共享的低层助手仍由本类以包内可见性提供，避免两份实现漂移。
      */
     private final AgentDelegationRecorder delegation;
-    /** 委派唤醒事件发布器（V82 §3.4）：事务提交后发布 AgentDelegationWakeEvent。 */
-    @org.springframework.beans.factory.annotation.Autowired(required = false)
-    private org.springframework.context.ApplicationEventPublisher wakePublisher;
     @org.springframework.beans.factory.annotation.Autowired
     @org.springframework.context.annotation.Lazy
     private com.shitulelv.aicollab.agent.application.runtime.AgentEventService events;
     public boolean atomicEventsEnabled() { return events != null; }
     public void setEvents(com.shitulelv.aicollab.agent.application.runtime.AgentEventService events) { this.events = events; }
-    /** 测试装配入口：注入事件发布器（生产由 Spring 完成字段的 @Autowired 注入）。 */
-    public void setWakePublisher(org.springframework.context.ApplicationEventPublisher wakePublisher) { this.wakePublisher = wakePublisher; }
     public static boolean ownsEvent(com.shitulelv.aicollab.agent.domain.model.AgentEventType type) {
         return java.util.Set.of("MODEL_COMPLETED","TOOL_CALL_COMPLETED","TOOL_CALL_FAILED","RUN_SUCCEEDED","RUN_FAILED","RUN_CANCELED","RUN_BUDGET_EXCEEDED","WAITING_FOR_USER_INPUT","APPROVAL_REQUESTED","APPROVAL_UPDATED","RUN_PAUSE_REQUESTED","RUN_PAUSED","RUN_RESUMED").contains(type.name());
     }
@@ -103,24 +98,12 @@ public class AgentRunEventRecorder {
     }
 
     /**
-     * 子终态事务提交后发布委派唤醒事件（设计文档 §3.4）：事务活跃时注册 afterCommit
-     * 同步（项目惯例，与 AgentEventService 同款），无事务时直接发布（测试路径）。
-     * 发布器缺失（单测手工构造）时静默跳过——唤醒是优化非正确性依赖，tick 兜底。
+     * 子终态事务提交后发布委派唤醒事件：P4 起委派在 Python 图内 Send 展开、委派账本停用
+     * （契约 §2 行 11），本通道随之移除；保留空实现以兼容既有调用点（父运行无子运行，
+     * 调用即 no-op）。P7 随账本表一起删除。
      */
     void publishDelegationWake(java.util.UUID parentRunId) {
-        if (wakePublisher == null) return;
-        var wakeEvent = new com.shitulelv.aicollab.agent.application.runtime.AgentDelegationWakeEvent(parentRunId);
-        if (TransactionSynchronizationManager.isActualTransactionActive()
-                && TransactionSynchronizationManager.isSynchronizationActive()) {
-            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-                @Override
-                public void afterCommit() {
-                    wakePublisher.publishEvent(wakeEvent);
-                }
-            });
-        } else {
-            wakePublisher.publishEvent(wakeEvent);
-        }
+        // no-op：P4 无 child run
     }
 
     /**
@@ -1056,6 +1039,7 @@ public class AgentRunEventRecorder {
         if (status == AgentRunStatus.PAUSED) {
             requireRunUpdate(jdbc.update("""
                     UPDATE agent_run SET status='QUEUED',pause_requested_at=NULL,finished_at=NULL,
+                      claim_version=COALESCE(claim_version,0)+1,
                       updated_at=now(),version=version+1
                     WHERE project_id=? AND id=? AND status='PAUSED'
                     """, projectId, runId));
@@ -1632,6 +1616,7 @@ public class AgentRunEventRecorder {
         int updated = jdbc.update("""
                 UPDATE agent_run SET status='QUEUED',
                   finished_at=NULL,lease_owner=NULL,lease_expires_at=NULL,
+                  claim_version=COALESCE(claim_version,0)+1,
                   updated_at=now(),version=version+1
                 WHERE project_id=? AND id=? AND version=? AND status='WAITING_FOR_USER_INPUT'
                 """, run.projectId(), run.id(), run.version());

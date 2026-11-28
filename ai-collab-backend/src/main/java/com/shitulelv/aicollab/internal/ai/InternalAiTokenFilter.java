@@ -87,6 +87,13 @@ public class InternalAiTokenFilter extends OncePerRequestFilter {
     private static final Pattern DOCUMENT_BODY_PATH =
             Pattern.compile("^/internal/ai/documents/([^/]+)/body$");
 
+    /**
+     * P4 Agent 运行回调（P4 契约 §3.1-§3.7）：{@code /internal/ai/agent/runs/{runId}/**}
+     * 要求 scope {@code agent:run:{runId}}，且令牌 {@code rid} 必须等于路径里的 runId。
+     */
+    private static final Pattern AGENT_RUN_PATH =
+            Pattern.compile("^/internal/ai/agent/runs/([^/]+)(?:/.*)?$");
+
     private final InternalTokenVerifier tokenVerifier;
     private final ObjectMapper objectMapper;
 
@@ -147,6 +154,14 @@ public class InternalAiTokenFilter extends OncePerRequestFilter {
                 return AuthOutcome.rejected("task_path_invalid");
             }
         }
+        Matcher agentRunMatcher = path == null ? null : AGENT_RUN_PATH.matcher(path);
+        UUID pathRunId = null;
+        if (agentRunMatcher != null && agentRunMatcher.matches()) {
+            pathRunId = parseUuid(agentRunMatcher.group(1));
+            if (pathRunId == null) {
+                return AuthOutcome.rejected("agent_run_path_invalid");
+            }
+        }
         InternalTokenVerifier.Result result = verifyForPath(providedToken, path);
         if (!result.valid()) {
             return AuthOutcome.rejected(result.reasonName());
@@ -156,6 +171,13 @@ public class InternalAiTokenFilter extends OncePerRequestFilter {
             UUID claimTaskId = tid == null ? null : parseUuid(tid.toString());
             if (!pathTaskId.equals(claimTaskId)) {
                 return AuthOutcome.rejected("tid_mismatch");
+            }
+        }
+        if (pathRunId != null) {
+            Object rid = result.claims() == null ? null : result.claims().get(InternalTokenIssuer.CLAIM_RID);
+            UUID claimRunId = rid == null ? null : parseUuid(rid.toString());
+            if (!pathRunId.equals(claimRunId)) {
+                return AuthOutcome.rejected("rid_mismatch");
             }
         }
         return AuthOutcome.granted(result.claims());
@@ -196,6 +218,13 @@ public class InternalAiTokenFilter extends OncePerRequestFilter {
             // 非法 docId：返回不可能满足的 scope，fail closed。
             return Set.of(documentId == null ? "index:document:<invalid>"
                     : InternalTokenIssuer.indexDocumentScope(documentId));
+        }
+        Matcher agentRunPath = AGENT_RUN_PATH.matcher(path);
+        if (agentRunPath.matches()) {
+            UUID runId = parseUuid(agentRunPath.group(1));
+            // 非法 runId：返回不可能满足的 scope，fail closed。
+            return Set.of(runId == null ? "agent:run:<invalid>"
+                    : InternalTokenIssuer.agentRunScope(runId));
         }
         return null;
     }

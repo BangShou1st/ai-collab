@@ -268,8 +268,8 @@ QUEUED → RUNNING(claim, epoch=claim_version, 租约 6min, 心跳 20s)
 | 旧 epoch heartbeat/tool-invocations/events/complete/fail | 409 `AGENT_RUN_EPOCH_STALE`；Python 收到后放弃该 run 的一切后续回调并 XACK |
 | 重复派发（同 epoch 消息重复消费） | claim 条件更新只成功一次；失败者 XACK 丢弃 |
 | 补偿扫描与新 worker 并发 | 条件更新 + epoch 单调递增保证至多一个有效租约 |
-| 取消与审批竞争 | 取消先落 → 审批照常执行写（解耦）但 resume 派发被终态条件更新拒绝；审批先落 → run 已 QUEUED，取消按 QUEUED 分支直接 CANCELED，resume 消息 claim 409 丢弃 |
-| 取消与 complete 竞争 | complete 终态 CAS（`WHERE version AND status='RUNNING'`）与 cancel 的 CANCELED CAS 互斥，至多一个生效 |
+| 取消与审批竞争 | 取消 WAITING_FOR_APPROVAL 直接置 CANCELED（现状 requestCancel 语义）→ 审批被 `requireExecutableRun` 拒（AGENT_RUN_CANCELED），不产生 resume 派发；审批先落 → 写已执行 + run 已 QUEUED(epoch+1)，取消按 QUEUED 分支直接 CANCELED（写不回滚，审批解耦语义与现状一致） |
+| 取消与 complete 竞争 | complete 的终态 CAS（`status='RUNNING' AND claim_version AND lease_owner`）与 cancel 的 CANCELED CAS 互斥，至多一个生效；后到者按条件更新失败/幂等返回处理 |
 
 ## 6. 切换方案（一次性，不留开关）
 

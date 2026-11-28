@@ -19,7 +19,7 @@ import math
 import uuid
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import Final
+from typing import Any, Final, cast
 
 from ai_collab_worker.qa.constants import (
     DEFAULT_MAX_SOURCES,
@@ -185,7 +185,7 @@ class KnowledgeContextBuilder:
         """
 
         _validate_max_sources(max_sources)
-        counter = token_counter if _has_count_text(token_counter) else None
+        counter = cast("Any", token_counter) if _has_count_text(token_counter) else None
         ordered = _reorder_per_document_cap(hits, max_sources, PER_DOCUMENT_SOURCE_CAP)
         sources: list[KnowledgeSource] = []
         retained_chunk_ids: set[uuid.UUID] = set()

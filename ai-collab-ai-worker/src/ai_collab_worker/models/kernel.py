@@ -153,6 +153,17 @@ class ModelKernel:
     def runtime(self) -> ModelRuntime:
         return self._runtime
 
+    @property
+    def usage(self) -> UsageReporter:
+        """用量上报队列（供 Agent 等长链路调用方直接提交用量条目）。"""
+
+        return self._usage
+
+    def invalidate_lease(self, scope: CallScope) -> None:
+        """作废该 scope 缓存的 lease（厂商鉴权失败时由模型调用方触发）。"""
+
+        self._leases.invalidate(scope.lease_request())
+
     async def lease(self, scope: CallScope) -> LeaseHandle:
         """取 lease（调用方负责 ``release``）；Java 拒绝统一映射成不含细节的 :class:`AppError`。"""
 

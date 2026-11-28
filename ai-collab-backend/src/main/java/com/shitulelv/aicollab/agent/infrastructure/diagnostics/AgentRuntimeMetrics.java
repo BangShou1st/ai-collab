@@ -1,5 +1,4 @@
 package com.shitulelv.aicollab.agent.infrastructure.diagnostics;
-import com.shitulelv.aicollab.agent.application.AgentWorkerOutcome;
 import com.shitulelv.aicollab.agent.domain.tool.AgentToolExecutionSafety;
 import com.shitulelv.aicollab.common.exception.BusinessException;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -18,21 +17,6 @@ public class AgentRuntimeMetrics {
             registry.counter(counter,tags).increment();
             if (nanos >= 0) registry.timer(timer,tags).record(nanos,TimeUnit.NANOSECONDS);
         } catch (RuntimeException ignored) { /* Metrics cannot change business outcomes. */ }
-    }
-    public void worker(AgentWorkerOutcome result,long nanos) {
-        String outcome=result==null ? "unexpected_error" : switch(result.status()) {
-            case SUCCEEDED -> "success";
-            case FAILED -> "failed";
-            case FAILED_RETRYABLE -> "failed_retryable";
-            case CANCELED -> "canceled";
-            case PAUSED -> "paused";
-            case BUDGET_EXCEEDED -> "budget_exceeded";
-            case WAITING_FOR_APPROVAL -> "waiting_for_approval";
-            case WAITING_FOR_USER_INPUT -> "waiting_for_user_input";
-            case QUEUED -> "queued";
-            default -> "unexpected_error";
-        };
-        pair("agent.worker.attempt","agent.worker.attempt.duration",nanos,"outcome",outcome);
     }
     public void dispatchRejected() {
         try { registry.counter("agent.worker.dispatch.rejected","reason","executor_full").increment(); }

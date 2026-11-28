@@ -10,6 +10,8 @@
 - ``POST {base}/internal/ai/tasks/{taskId}/result``
 - ``POST {base}/internal/ai/tasks/{taskId}/fail``
 - ``GET  {base}/internal/ai/documents/{docId}/body``（P2 §4.3，scope ``index:document:{docId}``）
+- ``{POST|GET} {base}/internal/ai/agent/runs/{runId}/**``（P4 契约 §3.3–§3.7，scope
+  ``agent:run:{runId}``：claim/heartbeat/context/tool-invocations/events/complete/fail）
 
 固定口径：
 
@@ -36,6 +38,16 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 from pydantic.alias_generators import to_camel
 
+from ai_collab_worker.contract.agent_run import (
+    AgentClaimResponse,
+    AgentHeartbeatResponse,
+    AgentRunContext,
+    CompleteRequest,
+    FailRequest,
+    RunEventReport,
+    ToolInvocationRequest,
+    ToolInvocationResponse,
+)
 from ai_collab_worker.contract.knowledge_search import ChunkType
 from ai_collab_worker.models.lease import Lease, LeaseRequest
 
@@ -45,10 +57,14 @@ LEASE_PATH: Final[str] = "/internal/ai/credentials/lease"
 USAGE_PATH: Final[str] = "/internal/ai/usage"
 TASKS_PATH: Final[str] = "/internal/ai/tasks"
 DOCUMENTS_PATH: Final[str] = "/internal/ai/documents"
+AGENT_RUNS_PATH: Final[str] = "/internal/ai/agent/runs"
 
 DEFAULT_BODY_PAGE_LIMIT: Final[int] = 200
 MAX_BODY_PAGE_LIMIT: Final[int] = 200
 CODE_INDEX_SNAPSHOT_STALE: Final[str] = "INDEX_SNAPSHOT_STALE"
+#: P4 §3.3：run 认领冲突（已被认领/终态/epoch 不符）与心跳租约丢失。
+CODE_AGENT_RUN_CLAIM_CONFLICT: Final[str] = "AGENT_RUN_CLAIM_CONFLICT"
+CODE_AGENT_RUN_EPOCH_STALE: Final[str] = "AGENT_RUN_EPOCH_STALE"
 
 CONNECT_TIMEOUT_SECONDS: Final[float] = 2.0
 READ_TIMEOUT_SECONDS: Final[float] = 10.0
@@ -476,6 +492,133 @@ class JavaInternalClient:
             },
             bearer_token=bearer_token,
             kind="fail",
+            allow_empty=True,
+        )
+
+    # ---- P4 §3.3–§3.7 Agent run 控制面 -----------------------------------------
+
+    async def agent_run_claim(
+        self,
+        run_id: str,
+        *,
+        worker_id: str,
+        bearer_token: str,
+    ) -> AgentClaimResponse:
+        """认领一次 run（§3.3）：epoch 取令牌 ``ep`` 做条件更新；409 = 认领冲突，不重试。"""
+
+        payload = await self._request(
+            "POST",
+            f"{AGENT_RUNS_PATH}/{run_id}/claim",
+            body={"workerId": worker_id},
+            bearer_token=bearer_token,
+            kind="agent_claim",
+        )
+        return _validate(AgentClaimResponse, payload, kind="agent_claim")
+
+    async def agent_run_heartbeat(
+        self,
+        run_id: str,
+        *,
+        epoch: int,
+        worker_id: str,
+        bearer_token: str,
+    ) -> AgentHeartbeatResponse:
+        """续租并换发新令牌；409 ``AGENT_RUN_EPOCH_STALE`` = 租约已不属于本 worker。"""
+
+        payload = await self._request(
+            "POST",
+            f"{AGENT_RUNS_PATH}/{run_id}/heartbeat",
+            body={"epoch": epoch, "workerId": worker_id},
+            bearer_token=bearer_token,
+            kind="agent_heartbeat",
+        )
+        return _validate(AgentHeartbeatResponse, payload, kind="agent_heartbeat")
+
+    async def agent_run_context(self, run_id: str, *, bearer_token: str) -> AgentRunContext:
+        """读取运行上下文（§3.5，只读）；形状违规视为契约错误（不可重试）。"""
+
+        payload = await self._request(
+            "GET",
+            f"{AGENT_RUNS_PATH}/{run_id}/context",
+            body=None,
+            bearer_token=bearer_token,
+            kind="agent_context",
+        )
+        try:
+            return AgentRunContext.model_validate(payload)
+        except ValidationError:
+            logger.warning("java internal contract mismatch kind=agent_context")
+            raise JavaInternalError(REASON_CONTRACT, status=200, retryable=False) from None
+
+    async def agent_run_tool_invocation(
+        self,
+        run_id: str,
+        request: ToolInvocationRequest,
+        *,
+        bearer_token: str,
+    ) -> ToolInvocationResponse:
+        """执行一次工具调用（§3.6）。HTTP 200 下 ``status`` 承载业务结果（含 FAILED/UNKNOWN）。"""
+
+        payload = await self._request(
+            "POST",
+            f"{AGENT_RUNS_PATH}/{run_id}/tool-invocations",
+            body=request.model_dump(by_alias=True, mode="json"),
+            bearer_token=bearer_token,
+            kind="agent_tool_invocation",
+        )
+        return _validate(ToolInvocationResponse, payload, kind="agent_tool_invocation")
+
+    async def agent_run_events(
+        self,
+        run_id: str,
+        report: RunEventReport,
+        *,
+        bearer_token: str,
+    ) -> None:
+        """上报事件与增量（§3.7）；失败由调用方（emitter）重试一次后丢弃，不阻塞图。"""
+
+        await self._request(
+            "POST",
+            f"{AGENT_RUNS_PATH}/{run_id}/events",
+            body=report.model_dump(by_alias=True, mode="json"),
+            bearer_token=bearer_token,
+            kind="agent_events",
+            allow_empty=True,
+        )
+
+    async def agent_run_complete(
+        self,
+        run_id: str,
+        request: CompleteRequest,
+        *,
+        bearer_token: str,
+    ) -> None:
+        """结束上报（§3.4）；对已终态 run 幂等，epoch 不符 409（不重试）。"""
+
+        await self._request(
+            "POST",
+            f"{AGENT_RUNS_PATH}/{run_id}/complete",
+            body=request.model_dump(by_alias=True, mode="json"),
+            bearer_token=bearer_token,
+            kind="agent_complete",
+            allow_empty=True,
+        )
+
+    async def agent_run_fail(
+        self,
+        run_id: str,
+        request: FailRequest,
+        *,
+        bearer_token: str,
+    ) -> None:
+        """失败上报（§3.3）；终态幂等，epoch 不符 409（不重试）。"""
+
+        await self._request(
+            "POST",
+            f"{AGENT_RUNS_PATH}/{run_id}/fail",
+            body=request.model_dump(by_alias=True, mode="json"),
+            bearer_token=bearer_token,
+            kind="agent_fail",
             allow_empty=True,
         )
 

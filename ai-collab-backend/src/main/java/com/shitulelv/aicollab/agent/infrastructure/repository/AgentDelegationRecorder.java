@@ -177,7 +177,7 @@ public class AgentDelegationRecorder {
      * （委派发生在工具执行阶段），预算按策略解析。
      *
      * <p>V82 并行 fan-out（设计文档 §3.1）：同一批次允许多个委派调用（由
-     * {@code AgentToolCallExecutor} 逐个调用本方法受理），每个受理
+     * tool-invocations 端点逐个调用本方法受理），每个受理
      * {@code children_pending+1}、{@code children_used+1}；父运行<b>不再转 QUEUED
      * 挂起</b>，保持 RUNNING 但 {@code lease_expires_at=now()} 立即释放租约——
      * "等待子运行"由 children_pending &gt; 0 表达，claimNext 排除这类运行。</p>

@@ -19,6 +19,7 @@ import com.shitulelv.aicollab.common.exception.BusinessException;
 import com.shitulelv.aicollab.common.exception.ErrorCode;
 import com.shitulelv.aicollab.project.domain.policy.ProjectAccessGuard;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -45,6 +46,9 @@ public class AgentRunService {
     /** 会话聚合 token 硬顶配置（§4.1）；字段注入保持既有构造器形状（部分单测直接 new）。 */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.shitulelv.aicollab.agent.application.runtime.AgentBudgetProperties budgetProperties;
+    /** P4 派发事件发布器（AFTER_COMMIT XADD，见 AgentRunQueuedEvent）；字段注入保持构造器形状。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ApplicationEventPublisher dispatchPublisher;
 
     @org.springframework.beans.factory.annotation.Autowired
     public AgentRunService(ProjectAccessGuard access, AgentRepository repository,
@@ -221,7 +225,9 @@ public class AgentRunService {
                 switch (ResumeIntentRecognizer.classify(request.content())) {
                     case RESUME -> {
                         requireAgentEnabled();
-                        return repository.requestResume(projectId, latest.id());
+                        AgentRunView resumed = repository.requestResume(projectId, latest.id());
+                        dispatchQueuedRun(projectId, resumed.id());
+                        return resumed;
                     }
                     case AMBIGUOUS -> throw new BusinessException(ErrorCode.AGENT_RUN_PAUSED_INPUT,
                             "你的输入可能带有继续之外的新要求。当前任务已暂停：输入\"继续\"可恢复执行原任务；"
@@ -290,7 +296,25 @@ public class AgentRunService {
                 skillCode, pageContextJson);
         events.append(projectId, run.id(), AgentEventType.RUN_CREATED,
                 json.createObjectNode().put("status", run.status().name()));
+        dispatchQueuedRun(projectId, run.id());
         return run;
+    }
+
+    /**
+     * P4 派发（契约 §3.2）：事务内发布 QUEUED 事件，{@code AFTER_COMMIT} 后 XADD
+     * {@code AGENT_RUN} 消息。无发布器（单测装配）或运行已离开 QUEUED 时跳过。
+     */
+    private void dispatchQueuedRun(UUID projectId, UUID runId) {
+        if (dispatchPublisher == null) {
+            return;
+        }
+        repository.findRun(projectId, runId)
+                .filter(run -> run.status() == AgentRunStatus.QUEUED)
+                .ifPresent(run -> dispatchPublisher.publishEvent(
+                        new com.shitulelv.aicollab.agent.job.AgentRunQueuedEvent(
+                                projectId, runId,
+                                repository.claimVersionOf(projectId, runId),
+                                run.requesterId())));
     }
 
     @Transactional(readOnly = true)
@@ -348,6 +372,7 @@ public class AgentRunService {
         visibility.requireRun(projectId, runId);
         requireAgentEnabled();
         AgentRunView run = repository.requestResume(projectId, runId);
+        dispatchQueuedRun(projectId, run.id());
         return runDetail(run);
     }
 
@@ -413,9 +438,12 @@ public class AgentRunService {
                 run.status(), AgentRunStatus.QUEUED, null)) {
             throw new BusinessException(ErrorCode.VERSION_CONFLICT);
         }
+        // P4：重排队即换发认领代次，旧 worker 的 in-flight 回调全部失效（契约 §5.2）。
+        repository.bumpClaimVersion(projectId, runId);
         AgentRunView retried = repository.findRun(projectId, runId).orElseThrow();
         events.append(projectId, runId, AgentEventType.RUN_RETRY_SCHEDULED,
                 json.createObjectNode().put("status", retried.status().name()));
+        dispatchQueuedRun(projectId, runId);
         return retried;
     }
 
@@ -440,6 +468,7 @@ public class AgentRunService {
         AgentRunView continued = repository.continueRun(run, userResponse.strip());
         events.append(projectId, runId, AgentEventType.RUN_CREATED,
                 json.createObjectNode().put("status", continued.status().name()));
+        dispatchQueuedRun(projectId, runId);
         return continued;
     }
 }

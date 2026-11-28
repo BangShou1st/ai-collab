@@ -32,6 +32,7 @@ from fastapi import FastAPI
 from redis.asyncio import Redis
 
 from ai_collab_worker import __version__
+from ai_collab_worker.agent.runtime_db import AgentRuntimeDatabase
 from ai_collab_worker.api import health
 from ai_collab_worker.api.errors import install_error_handlers
 from ai_collab_worker.api.health import add_readiness_check
@@ -56,6 +57,7 @@ from ai_collab_worker.prompts.store import PromptStore
 from ai_collab_worker.retrieval.pipeline import KnowledgeSearchPipeline
 from ai_collab_worker.retrieval.store import PostgresRetrievalStore
 from ai_collab_worker.security.redaction import SECRETS
+from ai_collab_worker.tasks.agent_run import TASK_TYPE_AGENT_RUN, AgentRunHandler, AgentRunTransport
 from ai_collab_worker.tasks.index import build_index_handlers
 from ai_collab_worker.tasks.memory import TASK_TYPE as MEMORY_TASK_TYPE
 from ai_collab_worker.tasks.memory import MemoryExtractionHandler
@@ -64,12 +66,13 @@ from ai_collab_worker.tasks.stream import (
     DEFAULT_SOCKET_TIMEOUT_SECONDS,
     StreamConsumer,
     TaskHandler,
+    TaskTransport,
 )
 
 
 @asynccontextmanager
 async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
-    """启动：日志/脱敏/环境校验 → 用量上报 → Stream 消费；退出：反序优雅停机。"""
+    """启动：日志/脱敏/环境校验 → ai_runtime checkpoint 表 → 用量上报 → Stream 消费；退出反序。"""
 
     settings: Settings = app.state.settings
     usage: UsageReporter = app.state.usage_reporter
@@ -77,6 +80,7 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     java: JavaInternalClient = app.state.java_internal
     redis: Redis | None = app.state.redis
     index_db: IndexDatabase | None = app.state.index_db
+    runtime_db: AgentRuntimeDatabase | None = getattr(app.state, "agent_runtime_db", None)
     try:
         configure_logging(settings.log_level)
         assert_env_allowlist(os.environ)
@@ -88,6 +92,8 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
             SECRETS.add(db_pw)
         if index_db is not None:
             await index_db.start()
+        if runtime_db is not None:
+            await runtime_db.ensure_checkpoint_tables()
         usage.start()
         if consumer is not None:
             consumer.start()
@@ -105,6 +111,8 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
         app.state.lease_cache.clear()
         if redis is not None:
             await redis.aclose()
+        if runtime_db is not None:
+            await runtime_db.aclose()
         if index_db is not None:
             await index_db.aclose()
         await java.aclose()
@@ -164,9 +172,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.redis = None
     app.state.stream_consumer = None
     app.state.index_db = None
+    app.state.agent_runtime_db = None
     app.state.knowledge_search_pipeline = None
     app.state.background_tasks = set()
     index_db: IndexDatabase | None = None
+    runtime_db: AgentRuntimeDatabase | None = None
+    worker_id = resolved.worker_id or default_worker_id()
     if resolved.index_database_url is not None:
         index_db = IndexDatabase(resolved.index_database_url)
         app.state.index_db = index_db
@@ -174,6 +185,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             store=PostgresRetrievalStore(index_db), kernel=kernel
         )
         add_readiness_check(app, "ai_index", index_db.readiness_failure)
+        # P4：LangGraph checkpoint 的 ai_runtime 复用同一连接串，独立小池。
+        runtime_db = AgentRuntimeDatabase(resolved.index_database_url)
+        app.state.agent_runtime_db = runtime_db
+        add_readiness_check(app, "ai_runtime", runtime_db.readiness_failure)
     if resolved.redis_url is not None:
         redis = Redis.from_url(
             resolved.redis_url.get_secret_value(),
@@ -186,14 +201,29 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 settings=resolved, java=java, kernel=kernel, prompt_store=store
             ),
         }
+        transports: dict[str, TaskTransport] = {}
         if index_db is not None:
             handlers.update(build_index_handlers(java=java, kernel=kernel, db=index_db))
+        if runtime_db is not None:
+            # P4：Agent 推理需要 ai_runtime checkpoint 池；未配置 ai_index 连接串时
+            # 不注册（与 index_db 一同缺失属部署错误，readiness 已拦截）。
+            handlers[TASK_TYPE_AGENT_RUN] = AgentRunHandler(
+                settings=resolved,
+                java=java,
+                kernel=kernel,
+                prompt_store=store,
+                runtime_db=runtime_db,
+                search_pipeline=app.state.knowledge_search_pipeline,
+                worker_id=worker_id,
+            )
+            transports[TASK_TYPE_AGENT_RUN] = AgentRunTransport(java, worker_id=worker_id)
         consumer = StreamConsumer(
             redis,
             java,
             handlers,
-            worker_id=resolved.worker_id or default_worker_id(),
+            worker_id=worker_id,
             concurrency=resolved.task_concurrency,
+            transports=transports,
         )
         app.state.redis = redis
         app.state.stream_consumer = consumer

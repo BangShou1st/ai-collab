@@ -1,7 +1,6 @@
 package com.shitulelv.aicollab.system.application.service;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.shitulelv.aicollab.agent.application.AgentWorkerConcurrencyManager;
 import com.shitulelv.aicollab.common.exception.BusinessException;
 import com.shitulelv.aicollab.common.exception.ErrorCode;
 import com.shitulelv.aicollab.system.api.dto.UpdateSystemConfigRequest;
@@ -32,7 +31,6 @@ class SystemConfigServiceTest {
     private UserService userService;
     private ObjectMapper objectMapper;
     private JdbcTemplate jdbcTemplate;
-    private AgentWorkerConcurrencyManager concurrencyManager;
     private SystemConfigService service;
 
     private final UUID adminUserId = UUID.randomUUID();
@@ -44,7 +42,6 @@ class SystemConfigServiceTest {
         userService = mock(UserService.class);
         objectMapper = new ObjectMapper().findAndRegisterModules();
         jdbcTemplate = mock(JdbcTemplate.class);
-        concurrencyManager = mock(AgentWorkerConcurrencyManager.class);
 
         com.shitulelv.aicollab.user.entity.UserEntity adminUser = mock(com.shitulelv.aicollab.user.entity.UserEntity.class);
         when(userService.requireSystemAdmin(adminUserId)).thenReturn(adminUser);
@@ -52,7 +49,6 @@ class SystemConfigServiceTest {
                 .thenThrow(new BusinessException(ErrorCode.ADMIN_REQUIRED));
 
         service = new SystemConfigService(repository, userService, objectMapper, jdbcTemplate, true);
-        org.springframework.test.util.ReflectionTestUtils.setField(service, "concurrencyManager", concurrencyManager);
     }
 
     @Test
@@ -145,7 +141,6 @@ class SystemConfigServiceTest {
         assertThat(service.getWorkerConcurrency()).isEqualTo(4);
 
         // Verify concurrency manager resized executor
-        verify(concurrencyManager).setConcurrency(4);
 
         // Verify audit saved
         ArgumentCaptor<SystemConfigAudit> auditCaptor = ArgumentCaptor.forClass(SystemConfigAudit.class);
@@ -208,7 +203,6 @@ class SystemConfigServiceTest {
 
         assertThat(service.isAgentEnabled()).isTrue();
         assertThat(service.isChatEnabled()).isTrue();
-        verify(concurrencyManager).setConcurrency(3);
     }
 
     @Test
@@ -247,7 +241,6 @@ class SystemConfigServiceTest {
         assertThat(service.isAgentEnabled()).isTrue();
         assertThat(service.isChatEnabled()).isTrue();
         assertThat(service.getWorkerConcurrency()).isEqualTo(4);
-        verify(concurrencyManager).setConcurrency(4);
     }
 
     @Test

@@ -1,7 +1,6 @@
 package com.shitulelv.aicollab.agent.infrastructure.repository;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.shitulelv.aicollab.agent.application.AgentRecoveryJob;
 import com.shitulelv.aicollab.agent.application.view.ClaimedAgentRun;
 import com.shitulelv.aicollab.agent.infrastructure.repository.AgentRepository;
 import com.shitulelv.aicollab.agent.infrastructure.repository.AgentRunEventRecorder;
@@ -44,7 +43,6 @@ class AgentDualInstanceClaimPostgresTest {
 
     static JdbcTemplate jdbc;
     static AgentRepository repository;
-    static AgentRecoveryJob recovery;
 
     @BeforeAll
     static void migrate() {
@@ -54,7 +52,6 @@ class AgentDualInstanceClaimPostgresTest {
         jdbc = new JdbcTemplate(dataSource);
         var recorder = new AgentRunEventRecorder(jdbc, new ObjectMapper().findAndRegisterModules());
         repository = new AgentRepository(jdbc, new ObjectMapper().findAndRegisterModules(), recorder);
-        recovery = new AgentRecoveryJob(repository);
     }
 
     @AfterEach
@@ -109,7 +106,7 @@ class AgentDualInstanceClaimPostgresTest {
                     start.await();
                     int claimed = 0;
                     for (int i = 0; i < runCount * 2; i++) {
-                        var claimedRun = recovery.claim(workerId, Duration.ofMinutes(6));
+                        var claimedRun = repository.claimNext(workerId, Duration.ofMinutes(6));
                         if (claimedRun.isEmpty()) {
                             break;
                         }

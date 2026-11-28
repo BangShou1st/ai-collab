@@ -132,6 +132,9 @@ class MetadataFilter:
     field: str
     operator: FilterOperator
     value: Any
+    # 注意：``operator`` 注解为非 Optional（Java 侧等价语义）；下方 ``is None`` 检查
+    # 是跨语言构造的运行时防线，mypy (warn_unreachable) 会报 unreachable，
+    # 用 runtime 防线形态改写以保持行为与类型一致。
 
     def __post_init__(self) -> None:
         if self.field is None or is_blank(self.field):
@@ -144,7 +147,8 @@ class MetadataFilter:
                 f"Whitelisted fields are: {sorted(ALLOWED_FIELDS)}"
             )
             raise IllegalArgumentException(msg)
-        if self.operator is None:
+        operator_any: Any = self.operator
+        if operator_any is None:
             msg = f"Metadata filter operator cannot be null for field '{self.field}'"
             raise IllegalArgumentException(msg)
         supported = FIELD_OPERATORS.get(self.field)

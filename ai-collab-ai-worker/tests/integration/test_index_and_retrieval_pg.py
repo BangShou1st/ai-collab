@@ -134,7 +134,11 @@ def postgres() -> Iterator[PostgresContainer]:
 
 
 def _pg_url(container: PostgresContainer, *, user: str, password: str) -> str:
+    # Windows 本地：容器 host 返回 localhost，SelectorEventLoop 下其解析拖 ~130s；
+    # 归一到 127.0.0.1（跨平台等价，CI Linux 不受影响）。
     host = container.get_container_host_ip()
+    if host in ('localhost', '::1', '0.0.0.0'):
+        host = '127.0.0.1'
     port = container.get_exposed_port(5432)
     return f"postgresql://{user}:{password}@{host}:{port}/{container.dbname}"
 

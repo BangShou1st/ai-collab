@@ -174,6 +174,24 @@ class Settings(BaseSettings):
         le=50,
         description="每次记忆抽取提交给 Java 的候选上限；不得高于契约的 50。",
     )
+    agent_event_flush_interval_ms: int = Field(
+        default=500,
+        ge=50,
+        le=10_000,
+        description="Agent run 事件/增量攒批上报的兜底间隔（毫秒）；节点边界与批满立即刷。",
+    )
+    agent_subgraph_max_concurrency: int = Field(
+        default=3,
+        ge=1,
+        le=16,
+        description="Agent 图内并行（含调研子 Agent Send）的并发上限。",
+    )
+    agent_search_top_k: int = Field(
+        default=8,
+        ge=1,
+        le=20,
+        description="Agent 本地 search_project_knowledge 的检索条数（topK）。",
+    )
 
     @field_validator("redis_url")
     @classmethod

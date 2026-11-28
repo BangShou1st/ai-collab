@@ -48,6 +48,11 @@ public class AgentApprovalService {
     private final AgentEventService events;
     private final AgentHistoryVisibilityService visibility;
     private final AgentApprovalPolicy policy = new AgentApprovalPolicy();
+    /** P4 审批后重排队 + 派发（契约 §5.4）；字段注入保持构造器形状（部分单测直接 new）。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.shitulelv.aicollab.agent.application.internal.AgentRunInternalService runInternal;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private org.springframework.context.ApplicationEventPublisher dispatchPublisher;
 
     public AgentApprovalService(
             AgentApprovalRepository approvals, AgentToolRegistry tools,
@@ -381,7 +386,11 @@ public class AgentApprovalService {
                 approval, approverId, idempotencyKey, json.valueToTree(result));
         events.append(projectId, approval.runId(), AgentEventType.APPROVAL_APPROVED,
                 json.createObjectNode().put("approvalId", approvalId.toString()));
-        // 审批解耦：不再 requeue Run
+        // P4 契约 §5.4：审批通过 → 写执行完成 → run 重排队（epoch+1）+ 派发，
+        // Python 用 Command(resume=审批结果) 从 checkpoint 续跑。已终态运行不重排队
+        // （状态机不允许，requeueForDispatch 条件更新自然拒绝）。
+        requeueWaitingRun(projectId, approval.runId(), resolved.id(), "APPROVED",
+                json.valueToTree(result), null);
         return resolved;
     }
 
@@ -415,7 +424,37 @@ public class AgentApprovalService {
                 approval, approverId, idempotencyKey, reason == null ? "" : reason.trim());
         events.append(projectId, approval.runId(), AgentEventType.APPROVAL_REJECTED,
                 json.createObjectNode().put("approvalId", approvalId.toString()));
+        // P4 契约 §5.4：拒绝同样重排队续跑，Python 收到 REJECTED 继续推理。
+        requeueWaitingRun(projectId, approval.runId(), resolved.id(), "REJECTED", null,
+                resolved.rejectionReason());
         return resolved;
+    }
+
+    /**
+     * P4：WAITING_FOR_APPROVAL 运行重排队并派发（AFTER_COMMIT XADD）。
+     * 写入 pending_resume（契约 §3.5 pendingResume）；run 非 WAITING（已取消/终态）时静默跳过。
+     */
+    private void requeueWaitingRun(UUID projectId, UUID runId, UUID approvalId,
+            String proposalStatus, JsonNode proposalResult, String rejectionReason) {
+        if (runInternal == null || dispatchPublisher == null) {
+            return;
+        }
+        var pendingResume = json.createObjectNode();
+        pendingResume.put("kind", "APPROVAL");
+        pendingResume.put("proposalId", approvalId.toString());
+        pendingResume.put("proposalStatus", proposalStatus);
+        if (proposalResult != null) {
+            pendingResume.set("proposalResult", proposalResult);
+        }
+        if (rejectionReason != null) {
+            pendingResume.put("rejectionReason", rejectionReason);
+        }
+        var requeued = runInternal.requeueForDispatch(projectId, runId,
+                com.shitulelv.aicollab.agent.domain.model.AgentRunStatus.WAITING_FOR_APPROVAL,
+                pendingResume);
+        requeued.ifPresent(value -> dispatchPublisher.publishEvent(
+                new com.shitulelv.aicollab.agent.job.AgentRunQueuedEvent(
+                        projectId, runId, value.epoch(), value.requesterId())));
     }
 
     private AgentApprovalView requireLocked(UUID projectId, UUID approvalId) {

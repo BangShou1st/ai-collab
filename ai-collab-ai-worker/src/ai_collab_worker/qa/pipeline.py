@@ -30,8 +30,8 @@ import asyncio
 import datetime as dt
 import logging
 import uuid
-from collections.abc import AsyncIterator
-from typing import Final
+from collections.abc import AsyncIterator, Awaitable, Callable
+from typing import TYPE_CHECKING, Final
 
 from ai_collab_worker.api.query_plan import QueryPlanService
 from ai_collab_worker.contract.common import AppError, ErrorCode
@@ -59,6 +59,12 @@ from ai_collab_worker.contract.knowledge_search import (
 )
 from ai_collab_worker.models.kernel import CallScope, ModelKernel, StreamAbortedError
 from ai_collab_worker.models.lease import LeasePurpose
+
+if TYPE_CHECKING:
+    type PlanEnhancerCallback = Callable[
+        [str, tuple[str, ...], uuid.UUID | None, uuid.UUID | None],
+        Awaitable[QueryPlanOutcome | None],
+    ]
 from ai_collab_worker.prompts.render import load_current, render_template
 from ai_collab_worker.prompts.store import PromptStore
 from ai_collab_worker.qa.assembly import (
@@ -213,7 +219,7 @@ class KnowledgeQaPipeline:
         request: KnowledgeQaRequest,
         *,
         bearer_token: str,
-        emit: asyncio.Queue[bytes],
+        emit: asyncio.Queue[bytes | None],
     ) -> None:
         # 1. 多轮消歧（history 由 Java 快照下发，预算/窗口在此执行）
         understanding = self._understanding.understand(_history_messages(request), request.question)
@@ -237,8 +243,9 @@ class KnowledgeQaPipeline:
             if structured.semantic_query and structured.semantic_query.strip()
             else retrieval_query
         )
+        trace_strategy = decision.strategy
         retrieval_trace = RetrievalTrace(
-            strategy=decision.strategy.value,
+            strategy=trace_strategy.value if trace_strategy is not None else "",
             effective_query=effective_query,
             route_reason=decision.reason,
             sub_queries=tuple(decision.sub_queries),
@@ -366,7 +373,7 @@ class KnowledgeQaPipeline:
             project_id=request.project_id,
             user_id=request.user_id,
             intent=SearchIntent.KNOWLEDGE_QA,
-            strategy=decision.strategy.value,
+            strategy=decision.strategy.value if decision.strategy is not None else "",
             queries=_outbound_queries(decision, effective_query),
             original_query=request.question,
             visible_document_ids=request.visible_document_ids,
@@ -391,7 +398,7 @@ class KnowledgeQaPipeline:
             ) from None
         return response.hits
 
-    def _plan_enhancer(self, bearer_token: str):
+    def _plan_enhancer(self, bearer_token: str) -> PlanEnhancerCallback | None:
         """COMPLEX 分支的进程内 query plan 增强（Q3=a）：直接调 QueryPlanService。"""
 
         plan_service = self._plan_service
@@ -401,9 +408,12 @@ class KnowledgeQaPipeline:
         async def enhance(
             semantic_query: str,
             document_ids: tuple[str, ...],
-            user_id: uuid.UUID,
-            project_id: uuid.UUID,
+            user_id: uuid.UUID | None,
+            project_id: uuid.UUID | None,
         ) -> QueryPlanOutcome | None:
+            if user_id is None or project_id is None:
+                # 路由契约允许 Optional；身份缺失按 fail-closed 回本地规则（Q3=a 语义）
+                return None
             from ai_collab_worker.contract.query_plan import QueryPlanRequest
 
             body = QueryPlanRequest(

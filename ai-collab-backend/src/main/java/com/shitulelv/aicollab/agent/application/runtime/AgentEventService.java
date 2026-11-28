@@ -14,10 +14,13 @@ import java.util.UUID;
 public class AgentEventService {
     private final AgentEventRepository repository;
     private final AgentEventStreamService streams;
+    private final AgentRunEventRedisPublisher redisPublisher;
 
-    public AgentEventService(AgentEventRepository repository, AgentEventStreamService streams) {
+    public AgentEventService(AgentEventRepository repository, AgentEventStreamService streams,
+            AgentRunEventRedisPublisher redisPublisher) {
         this.repository = repository;
         this.streams = streams;
+        this.redisPublisher = redisPublisher;
     }
 
     public AgentRunEventView append(
@@ -28,10 +31,12 @@ public class AgentEventService {
                 @Override
                 public void afterCommit() {
                     streams.publish(event);
+                    redisPublisher.appendDurable(runId, event.sequence(), type.name(), safePayload);
                 }
             });
         } else {
             streams.publish(event);
+            redisPublisher.appendDurable(runId, event.sequence(), type.name(), safePayload);
         }
         return event;
     }
@@ -42,8 +47,12 @@ public class AgentEventService {
         return append(projectId, runId, type, safePayload);
     }
 
-    /** 临时正文帧的轻量转发（见 AgentEventStreamService#publishContentDelta）；不走持久事件入口。 */
+    /**
+     * 临时正文帧转发（P4）：经 per-run Stream 投递（跨实例可见）；旧进程内直推通道已删除。
+     * 载荷形状 {@code {modelCallId, revision, text, final}}。
+     */
     public void publishContentDelta(UUID projectId, UUID runId, Object payload) {
-        streams.publishContentDelta(projectId, runId, payload);
+        var node = new com.fasterxml.jackson.databind.ObjectMapper().valueToTree(payload);
+        redisPublisher.appendDeltaPayload(runId, node);
     }
 }
