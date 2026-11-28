@@ -14,7 +14,8 @@ import java.util.List;
 import java.util.UUID;
 
 @Repository
-public class AgentEventRepository {
+public class AgentEventRepository implements
+        com.shitulelv.aicollab.agent.application.runtime.AgentRunEventIngestService.IngestStore {
     private final JdbcTemplate jdbc;
     private final ObjectMapper json;
 

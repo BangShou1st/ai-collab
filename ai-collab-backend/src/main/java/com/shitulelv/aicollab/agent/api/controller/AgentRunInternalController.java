@@ -1,20 +1,16 @@
 package com.shitulelv.aicollab.agent.api.controller;
 
 import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.shitulelv.aicollab.agent.application.internal.AgentRunContextService;
 import com.shitulelv.aicollab.agent.application.internal.AgentRunFinishService;
 import com.shitulelv.aicollab.agent.application.internal.AgentRunInternalService;
 import com.shitulelv.aicollab.agent.application.internal.AgentToolInvocationService;
 import com.shitulelv.aicollab.agent.application.runtime.AgentRunEventIngestService;
-import com.shitulelv.aicollab.agent.application.runtime.AgentRunEventRedisPublisher;
 import com.shitulelv.aicollab.agent.application.view.AgentRunView;
+import com.shitulelv.aicollab.agent.domain.model.AgentEventType;
 import com.shitulelv.aicollab.common.exception.BusinessException;
 import com.shitulelv.aicollab.common.exception.ErrorCode;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.http.ResponseEntity;
-import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -23,6 +19,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -32,44 +29,34 @@ import java.util.UUID;
  * {@code /internal/ai/agent/runs/{runId}/**}（scope {@code agent:run:{runId}}）回调。
  *
  * <p>鉴权由 {@code InternalAiTokenFilter} 完成（scope + rid 绑定路径校验），控制器从
- * request attribute 读取验签 claims 校验 {@code uid/pid/ep} 与运行行绑定。</p>
+ * request attribute 读取验签 claims 校验 {@code rid} 与运行行绑定；epoch/租约门禁由
+ * {@link AgentRunInternalService#gateMatches} 快速判定 + 服务层条件更新双层兜底。
+ * 响应一律用 Map/record 构造（Controller 层不触碰 ObjectMapper/JdbcTemplate——架构红线）。</p>
  */
 @RestController
 @RequestMapping("/internal/ai/agent/runs/{runId}")
 public class AgentRunInternalController {
-
-    private static final Logger log = LoggerFactory.getLogger(AgentRunInternalController.class);
 
     private final AgentRunInternalService internal;
     private final AgentRunFinishService finish;
     private final AgentRunContextService contexts;
     private final AgentToolInvocationService tools;
     private final AgentRunEventIngestService eventIngest;
-    private final AgentRunEventRedisPublisher redisPublisher;
-    private final TransactionTemplate transactions;
-    private final ObjectMapper json;
-    private final org.springframework.jdbc.core.JdbcTemplate jdbc;
 
     public AgentRunInternalController(AgentRunInternalService internal,
             AgentRunFinishService finish, AgentRunContextService contexts,
-            AgentToolInvocationService tools, AgentRunEventIngestService eventIngest,
-            AgentRunEventRedisPublisher redisPublisher, TransactionTemplate transactions,
-            ObjectMapper json, org.springframework.jdbc.core.JdbcTemplate jdbc) {
+            AgentToolInvocationService tools, AgentRunEventIngestService eventIngest) {
         this.internal = internal;
         this.finish = finish;
         this.contexts = contexts;
         this.tools = tools;
         this.eventIngest = eventIngest;
-        this.redisPublisher = redisPublisher;
-        this.transactions = transactions;
-        this.json = json;
-        this.jdbc = jdbc;
     }
 
     // ---------------------------------------------------------------- claim
 
     @PostMapping("/claim")
-    public ResponseEntity<JsonNode> claim(@PathVariable UUID runId,
+    public ResponseEntity<Map<String, Object>> claim(@PathVariable UUID runId,
             @RequestBody ClaimRequest request,
             jakarta.servlet.http.HttpServletRequest servletRequest) {
         Map<String, Object> claims = verifiedClaims(servletRequest);
@@ -80,18 +67,17 @@ public class AgentRunInternalController {
             return conflict("AGENT_RUN_CLAIM_CONFLICT");
         }
         var value = claimed.get();
-        var body = json.createObjectNode()
-                .put("epoch", value.epoch())
-                .put("leaseExpiresAt", value.leaseExpiresAt().toString())
-                .put("eventSeqBase", value.eventSeqBase())
-                .put("token", internal.issueToken(runId, value.epoch(), value.requesterId()));
-        return ResponseEntity.ok(body);
+        return ResponseEntity.ok(Map.of(
+                "epoch", value.epoch(),
+                "leaseExpiresAt", value.leaseExpiresAt().toString(),
+                "eventSeqBase", value.eventSeqBase(),
+                "token", internal.issueToken(runId, value.epoch(), value.requesterId())));
     }
 
     // ------------------------------------------------------------ heartbeat
 
     @PostMapping("/heartbeat")
-    public ResponseEntity<JsonNode> heartbeat(@PathVariable UUID runId,
+    public ResponseEntity<Map<String, Object>> heartbeat(@PathVariable UUID runId,
             @RequestBody EpochRequest request,
             jakarta.servlet.http.HttpServletRequest servletRequest) {
         Map<String, Object> claims = verifiedClaims(servletRequest);
@@ -101,23 +87,22 @@ public class AgentRunInternalController {
             return conflict("AGENT_RUN_EPOCH_STALE");
         }
         var value = beat.get();
-        var body = json.createObjectNode()
-                .put("leaseExpiresAt", value.leaseExpiresAt().toString())
-                .put("cancelRequested", value.cancelRequested())
-                .put("pauseRequested", value.pauseRequested())
-                .put("token", internal.issueToken(runId, request.epoch(),
-                        UUID.fromString(String.valueOf(claims.get("uid")))));
-        return ResponseEntity.ok(body);
+        return ResponseEntity.ok(Map.of(
+                "leaseExpiresAt", value.leaseExpiresAt().toString(),
+                "cancelRequested", value.cancelRequested(),
+                "pauseRequested", value.pauseRequested(),
+                "token", internal.issueToken(runId, request.epoch(),
+                        UUID.fromString(String.valueOf(claims.get("uid"))))));
     }
 
     // -------------------------------------------------------------- context
 
     @GetMapping("/context")
-    public ResponseEntity<JsonNode> context(@PathVariable UUID runId,
+    public ResponseEntity<?> context(@PathVariable UUID runId,
             jakarta.servlet.http.HttpServletRequest servletRequest) {
         Map<String, Object> claims = verifiedClaims(servletRequest);
         UUID projectId = UUID.fromString(String.valueOf(claims.get("pid")));
-        requireEpochMatch(claims, runId);
+        requireRunMatch(claims, runId);
         AgentRunView run = contexts.requireRun(projectId, runId);
         return ResponseEntity.ok(contexts.buildContext(run));
     }
@@ -125,14 +110,13 @@ public class AgentRunInternalController {
     // ------------------------------------------------------ tool-invocations
 
     @PostMapping("/tool-invocations")
-    public ResponseEntity<JsonNode> toolInvocation(@PathVariable UUID runId,
+    public ResponseEntity<Map<String, Object>> toolInvocation(@PathVariable UUID runId,
             @RequestBody ToolInvocationRequest request,
             jakarta.servlet.http.HttpServletRequest servletRequest) {
         Map<String, Object> claims = verifiedClaims(servletRequest);
         UUID projectId = UUID.fromString(String.valueOf(claims.get("pid")));
-        requireEpochMatch(claims, runId);
-        RunGate gate = runGate(projectId, runId);
-        if (!gate.matches(request.epoch(), request.workerId())) {
+        requireRunMatch(claims, runId);
+        if (!internal.gateMatches(projectId, runId, request.epoch(), request.workerId())) {
             return conflict("AGENT_RUN_EPOCH_STALE");
         }
         AgentRunView run = contexts.requireRun(projectId, runId);
@@ -143,7 +127,7 @@ public class AgentRunInternalController {
         AgentToolInvocationService.Outcome outcome = tools.invoke(run, request.epoch(),
                 invocationId, request.turnSequenceOrDefault(), request.ordinalOrDefault(),
                 request.toolName(), request.arguments());
-        var body = json.createObjectNode();
+        LinkedHashMap<String, Object> body = new LinkedHashMap<>();
         body.put("status", outcome.status());
         body.put("executed", outcome.executed());
         if (outcome.proposalId() != null) {
@@ -154,7 +138,7 @@ public class AgentRunInternalController {
             body.put("question", outcome.question());
         }
         if (outcome.result() != null) {
-            body.set("result", outcome.result());
+            body.put("result", outcome.result());
         }
         return ResponseEntity.ok(body);
     }
@@ -162,55 +146,48 @@ public class AgentRunInternalController {
     // --------------------------------------------------------------- events
 
     @PostMapping("/events")
-    public ResponseEntity<JsonNode> events(@PathVariable UUID runId,
+    public ResponseEntity<Map<String, Object>> events(@PathVariable UUID runId,
             @RequestBody EventsRequest request,
             jakarta.servlet.http.HttpServletRequest servletRequest) {
         Map<String, Object> claims = verifiedClaims(servletRequest);
         UUID projectId = UUID.fromString(String.valueOf(claims.get("pid")));
-        requireEpochMatch(claims, runId);
-        if (!runGate(projectId, runId).matches(request.epoch(), request.workerId())) {
+        requireRunMatch(claims, runId);
+        if (!internal.gateMatches(projectId, runId, request.epoch(), request.workerId())) {
             return conflict("AGENT_RUN_EPOCH_STALE");
         }
         List<AgentRunEventIngestService.ReportedEvent> events = new ArrayList<>();
         if (request.events() != null) {
-            for (JsonNode item : request.events()) {
+            for (EventWire item : request.events()) {
                 events.add(new AgentRunEventIngestService.ReportedEvent(
-                        item.path("seq").asLong(),
-                        parseType(item.path("type").asText(null)),
-                        item.path("payload")));
+                        item.seq(), parseType(item.type()), item.payload()));
             }
         }
         List<AgentRunEventIngestService.ReportedDelta> deltas = new ArrayList<>();
         if (request.deltas() != null) {
-            for (JsonNode item : request.deltas()) {
+            for (DeltaWire item : request.deltas()) {
                 deltas.add(new AgentRunEventIngestService.ReportedDelta(
-                        item.path("modelCallId").asText(""),
-                        item.path("revision").asLong(0),
-                        item.path("text").asText(""),
-                        item.path("final").asBoolean(false)));
+                        item.modelCallId(), item.revision(), item.text(), item.isFinal()));
             }
         }
         AgentRunEventIngestService.IngestResult result =
                 eventIngest.ingest(projectId, runId, events, deltas);
-        var body = json.createObjectNode();
-        body.put("persisted", result.persistedEvents());
-        body.put("deltas", result.deliveredDeltas());
-        return ResponseEntity.ok(body);
+        return ResponseEntity.ok(Map.of(
+                "persisted", result.persistedEvents(),
+                "deltas", result.deliveredDeltas()));
     }
 
     // ------------------------------------------------- complete / fail
 
     @PostMapping("/complete")
-    public ResponseEntity<JsonNode> complete(@PathVariable UUID runId,
+    public ResponseEntity<Map<String, Object>> complete(@PathVariable UUID runId,
             @RequestBody CompleteRequest request,
             jakarta.servlet.http.HttpServletRequest servletRequest) {
         Map<String, Object> claims = verifiedClaims(servletRequest);
         UUID projectId = UUID.fromString(String.valueOf(claims.get("pid")));
-        requireEpochMatch(claims, runId);
-        if (!runGate(projectId, runId).matches(request.epoch(), request.workerId())) {
+        requireRunMatch(claims, runId);
+        if (!internal.gateMatches(projectId, runId, request.epoch(), request.workerId())) {
             return conflict("AGENT_RUN_EPOCH_STALE");
         }
-        var body = json.createObjectNode();
         switch (request.outcome() == null ? "" : request.outcome()) {
             case "WAITING_APPROVAL_SUSPENDED", "WAITING_INPUT_SUSPENDED" -> {
                 var outcome = internal.completeSuspend(projectId, runId,
@@ -218,7 +195,7 @@ public class AgentRunInternalController {
                 if (outcome.isEmpty()) {
                     return conflict("AGENT_RUN_EPOCH_STALE");
                 }
-                body.put("status", outcome.get().status().name());
+                return ResponseEntity.ok(Map.of("status", outcome.get().status().name()));
             }
             case "SUCCEEDED" -> {
                 var finished = finish.finishSuccess(projectId, runId, request.epoch(),
@@ -228,7 +205,7 @@ public class AgentRunInternalController {
                 if (finished.isEmpty()) {
                     return conflict("AGENT_RUN_EPOCH_STALE");
                 }
-                body.put("status", "SUCCEEDED");
+                return ResponseEntity.ok(Map.of("status", "SUCCEEDED"));
             }
             case "CANCELED", "PAUSED" -> {
                 var outcome = internal.completeTerminal(projectId, runId,
@@ -236,58 +213,30 @@ public class AgentRunInternalController {
                 if (outcome.isEmpty()) {
                     return conflict("AGENT_RUN_EPOCH_STALE");
                 }
-                body.put("status", outcome.get().status().name());
+                return ResponseEntity.ok(Map.of("status", outcome.get().status().name()));
             }
             default -> throw new BusinessException(ErrorCode.VALIDATION_ERROR,
                     "未知 outcome: " + request.outcome());
         }
-        return ResponseEntity.ok(body);
     }
 
     @PostMapping("/fail")
-    public ResponseEntity<JsonNode> fail(@PathVariable UUID runId,
+    public ResponseEntity<Map<String, Object>> fail(@PathVariable UUID runId,
             @RequestBody FailRequest request,
             jakarta.servlet.http.HttpServletRequest servletRequest) {
         Map<String, Object> claims = verifiedClaims(servletRequest);
         UUID projectId = UUID.fromString(String.valueOf(claims.get("pid")));
-        requireEpochMatch(claims, runId);
+        requireRunMatch(claims, runId);
         var outcome = internal.fail(projectId, runId, request.epoch(), request.workerId(),
                 request.errorCode() == null ? "AGENT_RUN_FAILED" : request.errorCode(),
                 request.isRetryable());
         if (outcome.isEmpty()) {
             return conflict("AGENT_RUN_EPOCH_STALE");
         }
-        return ResponseEntity.ok(json.createObjectNode().put("status", outcome.get().status()));
+        return ResponseEntity.ok(Map.of("status", outcome.get().status()));
     }
 
     // -------------------------------------------------------------- helpers
-
-    private static JsonNode body(JsonNode node) {
-        return node;
-    }
-
-    /**
-     * 运行门禁快照：epoch（claim_version）/租约所有者/状态的条件核对在控制器层完成，
-     * 服务层写路径仍有同等条件更新兜底（双层 fencing）。
-     */
-    private RunGate runGate(UUID projectId, UUID runId) {
-        var row = jdbc.queryForMap(
-                "SELECT claim_version, lease_owner, status FROM agent_run WHERE project_id=? AND id=?",
-                projectId, runId);
-        Object claimVersion = row.get("claim_version");
-        return new RunGate(
-                claimVersion == null ? Long.MIN_VALUE : ((Number) claimVersion).longValue(),
-                (String) row.get("lease_owner"),
-                (String) row.get("status"));
-    }
-
-    private record RunGate(long claimVersion, String leaseOwner, String status) {
-        boolean matches(long epoch, String workerId) {
-            return "RUNNING".equals(status)
-                    && claimVersion == epoch
-                    && workerId != null && workerId.equals(leaseOwner);
-        }
-    }
 
     @SuppressWarnings("unchecked")
     private static Map<String, Object> verifiedClaims(jakarta.servlet.http.HttpServletRequest request) {
@@ -305,8 +254,8 @@ public class AgentRunInternalController {
                 : Long.parseLong(String.valueOf(ep));
     }
 
-    /** runId 路径绑定已由过滤器校验 rid；此处只做类型一致性兜底。 */
-    private static void requireEpochMatch(Map<String, Object> claims, UUID runId) {
+    /** runId 路径绑定已由过滤器校验 rid；此处做类型一致性兜底。 */
+    private static void requireRunMatch(Map<String, Object> claims, UUID runId) {
         Object rid = claims.get("rid");
         if (rid == null || !runId.toString().equals(String.valueOf(rid))) {
             throw new BusinessException(ErrorCode.AUTH_UNAUTHORIZED, "令牌与运行不匹配");
@@ -324,19 +273,16 @@ public class AgentRunInternalController {
         }
     }
 
-    private com.shitulelv.aicollab.agent.domain.model.AgentEventType parseType(String raw) {
+    private AgentEventType parseType(String raw) {
         try {
-            return com.shitulelv.aicollab.agent.domain.model.AgentEventType.valueOf(raw);
+            return AgentEventType.valueOf(raw);
         } catch (RuntimeException invalid) {
             throw new BusinessException(ErrorCode.VALIDATION_ERROR, "未知事件类型: " + raw);
         }
     }
 
-    private ResponseEntity<JsonNode> conflict(String code) {
-        var body = json.createObjectNode();
-        body.put("code", code);
-        body.put("message", code);
-        return ResponseEntity.status(409).body(body);
+    private ResponseEntity<Map<String, Object>> conflict(String code) {
+        return ResponseEntity.status(409).body(Map.of("code", code, "message", code));
     }
 
     // ---------------------------------------------------------------- DTOs
@@ -358,8 +304,19 @@ public class AgentRunInternalController {
         }
     }
 
+    /** 事件 wire 形状（Jackson 反序列化；payload 保持原样 JSON）。 */
+    public record EventWire(long seq, String type, JsonNode payload) {
+    }
+
+    /** 正文帧 wire 形状（自包含累计快照）。 */
+    public record DeltaWire(String modelCallId, long revision, String text, boolean finalFrame) {
+        public boolean isFinal() {
+            return finalFrame;
+        }
+    }
+
     public record EventsRequest(long epoch, String workerId,
-            JsonNode events, JsonNode deltas) {
+            List<EventWire> events, List<DeltaWire> deltas) {
     }
 
     public record CompleteRequest(long epoch, String workerId, String outcome,

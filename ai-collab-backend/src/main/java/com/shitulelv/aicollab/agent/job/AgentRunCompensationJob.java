@@ -29,6 +29,8 @@ import java.util.concurrent.TimeUnit;
  * </ol>
  */
 @Component
+@org.springframework.boot.autoconfigure.condition.ConditionalOnExpression(
+        "${memory.job.enabled:false} || ${knowledge.index.jobs-enabled:false}")
 public class AgentRunCompensationJob {
 
     public static final String LOCK_KEY = "aicollab:lock:agent-run-compensation";

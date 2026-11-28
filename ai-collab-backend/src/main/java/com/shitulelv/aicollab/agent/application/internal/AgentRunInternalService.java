@@ -275,6 +275,14 @@ public class AgentRunInternalService {
 
     // -------------------------------------------------------------- helpers
 
+    /**
+     * 运行门禁（契约 §3.3 双层 fencing 的控制器侧）：epoch（claim_version）/租约所有者/
+     * 状态核对；服务层写路径仍有同条件的 WHERE 兜底。
+     */
+    public boolean gateMatches(UUID projectId, UUID runId, long epoch, String workerId) {
+        return requireRunning(projectId, runId, epoch, workerId).isPresent();
+    }
+
     private UUID projectIdOf(UUID runId) {
         String projectId = jdbc.queryForObject(
                 "SELECT project_id FROM agent_run WHERE id=?", String.class, runId);
