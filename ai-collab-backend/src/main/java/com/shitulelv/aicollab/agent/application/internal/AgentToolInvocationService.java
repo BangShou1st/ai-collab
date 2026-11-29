@@ -13,6 +13,7 @@ import com.shitulelv.aicollab.agent.domain.tool.AgentToolContext;
 import com.shitulelv.aicollab.agent.domain.tool.AgentToolResult;
 import com.shitulelv.aicollab.agent.domain.tool.AgentToolResultSanitizer;
 import com.shitulelv.aicollab.agent.domain.tool.ApprovalWriteAgentTool;
+import com.shitulelv.aicollab.agent.domain.tool.ControlledWriteAgentTool;
 import com.shitulelv.aicollab.agent.infrastructure.repository.AgentEventRepository;
 import com.shitulelv.aicollab.agent.infrastructure.repository.AgentRepository;
 import com.shitulelv.aicollab.agent.infrastructure.tool.AgentToolRegistry;
@@ -94,19 +95,38 @@ public class AgentToolInvocationService {
     /**
      * 受理一次工具调用。run 视图由调用方按 epoch/租约校验后取得（本方法信任入口校验）。
      */
-    public Outcome invoke(AgentRunView run, long epoch, UUID invocationId,
+    public Outcome invoke(AgentRunView run, long epoch, String invocationKey,
             int turnSequence, int ordinal, String toolName, JsonNode arguments) {
         Objects.requireNonNull(run, "run");
-        Objects.requireNonNull(invocationId, "invocationId");
-        // 1. 幂等：已终态的 invocation 直接回放（executed=false 表示未再次执行）。
+        Objects.requireNonNull(invocationKey, "invocationId");
+        // 账本列是 UUID（V47），而 provider 的 tool_call.id（如 call_00_xxx）与子 Agent 的
+        // sub:{i}:{id} 都不是 UUID。对非 UUID 身份做确定性派生：同一 provider id / 子 Agent
+        // 命名空间跨恢复重算得到同一 UUID，幂等语义不变；原始 key 保留在 tool_call_id 列。
+        UUID invocationId = invocationUuid(run.id(), invocationKey);
+        // 1. 幂等：已终态或已受理待审批的 invocation 直接回放（executed=false 表示未再次执行）。
+        //    挂起中的 PENDING（proposalId 已写入）回放 PENDING_APPROVAL/PENDING_USER_INPUT，
+        //    而不是去"接管"它——恢复重跑时 Python 需要同一提案号才能正确 interrupt/resume。
         Optional<AgentInvocationLedger.Stored> stored = ledger.find(invocationId);
-        if (stored.isPresent() && stored.get().terminal()) {
+        if (stored.isPresent() && (stored.get().terminal() || stored.get().proposalId() != null)) {
+            // 提案已落库但挂起态尚未提交（提案→账本→挂起三段提交之间的崩溃窗口）：
+            // 恢复重放时补写挂起态，否则 completeSuspend/approve 都会因 run 仍是 RUNNING 被拒。
+            if ("PENDING".equals(stored.get().status()) && stored.get().proposalId() != null) {
+                transactions.executeWithoutResult(status ->
+                        internal.markWaitingForApproval(run.projectId(), run.id()));
+            } else if ("PENDING".equals(stored.get().status())) {
+                JsonNode storedResult = parse(stored.get().resultJson());
+                String question = storedResult == null ? "" : storedResult.path("question").asText("");
+                transactions.executeWithoutResult(status ->
+                        internal.markWaitingForUserInput(run.projectId(), run.id(), question));
+            }
             return replayed(stored.get(), toolName);
         }
 
         // 2. 预订账本行（并发重复：唯一约束裁决，有界等待对方收口）。
-        boolean reserved = ledger.reserve(run.id(), invocationId, turnSequence, ordinal,
-                toolName, arguments);
+        //    审批写工具的预订行代表"提案已受理、尚未人工批准"，执行证据必须保持为空：
+        //    写入 execution_safety 会让恢复路径把它当成已派发副作用而拒绝重试。
+        boolean reserved = ledger.reserve(run.id(), invocationId, invocationKey, turnSequence,
+                ordinal, toolName, arguments, epoch, false);
         if (!reserved) {
             Optional<AgentInvocationLedger.Stored> raced = ledger.awaitTerminal(invocationId);
             return raced.map(s -> replayed(s, toolName))
@@ -138,7 +158,17 @@ public class AgentToolInvocationService {
             throw new BusinessException(ErrorCode.AGENT_RUN_CANCELED);
         }
 
-        // 6. 执行（配额池 + deadline；无事务状态下进行）。
+        // 6. 写工具分流：审批写只提案、绝不执行（契约 §3.6.5 / §5.4）；受控写在受理前
+        //    登记派发证据（结果未知时不得重发）。普通只读工具直接执行。
+        if (tool instanceof ApprovalWriteAgentTool writeTool) {
+            return proposeOnly(run, invocationId, invocationKey, toolName, arguments, writeTool,
+                    toolCtx);
+        }
+        if (isControlledWrite(tool)) {
+            ledger.markDispatched(invocationId, epoch, tool.executionSafety().name());
+        }
+
+        // 7. 执行（配额池 + deadline；无事务状态下进行）。
         transactions.executeWithoutResult(status -> emit(run, AgentEventType.TOOL_CALL_STARTED,
                 json.createObjectNode()
                         .put("invocationId", invocationId.toString())
@@ -162,10 +192,7 @@ public class AgentToolInvocationService {
             return finishFailure(run, invocationId, toolName, "AGENT_TOOL_EXECUTION_FAILED");
         }
 
-        // 7. 分支收口：审批写 / 用户输入 / 普通读写。
-        if (tool instanceof ApprovalWriteAgentTool writeTool) {
-            return finishProposal(run, invocationId, toolName, arguments, writeTool, toolCtx);
-        }
+        // 8. 分支收口：用户输入 / 普通读写。
         if ("request_user_input".equals(toolName)) {
             return finishUserInput(run, invocationId, toolName,
                     arguments.path("question").asText(""));
@@ -195,10 +222,16 @@ public class AgentToolInvocationService {
                 : Outcome.ok(invocationId, sanitized);
     }
 
-    private Outcome finishProposal(AgentRunView run, UUID invocationId,
+    /**
+     * 审批写提案（契约 §3.6.5）：只创建/修订提案并把 run 置 {@code WAITING_FOR_APPROVAL}，
+     * <b>不调用</b> {@code writeTool.execute}——业务写只发生在人工审批通过后的
+     * {@link AgentApprovalService#approve} 事务内，且恰好一次。
+     */
+    private Outcome proposeOnly(AgentRunView run, UUID invocationId, String invocationKey,
             String toolName, JsonNode arguments, ApprovalWriteAgentTool writeTool,
             AgentToolContext toolCtx) {
-        ModelToolCall call = new ModelToolCall(invocationId.toString(), toolName, arguments, null);
+        // 提案绑定账本行：用账本 UUID 作 tool_call_id，审批收口时可按 proposal_id 精确结算。
+        ModelToolCall call = new ModelToolCall(invocationKey, toolName, arguments, null);
         ModelTurnResult turn = syntheticTurn(call);
         try {
             var outcome = approvals.proposeOrRevise(run, turn, call, toolCtx, writeTool);
@@ -230,6 +263,11 @@ public class AgentToolInvocationService {
         }
     }
 
+    /** 受控写工具：不做人工审批，但结果未知时不得自动重发（AGENTS.md §6）。 */
+    private boolean isControlledWrite(AgentTool tool) {
+        return tool instanceof ControlledWriteAgentTool;
+    }
+
     private Outcome finishUserInput(AgentRunView run, UUID invocationId,
             String toolName, String question) {
         JsonNode toolResult = json.createObjectNode()
@@ -237,7 +275,7 @@ public class AgentToolInvocationService {
                 .put("question", question);
         ledger.finalize(invocationId, "PENDING", toolResult, null);
         transactions.executeWithoutResult(status ->
-                repository.recordWaitingForInput(run, question));
+                internal.markWaitingForUserInput(run.projectId(), run.id(), question));
         return Outcome.pendingUserInput(invocationId, question);
     }
 
@@ -315,6 +353,20 @@ public class AgentToolInvocationService {
         } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
             return null;
         }
+    }
+
+    /**
+     * provider/子 Agent 的调用身份 → 账本 UUID。
+     *
+     * <p>{@code agent_tool_invocation.invocation_id} 是<b>全局</b>唯一列，而 provider 的
+     * {@code tool_call.id} 只保证单次响应内唯一（不同 run 可能复用，例如确定性 mock）。
+     * 因此派生必须带 runId：同一 run 内恢复重算稳定（幂等前提），不同 run 互不冲突。
+     * 已是 UUID 且全局唯一时也统一加 runId 命名空间，避免跨 run 撞键。</p>
+     */
+    private static UUID invocationUuid(UUID runId, String invocationKey) {
+        return UUID.nameUUIDFromBytes(
+                ("agent-invocation:" + runId + ":" + invocationKey)
+                        .getBytes(java.nio.charset.StandardCharsets.UTF_8));
     }
 
     /** 工具调用受理结果（契约 §3.6 响应形状的 Java 侧模型）。 */

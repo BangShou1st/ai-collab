@@ -87,6 +87,8 @@ public class AgentEventStreamService {
             + AgentRunEventRedisPublisher.LIVE_SUFFIX;
     /** 单次增量 XRANGE 读取条数上限。 */
     private static final long DELTA_READ_COUNT = 200L;
+    /** 订阅可见性结论缓存窗口（毫秒）；撤权最多延迟这么久生效。 */
+    private static final long VISIBILITY_CACHE_MILLIS = 5_000L;
 
     private final ProjectAccessGuard access;
     private final AgentRepository runs;
@@ -214,6 +216,15 @@ public class AgentEventStreamService {
         emitter.onCompletion(() -> remove(subscription));
         emitter.onTimeout(() -> remove(subscription));
         emitter.onError(ignored -> remove(subscription));
+        // 立即写一帧注释，把 HTTP 响应头与首块数据 flush 出去。
+        // 为什么必须：SseEmitter 只有在第一次 send 时才提交响应；若 run 还没有事件，
+        // 客户端（浏览器 EventSource / httpx）会一直认为"尚未建连"——100 并发实测
+        // 100/100 客户端拿不到建连完成信号，且重连风暴把整轮拖到分钟级。
+        try {
+            emitter.send(SseEmitter.event().comment("connected"));
+        } catch (IOException | IllegalStateException failure) {
+            remove(subscription);
+        }
         wake(subscription);
         return emitter;
     }
@@ -366,16 +377,18 @@ public class AgentEventStreamService {
 
     private void sendDelta(Subscription subscription, Object payload) {
         if (payload == null || subscription.closed) return;
+        // 可见性校验按订阅缓存（默认 5s 复核一次），而不是逐帧重开事务：
+        // 门禁内部是 5 条 `FOR SHARE` 查询，100 订阅 × N 帧会让 10 连接池彻底排队，
+        // 反过来拖慢 worker 的内部回调（E4 实测：无订阅 2.77s vs 100 订阅 113s）。
+        // 语义仍是"内容只在可见时投递"，只是把授权复核收敛到有界的时间窗。
+        if (!subscription.visibleNow(visibility)) {
+            close(subscription);
+            return;
+        }
         try {
-            visibility.whileRunVisible(subscription.projectId, subscription.runId, () -> {
-                try {
-                    subscription.emitter.send(SseEmitter.event()
-                            .name("MODEL_CONTENT").data(payload));
-                } catch (IOException | IllegalStateException failure) {
-                    close(subscription);
-                }
-            });
-        } catch (BusinessException failure) {
+            subscription.emitter.send(SseEmitter.event()
+                    .name("MODEL_CONTENT").data(payload));
+        } catch (IOException | IllegalStateException failure) {
             close(subscription);
         }
     }
@@ -390,36 +403,85 @@ public class AgentEventStreamService {
             List<AgentRunEventView> batch = events.list(
                     subscription.projectId, subscription.runId, subscription.lastSequence,
                     Math.min(BATCH_LIMIT, budget));
-            if (batch.isEmpty()) return false;
-            for (AgentRunEventView event : batch) {
-                sendDurable(subscription, event);
-                if (subscription.closed) return false;
+            if (batch.isEmpty()) {
+                closeIfTerminalAndCaughtUp(subscription);
+                return false;
             }
+            // 可见性门禁按"批"而不是按"事件"：门禁内部是 5 条 `FOR SHARE` 查询，
+            // 逐事件调用会让 100 并发订阅 × N 事件退化成串行锁竞争（E4 实测把
+            // 端到端延迟放大到分钟级）。同一批在同一事务内校验一次即可，
+            // 语义不变：整批要么都写出、要么整批不写。
+            sendDurableBatch(subscription, batch);
+            if (subscription.closed) return false;
             budget -= batch.size();
         }
         return !subscription.closed;
     }
 
-    /** 单个持久事件的写出：成功后才推进游标；终态事件按序送出后再正常完成连接。 */
-    private void sendDurable(Subscription subscription, AgentRunEventView event) {
-        if (subscription.closed || event.sequence() <= subscription.lastSequence) return;
+    /**
+     * 补发收口：run 已终态且游标已到最大序时关闭连接（契约 §3.8）。
+     *
+     * <p>为什么需要：客户端在收到终态事件后再次重连（携带 `Last-Event-ID` = 最大序）时，
+     * 已经没有可补发的事件。若此时不主动结束，连接会一直挂到客户端超时——对 100 并发
+     * 客户端是真实的连接泄漏（E4 实测复现：83 条连接悬挂在终态之后）。</p>
+     */
+    private void closeIfTerminalAndCaughtUp(Subscription subscription) {
+        if (subscription.closed) return;
         try {
-            visibility.whileRunVisible(subscription.projectId, subscription.runId, () -> {
-                try {
-                    subscription.emitter.send(SseEmitter.event().id(Long.toString(event.sequence()))
-                            .name(event.type().name()).data(event));
-                } catch (IOException | IllegalStateException failure) {
-                    close(subscription);
-                }
-            });
-        } catch (BusinessException failure) {
+            var run = runs.findRun(subscription.projectId, subscription.runId).orElse(null);
+            if (run != null && shouldCloseTerminalStream(run.status(),
+                    subscription.lastSequence,
+                    events.lastSequence(subscription.projectId, subscription.runId))) {
+                close(subscription);
+            }
+        } catch (RuntimeException ignored) {
+            // 收口判定失败不影响订阅本身：下一轮唤醒会重试。
+        }
+    }
+
+    /**
+     * 补发收口判据：run 已终态且游标已追上最大事件序。
+     *
+     * <p>抽成静态判据便于单测覆盖"终态后再重连"这一边界，避免回归成悬挂连接。</p>
+     */
+    static boolean shouldCloseTerminalStream(
+            com.shitulelv.aicollab.agent.domain.model.AgentRunStatus status,
+            long cursor, long maxSequence) {
+        return status.terminal() && cursor >= maxSequence;
+    }
+
+    /**
+     * 批量写出持久事件：一次可见性校验覆盖整批，逐事件推进游标。
+     *
+     * <p>与 {@link #sendDurable} 的差别只在"门禁粒度"：校验通过后按序写出，
+     * 写出失败即关闭连接；命中终态事件时立即收口。</p>
+     */
+    private void sendDurableBatch(Subscription subscription, List<AgentRunEventView> batch) {
+        // 与正文帧共用同一有界可见性缓存：批级门禁也不再每批重开事务。
+        if (!subscription.visibleNow(visibility)) {
             close(subscription);
             return;
         }
-        if (subscription.closed) return;
-        subscription.lastSequence = event.sequence();
-        if (isTerminal(event)) {
-            close(subscription);
+        writeBatch(subscription, batch);
+    }
+
+    private void writeBatch(Subscription subscription, List<AgentRunEventView> batch) {
+        for (AgentRunEventView event : batch) {
+            if (subscription.closed) return;
+            if (event.sequence() <= subscription.lastSequence) continue;
+            try {
+                subscription.emitter.send(SseEmitter.event()
+                        .id(Long.toString(event.sequence()))
+                        .name(event.type().name()).data(event));
+            } catch (IOException | IllegalStateException failure) {
+                close(subscription);
+                return;
+            }
+            subscription.lastSequence = event.sequence();
+            if (isTerminal(event)) {
+                close(subscription);
+                return;
+            }
         }
     }
 
@@ -469,6 +531,8 @@ public class AgentEventStreamService {
         private final AtomicBoolean deltaPending = new AtomicBoolean();
         /** 已投递到的 Stream entryId（null=尚未做过首次快照）。 */
         private final AtomicReference<String> lastStreamEntryId = new AtomicReference<>();
+        /** 最近一次可见性校验通过的时刻（毫秒）；见 {@link #visibleNow}。 */
+        private volatile long visibleCheckedAt;
         /** 有新的持久事件待追赶。 */
         private final AtomicBoolean durablePending = new AtomicBoolean();
         /** 是否有一次 heartbeat 待写出。 */
@@ -483,6 +547,28 @@ public class AgentEventStreamService {
             this.runId = runId;
             this.emitter = emitter;
             this.lastSequence = lastSequence;
+        }
+
+        /**
+         * 可见性门禁的有界缓存：{@value #VISIBILITY_CACHE_MILLIS} 毫秒内复用上次结论。
+         *
+         * <p>为什么：门禁是 5 条 `FOR SHARE` 查询，SSE 正文帧是高频热路径，
+         * 逐帧重查会让连接池排队并反压 worker 回调（E4 基线对照差 40 倍）。
+         * 为什么安全：订阅建立时已强制校验一次；缓存窗口 ≤5s，撤权最多延迟 5s 生效，
+         * 且失败时立即关闭连接。</p>
+         */
+        boolean visibleNow(AgentHistoryVisibilityService visibility) {
+            long now = System.currentTimeMillis();
+            if (now - visibleCheckedAt < VISIBILITY_CACHE_MILLIS) {
+                return true;
+            }
+            try {
+                visibility.requireRun(projectId, runId);
+                visibleCheckedAt = now;
+                return true;
+            } catch (BusinessException hidden) {
+                return false;
+            }
         }
     }
 }

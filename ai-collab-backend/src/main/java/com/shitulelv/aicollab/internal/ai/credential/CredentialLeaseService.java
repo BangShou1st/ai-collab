@@ -30,6 +30,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -65,6 +66,7 @@ public class CredentialLeaseService {
     private final CredentialLeaseRepository leases;
     private final SharedAiProviderRepository sharedProviders;
     private final NonChatLeaseRouter nonChatRouter;
+    private final org.springframework.jdbc.core.JdbcTemplate jdbc;
     private final Clock clock;
 
     /** P2 契约 §12.3 R1-3：系统级 EMBEDDING 租借只允许这两类任务。 */
@@ -76,22 +78,31 @@ public class CredentialLeaseService {
     public CredentialLeaseService(UserAiProviderService userProviders, ModelSecretCipher secrets,
             ProjectAccessGuard access, AiJobRepository jobs, CredentialLeaseRepository leases,
             ObjectProvider<SharedAiProviderRepository> sharedProviders,
-            ObjectProvider<NonChatLeaseRouter> nonChatRouter) {
+            ObjectProvider<NonChatLeaseRouter> nonChatRouter,
+            org.springframework.jdbc.core.JdbcTemplate jdbc) {
         this(userProviders, secrets, access, jobs, leases,
                 sharedProviders == null ? null : sharedProviders.getIfAvailable(),
-                nonChatRouter == null ? null : nonChatRouter.getIfAvailable(), Clock.systemUTC());
+                nonChatRouter == null ? null : nonChatRouter.getIfAvailable(), jdbc,
+                Clock.systemUTC());
     }
 
     /** 无非聊天路由（EMBEDDING/RERANK 一律 503）的构造，供只测聊天路由的单元测试使用。 */
     CredentialLeaseService(UserAiProviderService userProviders, ModelSecretCipher secrets,
             ProjectAccessGuard access, AiJobRepository jobs, CredentialLeaseRepository leases,
             SharedAiProviderRepository sharedProviders, Clock clock) {
-        this(userProviders, secrets, access, jobs, leases, sharedProviders, null, clock);
+        this(userProviders, secrets, access, jobs, leases, sharedProviders, null, null, clock);
     }
 
     CredentialLeaseService(UserAiProviderService userProviders, ModelSecretCipher secrets,
             ProjectAccessGuard access, AiJobRepository jobs, CredentialLeaseRepository leases,
             SharedAiProviderRepository sharedProviders, NonChatLeaseRouter nonChatRouter, Clock clock) {
+        this(userProviders, secrets, access, jobs, leases, sharedProviders, nonChatRouter, null, clock);
+    }
+
+    CredentialLeaseService(UserAiProviderService userProviders, ModelSecretCipher secrets,
+            ProjectAccessGuard access, AiJobRepository jobs, CredentialLeaseRepository leases,
+            SharedAiProviderRepository sharedProviders, NonChatLeaseRouter nonChatRouter,
+            org.springframework.jdbc.core.JdbcTemplate jdbc, Clock clock) {
         this.sharedProviders = sharedProviders;
         this.nonChatRouter = nonChatRouter;
         this.userProviders = Objects.requireNonNull(userProviders, "userProviders");
@@ -99,6 +110,7 @@ public class CredentialLeaseService {
         this.access = Objects.requireNonNull(access, "access");
         this.jobs = Objects.requireNonNull(jobs, "jobs");
         this.leases = Objects.requireNonNull(leases, "leases");
+        this.jdbc = jdbc;
         this.clock = Objects.requireNonNull(clock, "clock");
     }
 
@@ -229,13 +241,25 @@ public class CredentialLeaseService {
         if (request.generationId() != null && purpose != LeasePurpose.EMBEDDING) {
             throw CredentialLeaseException.forbidden("generation_not_allowed");
         }
-        // P3-R1：Q3=a 进程内检索使 QA 管线也发起代际绑定的 EMBEDDING 租借，
-        // knowledge:qa scope 与 knowledge:search 同为合法授权面（scope 决定端点访问权，
-        // 代际绑定是模型解析语义，两者分离）。
-        if (request.generationId() != null && request.taskId() == null
-                && !claims.scopes().contains("knowledge:search")
-                && !claims.scopes().contains("knowledge:qa")) {
-            throw CredentialLeaseException.forbidden("generation_not_allowed");
+        // 代际绑定 EMBEDDING 的合法授权面：知识检索/问答（P3-R1/R2）与 Agent 运行（P4 §3.1：
+        // search_project_knowledge 在 Python 本地检索，必然发起代际绑定租借）。
+        // scope 决定端点访问权，代际绑定是模型解析语义，两者分离。
+        if (request.generationId() != null && request.taskId() == null) {
+            boolean knowledge = claims.scopes().contains("knowledge:search")
+                    || claims.scopes().contains("knowledge:qa");
+            boolean agentRun = claims.runId() != null
+                    && claims.scopes().contains(InternalTokenIssuer.agentRunScope(claims.runId()));
+            if (!knowledge && !agentRun) {
+                throw CredentialLeaseException.forbidden("generation_not_allowed");
+            }
+        }
+        if (claims.runId() != null && request.runId() != null
+                && !claims.runId().equals(request.runId())) {
+            throw CredentialLeaseException.forbidden("rid_mismatch");
+        }
+        // Agent 运行令牌不得借用其他任务的系统级 EMBEDDING 通道（tid 通道只给索引任务）。
+        if (claims.runId() != null && request.taskId() != null) {
+            throw CredentialLeaseException.forbidden("run_task_mixed");
         }
         if (purpose == LeasePurpose.EMBEDDING && request.taskId() != null) {
             requireSystemEmbeddingTask(request, claims);
@@ -250,12 +274,50 @@ public class CredentialLeaseService {
         if (request.taskId() != null) {
             requireTaskBinding(request, claims);
         }
+        if (claims.runId() != null) {
+            requireRunBinding(request, claims);
+        }
         try {
             access.requireMember(request.projectId(), request.userId());
         } catch (BusinessException notMember) {
             throw CredentialLeaseException.forbidden("not_member");
         }
         return purpose;
+    }
+
+    /**
+     * P4 Agent 运行绑定（契约 §3.1）：令牌 {@code rid/ep} 必须与该运行的当前 claim 代次一致，
+     * 且请求的项目/用户与运行行一致——代次换发后旧 worker 不能再租借模型凭据。
+     * 项目隔离由 {@code project_id} 条件本身兜底：跨项目请求得到 {@code run_missing}。
+     */
+    private void requireRunBinding(Request request, InternalAiClaims claims) {
+        if (jdbc == null) {
+            throw CredentialLeaseException.forbidden("run_binding_unavailable");
+        }
+        List<Map<String, Object>> rows = jdbc.queryForList("""
+                SELECT project_id, requester_id, claim_version, status
+                FROM agent_run WHERE id=?
+                """, claims.runId());
+        if (rows.isEmpty()) {
+            throw CredentialLeaseException.forbidden("run_missing");
+        }
+        Map<String, Object> row = rows.getFirst();
+        UUID runProject = UUID.fromString(row.get("project_id").toString());
+        UUID runRequester = row.get("requester_id") == null ? null
+                : UUID.fromString(row.get("requester_id").toString());
+        long runEpoch = ((Number) row.get("claim_version")).longValue();
+        if (!runProject.equals(claims.projectId())
+                || !runProject.equals(request.projectId())
+                || !Objects.equals(runRequester, request.userId())) {
+            throw CredentialLeaseException.forbidden("run_mismatch");
+        }
+        if (claims.epoch() == null || claims.epoch() != runEpoch) {
+            throw CredentialLeaseException.forbidden("run_epoch_stale");
+        }
+        if (!Set.of("RUNNING", "WAITING_FOR_APPROVAL", "WAITING_FOR_USER_INPUT")
+                .contains(String.valueOf(row.get("status")))) {
+            throw CredentialLeaseException.forbidden("run_not_active");
+        }
     }
 
     private void requireTaskBinding(Request request, InternalAiClaims claims) {

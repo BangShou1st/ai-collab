@@ -25,6 +25,13 @@ import contextlib
 import functools
 import os
 import socket
+import sys
+
+# Windows 本地开发：psycopg async 不支持默认的 ProactorEventLoop（CI/部署在 Linux 不受影响）。
+# 在任何连接池创建前统一切到 SelectorEventLoop，保证本地 uvicorn 启动与 CI 行为一致。
+if sys.platform == "win32":
+    asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
+
 from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 

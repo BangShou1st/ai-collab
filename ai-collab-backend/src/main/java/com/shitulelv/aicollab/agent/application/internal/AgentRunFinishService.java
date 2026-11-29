@@ -122,6 +122,11 @@ public class AgentRunFinishService {
         // 5. 事件与流收口。
         var payload = json.createObjectNode().put("status", "SUCCEEDED");
         events.append(projectId, runId, AgentEventType.RUN_SUCCEEDED, payload);
+        // 续跑载荷一次性：成功收口即消费，崩溃恢复不会重放已执行的审批结果（契约 §5.4.3）。
+        jdbc.update("""
+                UPDATE agent_run SET pending_resume=NULL
+                WHERE project_id=? AND id=? AND pending_resume IS NOT NULL
+                """, projectId, runId);
         redisPublisher.expireOnFinish(runId);
         return Optional.of(sessionId);
     }

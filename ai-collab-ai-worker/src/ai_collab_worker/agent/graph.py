@@ -947,7 +947,11 @@ async def _run_local_search(
     )
     try:
         async with asyncio.timeout(LOCAL_SEARCH_DEADLINE_MS / 1000.0):
-            search_response = await deps.search.execute(request, bearer_token=runtime.token_fn())
+            search_response = await deps.search.execute(
+                request,
+                bearer_token=runtime.token_fn(),
+                run_id=uuid.UUID(runtime.run_id),
+            )
     except TimeoutError:
         return _failed("SEARCH_DEADLINE_EXCEEDED")
     except SearchRejectedError:

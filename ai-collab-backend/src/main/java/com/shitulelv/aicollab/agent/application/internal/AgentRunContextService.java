@@ -153,14 +153,21 @@ public class AgentRunContextService {
         limits.put("outputTokensUsed", run.outputTokensUsed());
 
         var budget = context.putObject("sessionBudget");
-        budget.put("level", budgetLevel.name());
+        // 契约 §3.5 冻结为 OK|SOFT|HARD|EXHAUSTED；领域策略的内部枚举是
+        // NONE|FINALIZE|EXHAUSTED（预算治理 v3 命名），在此边界显式映射，
+        // 不改动策略语义，也不让内部命名泄漏到跨服务契约。
+        budget.put("level", contractBudgetLevel(budgetLevel));
 
         // 续跑载荷（审批/澄清结果，契约 §5.4）。
         String pendingResume = jdbc.queryForObject(
                 "SELECT COALESCE(pending_resume::text, 'null') FROM agent_run WHERE project_id=? AND id=?",
                 String.class, run.projectId(), run.id());
         try {
-            context.set("pendingResume", json.readTree(pendingResume == null ? "null" : pendingResume));
+            // 契约 §3.5：pendingResume 恒为对象（无续跑载荷时 kind=NONE）；
+            // 下发 JSON null 会被 worker 的严格响应校验判为契约违规（AGENT_CONTEXT_INVALID）。
+            var resume = json.readTree(pendingResume == null ? "null" : pendingResume);
+            context.set("pendingResume", resume == null || resume.isNull()
+                    ? json.createObjectNode().put("kind", "NONE") : resume);
         } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
             context.set("pendingResume", json.createObjectNode().put("kind", "NONE"));
         }
@@ -174,5 +181,19 @@ public class AgentRunContextService {
     public AgentRunView requireRun(UUID projectId, UUID runId) {
         return repository.findRun(projectId, runId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.AGENT_RUN_NOT_FOUND));
+    }
+
+    /**
+     * 会话预算水位：领域枚举 → 契约枚举（§3.5 {@code OK|SOFT|HARD|EXHAUSTED}）。
+     *
+     * <p>{@code NONE} 映射 {@code OK}；{@code FINALIZE}（剩余低于收尾预留、只注入收敛提示）
+     * 映射 {@code SOFT}。契约里的 {@code HARD} 在现状策略中没有对应分级，因此不会产出。</p>
+     */
+    static String contractBudgetLevel(AgentSessionBudgetPolicy.Level level) {
+        return switch (level) {
+            case NONE -> "OK";
+            case FINALIZE -> "SOFT";
+            case EXHAUSTED -> "EXHAUSTED";
+        };
     }
 }

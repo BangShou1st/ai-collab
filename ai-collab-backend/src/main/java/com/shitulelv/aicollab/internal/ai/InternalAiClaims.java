@@ -11,7 +11,7 @@ import java.util.Set;
 import java.util.UUID;
 
 /**
- * 过滤器验签通过后的 P1 claim 视图（契约 §1）：{@code uid/pid/purp/tid/ep/scope}。
+ * 过滤器验签通过后的 P1/P4 claim 视图（契约 §1、P4 §3.1）：{@code uid/pid/purp/tid/ep/rid/scope}。
  *
  * <p>格式非法的字段一律解析为 {@code null}/空集，由调用方按 fail closed 处理；本类不打印任何 claim 值。</p>
  */
@@ -21,11 +21,18 @@ public record InternalAiClaims(
         Set<String> purposes,
         UUID taskId,
         Long epoch,
-        Set<String> scopes) {
+        Set<String> scopes,
+        UUID runId) {
 
     public InternalAiClaims {
         purposes = purposes == null ? Set.of() : Set.copyOf(purposes);
         scopes = scopes == null ? Set.of() : Set.copyOf(scopes);
+    }
+
+    /** 兼容既有调用（P1–P3 无 rid 的令牌）。 */
+    public InternalAiClaims(UUID userId, UUID projectId, Set<String> purposes,
+            UUID taskId, Long epoch, Set<String> scopes) {
+        this(userId, projectId, purposes, taskId, epoch, scopes, null);
     }
 
     /** 从 request attribute 读取；没有已验签 claims 时返回全空视图。 */
@@ -45,11 +52,12 @@ public record InternalAiClaims(
                 strings(claims.get(InternalTokenIssuer.CLAIM_PURP)),
                 uuid(claims.get(InternalTokenIssuer.CLAIM_TID)),
                 integral(claims.get(InternalTokenIssuer.CLAIM_EP)),
-                scopes(claims.get("scope")));
+                scopes(claims.get("scope")),
+                uuid(claims.get(InternalTokenIssuer.CLAIM_RID)));
     }
 
     public static InternalAiClaims empty() {
-        return new InternalAiClaims(null, null, Set.of(), null, null, Set.of());
+        return new InternalAiClaims(null, null, Set.of(), null, null, Set.of(), null);
     }
 
     public boolean hasScope(String scope) {

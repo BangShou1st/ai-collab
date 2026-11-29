@@ -167,10 +167,11 @@ class RunEventEmitter:
             except JavaInternalError as exc:
                 if attempt >= REPORT_ATTEMPTS:
                     logger.warning(
-                        "agent events not accepted run_id=%s status=%s reason=%s",
+                        "agent events not accepted run_id=%s status=%s reason=%s code=%s",
                         self._run_id,
                         exc.status,
                         exc.reason,
+                        exc.code,
                     )
                     return False
             await asyncio.sleep(RETRY_DELAY_SECONDS)

@@ -45,18 +45,20 @@ public class AgentRunInternalService {
     private final AgentRunEventRedisPublisher redisPublisher;
     private final AgentRunDispatchPublisher dispatcher;
     private final InternalTokenIssuer issuer;
+    private final AgentInvocationLedger ledger;
     private final ObjectMapper json;
 
     @Autowired
     public AgentRunInternalService(JdbcTemplate jdbc, AgentEventRepository events,
             AgentRunEventRedisPublisher redisPublisher, AgentRunDispatchPublisher dispatcher,
-            InternalTokenIssuer issuer, ObjectMapper json,
+            InternalTokenIssuer issuer, AgentInvocationLedger ledger, ObjectMapper json,
             org.springframework.core.env.Environment environment) {
         this.jdbc = jdbc;
         this.events = events;
         this.redisPublisher = redisPublisher;
         this.dispatcher = dispatcher;
         this.issuer = issuer;
+        this.ledger = ledger;
         this.json = json;
         this.lease = environment.getProperty("agent.run.lease-duration", Duration.class,
                 Duration.ofMinutes(6));
@@ -74,6 +76,9 @@ public class AgentRunInternalService {
      */
     @Transactional
     public Optional<Claimed> claim(UUID projectId, UUID runId, String workerId, long epoch) {
+        // 审批已决但账本仍 PENDING（Python 续跑不重发已 interrupt 的调用）在 claim 边界补齐，
+        // 否则本次运行的终态收口会被"无 PENDING 调用"门禁永久拒绝。
+        ledger.settleResolvedProposals(runId);
         List<Map<String, Object>> rows = jdbc.queryForList("""
                 UPDATE agent_run
                 SET status='RUNNING', lease_owner=?, lease_expires_at=now() + (?::int) * interval '1 second',
@@ -170,6 +175,7 @@ public class AgentRunInternalService {
         payload.put("errorCode", effectiveErrorCode);
         payload.put("retryable", effectiveRetryable);
         events.append(projectId, runId, AgentEventType.RUN_FAILED, payload);
+        consumePendingResume(projectId, runId);
         redisPublisher.expireOnFinish(runId);
         return Optional.of(new FailOutcome(target));
     }
@@ -183,12 +189,24 @@ public class AgentRunInternalService {
      */
     @Transactional
     public Optional<CompleteOutcome> completeSuspend(UUID projectId, UUID runId, long epoch,
-            String workerId) {
+            String workerId, String outcome) {
         if (requireRunningOrWaiting(projectId, runId, epoch, workerId).isEmpty()) {
             return Optional.empty();
         }
-        return Optional.of(new CompleteOutcome(
-                currentStatus(projectId, runId).orElse(AgentRunStatus.RUNNING)));
+        AgentRunStatus current = currentStatus(projectId, runId).orElse(AgentRunStatus.RUNNING);
+        AgentRunStatus expected = "WAITING_APPROVAL_SUSPENDED".equals(outcome)
+                ? AgentRunStatus.WAITING_FOR_APPROVAL
+                : AgentRunStatus.WAITING_FOR_USER_INPUT;
+        // 挂起收口只确认 worker 已把 checkpoint 提交；状态必须已是对应的挂起态，
+        // 否则说明 worker 与 Java 对"为何挂起"理解不一致（例如提案被拒/已取消），
+        // 不能把 RUNNING 误报为已挂起——交回 worker 按真实状态重新判定。
+        if (current != expected) {
+            return Optional.of(new CompleteOutcome(current, false));
+        }
+        // 续跑载荷随执行窗口结束消费：worker 是 claim 之后才拉 context（契约 §5.4.3），
+        // 不能在 claim 处清空，否则审批结果在读取前就被抹掉。
+        consumePendingResume(projectId, runId);
+        return Optional.of(new CompleteOutcome(current, true));
     }
 
     @Transactional
@@ -213,16 +231,25 @@ public class AgentRunInternalService {
         if (updated == 0) {
             // 完成与暂停/取消竞争：完成先落库则保持其真实终态（对齐 recordPaused 幂等语义）。
             return Optional.of(new CompleteOutcome(
-                    currentStatus(projectId, runId).orElse(AgentRunStatus.RUNNING)));
+                    currentStatus(projectId, runId).orElse(AgentRunStatus.RUNNING), false));
         }
         var payload = json.createObjectNode();
         payload.put("status", outcome);
         events.append(projectId, runId,
                 "CANCELED".equals(outcome) ? AgentEventType.RUN_CANCELED : AgentEventType.RUN_PAUSED,
                 payload);
+        consumePendingResume(projectId, runId);
         redisPublisher.expireOnFinish(runId);
         return Optional.of(new CompleteOutcome(
-                "CANCELED".equals(outcome) ? AgentRunStatus.CANCELED : AgentRunStatus.PAUSED));
+                "CANCELED".equals(outcome) ? AgentRunStatus.CANCELED : AgentRunStatus.PAUSED, true));
+    }
+
+    /** 续跑载荷一次性：执行窗口收口后清空，避免崩溃恢复重复投递已消费的结果。 */
+    private void consumePendingResume(UUID projectId, UUID runId) {
+        jdbc.update("""
+                UPDATE agent_run SET pending_resume=NULL
+                WHERE project_id=? AND id=? AND pending_resume IS NOT NULL
+                """, projectId, runId);
     }
 
     /**
@@ -232,11 +259,26 @@ public class AgentRunInternalService {
      */
     @Transactional
     public void markWaitingForApproval(UUID projectId, UUID runId) {
-        jdbc.update("""
-                UPDATE agent_run SET status='WAITING_FOR_APPROVAL',
-                    updated_at=now(), version=version+1
+        if (markWaiting(projectId, runId, AgentRunStatus.WAITING_FOR_APPROVAL)) {
+            events.append(projectId, runId, AgentEventType.APPROVAL_REQUESTED,
+                    json.createObjectNode().put("status", "WAITING_FOR_APPROVAL"));
+        }
+    }
+
+    /** 用户澄清受理后把 run 置为 WAITING_FOR_USER_INPUT（契约 §3.6.6）。 */
+    @Transactional
+    public void markWaitingForUserInput(UUID projectId, UUID runId, String question) {
+        if (markWaiting(projectId, runId, AgentRunStatus.WAITING_FOR_USER_INPUT)) {
+            events.append(projectId, runId, AgentEventType.WAITING_FOR_USER_INPUT,
+                    json.createObjectNode().put("question", question == null ? "" : question));
+        }
+    }
+
+    private boolean markWaiting(UUID projectId, UUID runId, AgentRunStatus target) {
+        return jdbc.update("""
+                UPDATE agent_run SET status=?, updated_at=now(), version=version+1
                 WHERE project_id=? AND id=? AND status='RUNNING'
-                """, projectId, runId);
+                """, target.name(), projectId, runId) == 1;
     }
 
     // -------------------------------------------------------------- requeue
@@ -251,7 +293,7 @@ public class AgentRunInternalService {
             AgentRunStatus fromStatus, JsonNode pendingResumeJson) {
         List<Map<String, Object>> rows = jdbc.queryForList("""
                 UPDATE agent_run SET status='QUEUED',
-                    claim_version=claim_version+1,
+                    claim_version=COALESCE(claim_version,0)+1,
                     lease_owner=NULL, lease_expires_at=NULL, finished_at=NULL,
                     pending_resume=?::jsonb,
                     updated_at=now(), version=version+1
@@ -281,6 +323,22 @@ public class AgentRunInternalService {
      */
     public boolean gateMatches(UUID projectId, UUID runId, long epoch, String workerId) {
         return requireRunning(projectId, runId, epoch, workerId).isPresent();
+    }
+
+    /**
+     * 挂起收口/挂起期事件上报门禁：仍持有该 epoch 与租约的所有者，且 run 未推进到
+     * 终态或其他运行分支。
+     *
+     * <p>为什么需要：审批写提案受理后 Java 已把 run 置为 {@code WAITING_FOR_APPROVAL}
+     * （契约 §3.6.5），而 worker 随后还要上报 interrupt 之前缓存的事件与
+     * {@code complete(WAITING_APPROVAL_SUSPENDED)}。若沿用只认 {@code RUNNING} 的门禁，
+     * 这些收口请求会被 409 拒绝，挂起态与账本就无法与 Python checkpoint 对齐。</p>
+     *
+     * <p>边界：只额外放行两个挂起态，且仍要求 epoch + lease_owner 精确匹配；
+     * 工具调用端点继续使用严格 {@link #gateMatches}（挂起期不得再执行工具）。</p>
+     */
+    public boolean gateMatchesSuspending(UUID projectId, UUID runId, long epoch, String workerId) {
+        return requireRunningOrWaiting(projectId, runId, epoch, workerId).isPresent();
     }
 
     private UUID projectIdOf(UUID runId) {
@@ -335,8 +393,8 @@ public class AgentRunInternalService {
     public record FailOutcome(String status) {
     }
 
-    /** 挂起/取消/暂停收口结果。 */
-    public record CompleteOutcome(AgentRunStatus status) {
+    /** 挂起/取消/暂停收口结果；{@code acknowledged} 表示挂起态与 outcome 一致。 */
+    public record CompleteOutcome(AgentRunStatus status, boolean acknowledged) {
     }
 
     /** 重排队结果：新 epoch 与派发所需身份。 */

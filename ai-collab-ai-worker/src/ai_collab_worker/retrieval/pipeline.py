@@ -93,6 +93,7 @@ class KnowledgeSearchPipeline:
         request: KnowledgeSearchRequest,
         *,
         bearer_token: str,
+        run_id: uuid.UUID | None = None,
     ) -> KnowledgeSearchResponse:
         started = time.perf_counter()
         if not request.visible_document_ids or is_blank(request.primary_query):
@@ -123,6 +124,7 @@ class KnowledgeSearchPipeline:
                 request=request,
                 active_gen=active_gen,
                 bearer_token=bearer_token,
+                run_id=run_id,
             )
             iterative_scan = True
         elif request.strategy is RetrievalStrategy.HYBRID:
@@ -131,6 +133,7 @@ class KnowledgeSearchPipeline:
                 request=request,
                 active_gen=active_gen,
                 bearer_token=bearer_token,
+                run_id=run_id,
             )
             iterative_scan = True
         elif request.strategy is RetrievalStrategy.MULTI_QUERY_HYBRID:
@@ -138,6 +141,7 @@ class KnowledgeSearchPipeline:
                 request=request,
                 active_gen=active_gen,
                 bearer_token=bearer_token,
+                run_id=run_id,
             )
             iterative_scan = True
         elif request.strategy is RetrievalStrategy.DENSE_WITH_BOUNDED_FALLBACK:
@@ -145,6 +149,7 @@ class KnowledgeSearchPipeline:
                 request=request,
                 active_gen=active_gen,
                 bearer_token=bearer_token,
+                run_id=run_id,
             )
             iterative_scan = True
         else:  # pragma: no cover - parse_search_request 已拦截未知 strategy
@@ -184,12 +189,14 @@ class KnowledgeSearchPipeline:
         request: KnowledgeSearchRequest,
         active_gen: ActiveGeneration,
         bearer_token: str,
+        run_id: uuid.UUID | None = None,
     ) -> tuple[tuple[float, ...], ...]:
         scope = CallScope(
             purpose=LeasePurpose.EMBEDDING,
             user_id=request.user_id,
             project_id=request.project_id,
             bearer_token=bearer_token,
+            run_id=run_id,
             generation_id=active_gen.generation_id,
         )
 
@@ -385,6 +392,7 @@ class KnowledgeSearchPipeline:
         request: KnowledgeSearchRequest,
         active_gen: ActiveGeneration,
         bearer_token: str,
+        run_id: uuid.UUID | None = None,
         precomputed_vector: Sequence[float] | None = None,
     ) -> _PipelineRunResult:
         vector = precomputed_vector
@@ -394,6 +402,7 @@ class KnowledgeSearchPipeline:
                 request=request,
                 active_gen=active_gen,
                 bearer_token=bearer_token,
+                run_id=run_id,
             )
             vector = vectors[0]
         dense = await self._search_dense(
@@ -416,6 +425,7 @@ class KnowledgeSearchPipeline:
         request: KnowledgeSearchRequest,
         active_gen: ActiveGeneration,
         bearer_token: str,
+        run_id: uuid.UUID | None = None,
         precomputed_vector: Sequence[float] | None = None,
     ) -> _PipelineRunResult:
         if is_blank(query):
@@ -427,6 +437,7 @@ class KnowledgeSearchPipeline:
                 request=request,
                 active_gen=active_gen,
                 bearer_token=bearer_token,
+                run_id=run_id,
             )
             vector = vectors[0]
 
@@ -469,6 +480,7 @@ class KnowledgeSearchPipeline:
         request: KnowledgeSearchRequest,
         active_gen: ActiveGeneration,
         bearer_token: str,
+        run_id: uuid.UUID | None = None,
     ) -> _PipelineRunResult:
         queries = distinct_queries([request.primary_query, *request.sub_queries])
         if len(queries) <= 1:
@@ -477,6 +489,7 @@ class KnowledgeSearchPipeline:
                 request=request,
                 active_gen=active_gen,
                 bearer_token=bearer_token,
+                run_id=run_id,
             )
 
         vectors = await self._embed_queries(
@@ -484,6 +497,7 @@ class KnowledgeSearchPipeline:
             request=request,
             active_gen=active_gen,
             bearer_token=bearer_token,
+            run_id=run_id,
         )
         per_query: list[list[Candidate]] = []
         dense_total = 0
@@ -494,6 +508,7 @@ class KnowledgeSearchPipeline:
                 request=request,
                 active_gen=active_gen,
                 bearer_token=bearer_token,
+                run_id=run_id,
                 precomputed_vector=vector,
             )
             per_query.append(sub_run.candidates)
@@ -514,18 +529,21 @@ class KnowledgeSearchPipeline:
         request: KnowledgeSearchRequest,
         active_gen: ActiveGeneration,
         bearer_token: str,
+        run_id: uuid.UUID | None = None,
     ) -> _PipelineRunResult:
         vectors = await self._embed_queries(
             queries=[request.primary_query],
             request=request,
             active_gen=active_gen,
             bearer_token=bearer_token,
+            run_id=run_id,
         )
         primary_vector = vectors[0]
         dense_run = await self._run_dense_only(
             request=request,
             active_gen=active_gen,
             bearer_token=bearer_token,
+            run_id=run_id,
             precomputed_vector=primary_vector,
         )
         if has_usable_evidence(request.intent, dense_run.candidates):
@@ -536,6 +554,7 @@ class KnowledgeSearchPipeline:
             request=request,
             active_gen=active_gen,
             bearer_token=bearer_token,
+            run_id=run_id,
             precomputed_vector=primary_vector,
         )
 

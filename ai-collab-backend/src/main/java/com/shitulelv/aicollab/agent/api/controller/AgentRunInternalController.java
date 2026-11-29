@@ -116,16 +116,17 @@ public class AgentRunInternalController {
         Map<String, Object> claims = verifiedClaims(servletRequest);
         UUID projectId = UUID.fromString(String.valueOf(claims.get("pid")));
         requireRunMatch(claims, runId);
+        // 工具调用必须严格限定在 RUNNING：挂起/终态期间不得再执行任何工具。
         if (!internal.gateMatches(projectId, runId, request.epoch(), request.workerId())) {
             return conflict("AGENT_RUN_EPOCH_STALE");
         }
         AgentRunView run = contexts.requireRun(projectId, runId);
-        UUID invocationId = parseUuid(request.invocationId());
-        if (invocationId == null || request.toolName() == null || request.toolName().isBlank()) {
+        if (request.invocationId() == null || request.invocationId().isBlank()
+                || request.toolName() == null || request.toolName().isBlank()) {
             throw new BusinessException(ErrorCode.VALIDATION_ERROR, "invocationId/toolName 必填");
         }
         AgentToolInvocationService.Outcome outcome = tools.invoke(run, request.epoch(),
-                invocationId, request.turnSequenceOrDefault(), request.ordinalOrDefault(),
+                request.invocationId(), request.turnSequenceOrDefault(), request.ordinalOrDefault(),
                 request.toolName(), request.arguments());
         LinkedHashMap<String, Object> body = new LinkedHashMap<>();
         body.put("status", outcome.status());
@@ -152,7 +153,8 @@ public class AgentRunInternalController {
         Map<String, Object> claims = verifiedClaims(servletRequest);
         UUID projectId = UUID.fromString(String.valueOf(claims.get("pid")));
         requireRunMatch(claims, runId);
-        if (!internal.gateMatches(projectId, runId, request.epoch(), request.workerId())) {
+        // 挂起期仍需上报 interrupt 之前缓存的事件（见 gateMatchesSuspending 注释）。
+        if (!internal.gateMatchesSuspending(projectId, runId, request.epoch(), request.workerId())) {
             return conflict("AGENT_RUN_EPOCH_STALE");
         }
         List<AgentRunEventIngestService.ReportedEvent> events = new ArrayList<>();
@@ -185,15 +187,22 @@ public class AgentRunInternalController {
         Map<String, Object> claims = verifiedClaims(servletRequest);
         UUID projectId = UUID.fromString(String.valueOf(claims.get("pid")));
         requireRunMatch(claims, runId);
-        if (!internal.gateMatches(projectId, runId, request.epoch(), request.workerId())) {
+        // 挂起收口需要放行挂起态；SUCCEEDED/CANCELED/PAUSED 由服务层条件更新
+        // 继续限定 status='RUNNING'，这里放宽不会让终态路径绕过 fencing。
+        if (!internal.gateMatchesSuspending(projectId, runId, request.epoch(), request.workerId())) {
             return conflict("AGENT_RUN_EPOCH_STALE");
         }
         switch (request.outcome() == null ? "" : request.outcome()) {
             case "WAITING_APPROVAL_SUSPENDED", "WAITING_INPUT_SUSPENDED" -> {
                 var outcome = internal.completeSuspend(projectId, runId,
-                        request.epoch(), request.workerId());
+                        request.epoch(), request.workerId(), request.outcome());
                 if (outcome.isEmpty()) {
                     return conflict("AGENT_RUN_EPOCH_STALE");
+                }
+                if (!outcome.get().acknowledged()) {
+                    // worker 与 Java 对挂起原因不一致（提案被拒/已取消/状态已推进）：
+                    // 不确认挂起，交回 worker 按真实状态重新判定（409 语义）。
+                    return conflict("AGENT_RUN_SUSPEND_STATE_MISMATCH");
                 }
                 return ResponseEntity.ok(Map.of("status", outcome.get().status().name()));
             }
@@ -308,8 +317,15 @@ public class AgentRunInternalController {
     public record EventWire(long seq, String type, JsonNode payload) {
     }
 
-    /** 正文帧 wire 形状（自包含累计快照）。 */
-    public record DeltaWire(String modelCallId, long revision, String text, boolean finalFrame) {
+    /**
+     * 正文帧 wire 形状（自包含累计快照）。
+     *
+     * <p>契约 §3.7 的线上字段名是 {@code final}；Java record 组件不能叫 {@code final}，
+     * 必须显式 {@code @JsonProperty} 映射，否则 worker 上报的 {@code final} 会被
+     * Jackson 判为未知字段 → 整批 400（事件与增量全部丢失）。</p>
+     */
+    public record DeltaWire(String modelCallId, long revision, String text,
+            @com.fasterxml.jackson.annotation.JsonProperty("final") boolean finalFrame) {
         public boolean isFinal() {
             return finalFrame;
         }

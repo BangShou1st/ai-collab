@@ -156,9 +156,10 @@ class FakeSearchPipeline:
         self.requests: list[Any] = []
 
     async def execute(
-        self, request: Any, *, bearer_token: str
+        self, request: Any, *, bearer_token: str, run_id: Any = None
     ) -> KnowledgeSearchResponse:
         _ = bearer_token
+        _ = run_id
         self.requests.append(request)
         return KnowledgeSearchResponse(
             request_id=request.request_id,

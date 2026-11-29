@@ -30,6 +30,7 @@ import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -39,6 +40,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -61,6 +63,7 @@ class P2NonChatLeaseTest {
     private static final UUID EMBEDDING_CONFIG = UUID.fromString("77777777-7777-7777-7777-777777777777");
     private static final UUID RERANK_PROVIDER = UUID.fromString("88888888-8888-8888-8888-888888888888");
     private static final UUID MODEL_PROFILE = UUID.fromString("99999999-9999-9999-9999-999999999999");
+    private static final UUID RUN = UUID.fromString("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa");
     /** 明文哨兵：拼接构造。 */
     private static final String SENTINEL = String.join("-", "sk", "p2", "lease", "c0ffee5eed");
     private static final String CIPHERTEXT = "enc:opaque-p2";
@@ -73,6 +76,7 @@ class P2NonChatLeaseTest {
     private RerankCapabilityResolver rerankResolver;
     private ModelProfileRepository modelProfiles;
     private ModelSecretCipher secrets;
+    private org.springframework.jdbc.core.JdbcTemplate jdbc;
     private CredentialLeaseService service;
 
     @BeforeEach
@@ -85,12 +89,13 @@ class P2NonChatLeaseTest {
         rerankResolver = mock(RerankCapabilityResolver.class);
         modelProfiles = mock(ModelProfileRepository.class);
         secrets = mock(ModelSecretCipher.class);
+        jdbc = mock(org.springframework.jdbc.core.JdbcTemplate.class);
         when(secrets.decrypt(CIPHERTEXT)).thenReturn(SENTINEL);
         when(endpoints.require(anyString(), anyString(), anyString())).thenReturn(URI.create("https://e.test/v1"));
         NonChatLeaseRouter router = new NonChatLeaseRouter(embeddingConfigs, endpoints, rerankResolver,
                 modelProfiles, secrets);
         service = new CredentialLeaseService(mock(UserAiProviderService.class), secrets, access, jobs, leases,
-                null, router, CLOCK);
+                null, router, jdbc, CLOCK);
     }
 
     // ---------- 枚举 ----------
@@ -301,6 +306,68 @@ class P2NonChatLeaseTest {
 
     // ---------- RERANK / LLAMACPP_RERANK ----------
 
+    // ---------- P4：Agent 运行代际绑定的 EMBEDDING 租借 ----------
+
+    @Test
+    void agentRunTokenLeasesGenerationBoundEmbeddingForItsOwnRun() {
+        when(embeddingConfigs.findActive()).thenReturn(Optional.of(embedding("OPENAI_COMPATIBLE", 1024, 32)));
+        when(jdbc.queryForList(anyString(), eq(RUN))).thenReturn(List.of(Map.of(
+                "project_id", PROJECT, "requester_id", USER,
+                "claim_version", 3, "status", "RUNNING")));
+
+        CredentialLeaseService.Grant grant = service.lease(
+                new CredentialLeaseService.Request(LeasePurpose.EMBEDDING, USER, PROJECT, null, RUN,
+                        EMBEDDING_CONFIG),
+                agentRunClaims(3L));
+
+        assertThat(grant.protocol()).isEqualTo("OPENAI_EMBEDDINGS");
+        assertThat(grant.model()).isEqualTo("embed-model");
+        verify(access).requireMember(PROJECT, USER);
+    }
+
+    @Test
+    void agentRunTokenCannotBorrowAnotherRunOrProject() {
+        when(jdbc.queryForList(anyString(), eq(RUN))).thenReturn(List.of(Map.of(
+                "project_id", PROJECT, "requester_id", USER,
+                "claim_version", 3, "status", "RUNNING")));
+        when(embeddingConfigs.findActive()).thenReturn(Optional.of(embedding("OPENAI_COMPATIBLE", 1024, 32)));
+
+        // 请求里写另一个 runId：rid_mismatch
+        assertForbidden(() -> service.lease(
+                new CredentialLeaseService.Request(LeasePurpose.EMBEDDING, USER, PROJECT, null,
+                        UUID.randomUUID(), EMBEDDING_CONFIG),
+                agentRunClaims(3L)));
+        // 请求另一个项目：pid_mismatch
+        assertForbidden(() -> service.lease(
+                new CredentialLeaseService.Request(LeasePurpose.EMBEDDING, USER, OTHER_PROJECT, null, RUN,
+                        EMBEDDING_CONFIG),
+                new InternalAiClaims(USER, OTHER_PROJECT, Set.of("EMBEDDING", "RERANK"), null, 3L,
+                        Set.of("agent:run:" + RUN, "credentials:lease", "usage:report"), RUN)));
+        // 旧代次：run_epoch_stale
+        assertForbidden(() -> service.lease(
+                new CredentialLeaseService.Request(LeasePurpose.EMBEDDING, USER, PROJECT, null, RUN,
+                        EMBEDDING_CONFIG),
+                agentRunClaims(2L)));
+        // 已终态：run_not_active
+        when(jdbc.queryForList(anyString(), eq(RUN))).thenReturn(List.of(Map.of(
+                "project_id", PROJECT, "requester_id", USER,
+                "claim_version", 3, "status", "SUCCEEDED")));
+        assertForbidden(() -> service.lease(
+                new CredentialLeaseService.Request(LeasePurpose.EMBEDDING, USER, PROJECT, null, RUN,
+                        EMBEDDING_CONFIG),
+                agentRunClaims(3L)));
+        verify(leases, never()).insert(any());
+    }
+
+    @Test
+    void agentRunTokenCannotUseSystemEmbeddingTaskChannel() {
+        assertForbidden(() -> service.lease(
+                new CredentialLeaseService.Request(LeasePurpose.EMBEDDING, USER, PROJECT, TASK, RUN,
+                        EMBEDDING_CONFIG),
+                agentRunClaims(3L)));
+        verify(leases, never()).insert(any());
+    }
+
     @Test
     void rerankLeaseUsesInlineParamsAndNullKeyWhenNoAuth() {
         stubRerank("NONE", null, 5000 * 3, 16);
@@ -386,6 +453,11 @@ class P2NonChatLeaseTest {
     private static InternalAiClaims searchClaims() {
         return new InternalAiClaims(USER, PROJECT, Set.of("EMBEDDING", "RERANK"), null, null,
                 Set.of("knowledge:search", "credentials:lease", "usage:report"));
+    }
+
+    private static InternalAiClaims agentRunClaims(Long epoch) {
+        return new InternalAiClaims(USER, PROJECT, Set.of("AGENT", "EMBEDDING", "RERANK"), null, epoch,
+                Set.of("agent:run:" + RUN, "credentials:lease", "usage:report"), RUN);
     }
 
     private static AiJobRecord job(String type, AiJobStatus status, long epoch, UUID projectId) {

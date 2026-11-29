@@ -546,8 +546,13 @@ class JavaInternalClient:
         )
         try:
             return AgentRunContext.model_validate(payload)
-        except ValidationError:
-            logger.warning("java internal contract mismatch kind=agent_context")
+        except ValidationError as exc:
+            # 只记录字段路径与错误类型（不记录值，避免把业务内容写进日志）。
+            fields = ",".join(
+                f"{'.'.join(str(part) for part in error['loc'])}:{error['type']}"
+                for error in exc.errors()[:8]
+            )
+            logger.warning("java internal contract mismatch kind=agent_context fields=%s", fields)
             raise JavaInternalError(REASON_CONTRACT, status=200, retryable=False) from None
 
     async def agent_run_tool_invocation(

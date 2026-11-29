@@ -49,6 +49,9 @@ public class AgentRunService {
     /** P4 派发事件发布器（AFTER_COMMIT XADD，见 AgentRunQueuedEvent）；字段注入保持构造器形状。 */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private ApplicationEventPublisher dispatchPublisher;
+    /** P4 工具账本收口（用户澄清续跑时结算等待中的 PENDING 调用）。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.shitulelv.aicollab.agent.application.internal.AgentInvocationLedger invocationLedger;
 
     @org.springframework.beans.factory.annotation.Autowired
     public AgentRunService(ProjectAccessGuard access, AgentRepository repository,
@@ -466,6 +469,20 @@ public class AgentRunService {
 
         // 继续 Run
         AgentRunView continued = repository.continueRun(run, userResponse.strip());
+        // 契约 §3.5：用户回答写入 pendingResume，Python 用 Command(resume=...) 从 checkpoint 续跑；
+        // 同时收口等待中的工具账本，避免终态收口的"无 PENDING 调用"门禁永久拒绝。
+        String answer = userResponse.strip();
+        UUID userMessageId = repository.lastUserMessageId(projectId, runId);
+        if (invocationLedger != null) {
+            invocationLedger.settlePendingForRun(runId, json.createObjectNode()
+                    .put("status", "SUCCEEDED")
+                    .put("effect", "USER_INPUT_RECEIVED")
+                    .put("userAnswer", answer));
+        }
+        repository.recordPendingResume(projectId, runId, json.createObjectNode()
+                .put("kind", "USER_INPUT")
+                .put("userMessageId", userMessageId == null ? null : userMessageId.toString())
+                .put("userAnswer", answer));
         events.append(projectId, runId, AgentEventType.RUN_CREATED,
                 json.createObjectNode().put("status", continued.status().name()));
         dispatchQueuedRun(projectId, runId);

@@ -101,7 +101,8 @@ public class AgentRunCompensationJob {
     /** 规则 1：QUEUED 超 60s 未被认领 → 同 epoch 重派发。 */
     private int redispatchStaleQueued() {
         List<Map<String, Object>> stale = jdbc.queryForList("""
-                SELECT id, claim_version, requester_id, project_id FROM agent_run
+                SELECT id, COALESCE(claim_version,0) AS claim_version, requester_id, project_id
+                FROM agent_run
                 WHERE status='QUEUED' AND updated_at < now() - interval '60 seconds'
                 ORDER BY updated_at
                 LIMIT ?
@@ -110,12 +111,14 @@ public class AgentRunCompensationJob {
         for (Map<String, Object> row : stale) {
             UUID runId = UUID.fromString(row.get("id").toString());
             UUID projectId = UUID.fromString(row.get("project_id").toString());
+            // V47 之前的存量行 claim_version 为 NULL（V107 起新行显式写 0）：
+            // 派发 epoch 与 claim 条件都按 0 处理，否则补偿扫描会在历史行上 NPE 中断整轮。
             long epoch = ((Number) row.get("claim_version")).longValue();
             UUID requesterId = UUID.fromString(row.get("requester_id").toString());
             // updated_at 原子推进防重复派发（失败者下轮再试）。
             int marked = jdbc.update("""
                     UPDATE agent_run SET updated_at=now()
-                    WHERE id=? AND status='QUEUED' AND claim_version=?
+                    WHERE id=? AND status='QUEUED' AND COALESCE(claim_version,0)=?
                       AND updated_at < now() - interval '60 seconds'
                     """, runId, epoch);
             if (marked == 1 && dispatcher.publishAgentRun(runId, epoch, requesterId, projectId)) {
@@ -128,7 +131,9 @@ public class AgentRunCompensationJob {
     /** 规则 2：RUNNING 租约过期 → epoch+1 回 QUEUED 重派发（超限 FAILED）。 */
     private int recoverExpiredLeases() {
         List<Map<String, Object>> expired = jdbc.queryForList("""
-                SELECT id, claim_version, retry_count, requester_id, project_id FROM agent_run
+                SELECT id, COALESCE(claim_version,0) AS claim_version, retry_count,
+                       requester_id, project_id
+                FROM agent_run
                 WHERE status='RUNNING' AND lease_expires_at < now()
                 ORDER BY lease_expires_at
                 LIMIT ?
@@ -150,7 +155,7 @@ public class AgentRunCompensationJob {
             }
             List<Map<String, Object>> requeued = jdbc.queryForList("""
                     UPDATE agent_run SET status='QUEUED',
-                        claim_version=claim_version+1, retry_count=retry_count+1,
+                        claim_version=COALESCE(claim_version,0)+1, retry_count=retry_count+1,
                         lease_owner=NULL, lease_expires_at=NULL,
                         updated_at=now(), version=version+1
                     WHERE id=? AND status='RUNNING' AND lease_expires_at < now()
@@ -171,7 +176,7 @@ public class AgentRunCompensationJob {
     private int requeueFailedRetryable() {
         List<Map<String, Object>> rows = jdbc.queryForList("""
                 UPDATE agent_run SET status='QUEUED', retry_after=NULL,
-                    claim_version=claim_version+1, lease_owner=NULL, lease_expires_at=NULL,
+                    claim_version=COALESCE(claim_version,0)+1, lease_owner=NULL, lease_expires_at=NULL,
                     updated_at=now(), version=version+1
                 WHERE id IN (
                     SELECT id FROM agent_run

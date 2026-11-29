@@ -226,8 +226,8 @@ public class AgentRepository {
         UUID runId = UUID.randomUUID();
         AgentRunView run = jdbc.queryForObject("""
                 INSERT INTO agent_run(
-                  id,session_id,project_id,requester_id,goal,status,scheduled,skill_code,page_context_json,max_steps,max_tool_calls,max_children,budget_semantics,context_policy_version,max_input_tokens,max_output_tokens)
-                SELECT ?,s.id,s.project_id,?,?, 'QUEUED',?,?,?::jsonb,?,?,?,'SEPARATED',2,NULL,NULL
+                  id,session_id,project_id,requester_id,goal,status,scheduled,skill_code,page_context_json,max_steps,max_tool_calls,max_children,budget_semantics,context_policy_version,max_input_tokens,max_output_tokens,claim_version)
+                SELECT ?,s.id,s.project_id,?,?, 'QUEUED',?,?,?::jsonb,?,?,?,'SEPARATED',2,NULL,NULL,0
                 FROM agent_session s
                 WHERE s.project_id=? AND s.id=?
                 RETURNING *
@@ -303,8 +303,8 @@ public class AgentRepository {
                 INSERT INTO agent_run(
                   id,session_id,project_id,requester_id,goal,status,scheduled,skill_code,page_context_json,
                   max_steps,max_tool_calls,retried_from_run_id,budget_semantics,context_policy_version,
-                  max_input_tokens,max_output_tokens)
-                SELECT ?,s.id,s.project_id,?,?,'QUEUED',false,?,?::jsonb,?,?,?,'SEPARATED',2,NULL,NULL
+                  max_input_tokens,max_output_tokens,claim_version)
+                SELECT ?,s.id,s.project_id,?,?,'QUEUED',false,?,?::jsonb,?,?,?,'SEPARATED',2,NULL,NULL,0
                 FROM agent_session s
                 WHERE s.project_id=? AND s.id=?
                 ON CONFLICT (retried_from_run_id) WHERE retried_from_run_id IS NOT NULL DO NOTHING
@@ -1039,6 +1039,24 @@ public class AgentRepository {
     @Transactional
     public AgentRunView continueRun(AgentRunView run, String userResponse) {
         return recorder.continueRun(run, userResponse);
+    }
+
+    /** 该运行最近一条用户消息（用户澄清续跑时写入 pendingResume.userMessageId）。 */
+    public UUID lastUserMessageId(UUID projectId, UUID runId) {
+        List<UUID> rows = jdbc.queryForList("""
+                SELECT m.id FROM agent_message m JOIN agent_run r ON r.id=m.run_id
+                WHERE r.project_id=? AND r.id=? AND m.role='USER'
+                ORDER BY m.created_at DESC, m.id DESC LIMIT 1
+                """, UUID.class, projectId, runId);
+        return rows.isEmpty() ? null : rows.getFirst();
+    }
+
+    /** 写入续跑载荷（契约 §3.5 pendingResume；claim 时清空）。 */
+    public void recordPendingResume(UUID projectId, UUID runId, JsonNode pendingResume) {
+        jdbc.update("""
+                UPDATE agent_run SET pending_resume=?::jsonb, updated_at=now()
+                WHERE project_id=? AND id=?
+                """, pendingResume == null ? null : pendingResume.toString(), projectId, runId);
     }
 
     /**
