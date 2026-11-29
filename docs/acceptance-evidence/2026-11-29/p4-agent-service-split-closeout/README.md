@@ -84,10 +84,10 @@ LangGraph checkpoint 恢复 → `SUCCEEDED`，事件序完整（14 条，含 `AP
 
 | 文件 | 说明 | SHA-256 |
 | --- | --- | --- |
-| `e3-crash-run.json` | E3 20 轮 + 审批两用例原始数据 | `4CE4E7796A0519870959175DB689347114C22AFDB9BF5302CA27B56A2B8D1EB5` |
-| `e4-sse-run.json` | E4 100 客户端压测原始数据 | `1E8166B35F0A8EDE11CF1CBFA327F695712ED20301CFC835A4C29CDB3A8352F8` |
-| `e9-ttft-run.json` | E9 TTFT 10 轮原始数据 | `C64C664BEBD43843CCA16DA7D19D24259AA0E6CE65E1493A71378ED97C181013` |
-| `agent-search.json` | Agent 知识检索 + 项目隔离 | 见文件 |
+| `e3-crash-run.json` | E3 20 轮 + 审批两用例原始数据 | `083831BA484EE4F75F8788C282D508CF23D3D2244E5F40A43A1800BB9A1A3AE7` |
+| `e4-sse-run.json` | E4 100 客户端压测原始数据 | `DE45DFAA437D68604BF18295C3B9A7DFD0319A8AFC647215B92FB2FC76822D03` |
+| `e9-ttft-run.json` | E9 TTFT 10 轮原始数据 | `6C2C6524E8B57896C92F4F155CF80C908746474D7DA0DCF669668EF836BA69D8` |
+| `agent-search.json` | Agent 知识检索 + 项目隔离 | `9836AEF2EE1FF3D402D9B457D58A40F11FC7A5780C3A2471AEBC930014E79008` |
 
 外置归档：`E:\project\_archive\ai-collab-archive\2026-11-29\p4-agent-service-split-closeout\`
 （本次无截图/录屏，全部为文本证据）。
