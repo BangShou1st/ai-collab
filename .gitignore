@@ -126,6 +126,9 @@ scripts/
 !ai-collab-deploy/scripts/
 # 后端 CI 辅助脚本（测试分片与容器测试守卫）不受本地脚本排除影响
 !ai-collab-backend/scripts/
+# P4 压测脚本是可复现交付物（E3/E4/E9），随验收证据一起入库；
+# 只放行该任务目录，避免把其他 benchmark 的本地脚本一并带出。
+!docs/benchmark/2026-11-28-ai-service-split/scripts/
 
 # ===========================
 # Local Startup Helpers (Windows)

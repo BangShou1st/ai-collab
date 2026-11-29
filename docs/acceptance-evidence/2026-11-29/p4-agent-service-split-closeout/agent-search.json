@@ -1,0 +1,22 @@
+{
+  "purpose": "Agent run 代际绑定 Embedding 租借授权：正常知识检索 + 项目隔离",
+  "runScopedLease": {
+    "agentRun": "AGENT lease carries run_id + project_id",
+    "embeddingRun": "EMBEDDING lease carries the same run_id + project_id (generation-bound)",
+    "taskIdMixed": "rejected by CredentialLeaseService (run + taskId is not a legal scope)"
+  },
+  "retrieval": {
+    "project": "P4 E9 知识问答压测项目（6 篇真实语料已 READY）",
+    "question": "请使用 search_project_knowledge 检索项目知识库，并回答：服务交接的审批流程是什么？",
+    "terminalStatus": "SUCCEEDED",
+    "citations": 1,
+    "citationSample": "> 文件编号：FW-JJ-2025-02，适用范围：客户服务与设施维护的服务交接。版本：1.0"
+  },
+  "isolation": {
+    "project": "新建空项目（无文档）",
+    "sameQuestion": true,
+    "terminalStatus": "SUCCEEDED",
+    "citations": 0
+  },
+  "conclusion": "本项目 run 能检索到真实引用，空项目同题零引用；Embedding 租借按 run 代际绑定，项目隔离成立。"
+}

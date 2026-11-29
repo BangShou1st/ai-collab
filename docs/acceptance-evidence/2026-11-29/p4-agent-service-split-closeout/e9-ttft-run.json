@@ -1,0 +1,114 @@
+{
+  "summary": {
+    "label": "p4-relay",
+    "rounds": 10,
+    "ttftP50Ms": 330.4,
+    "ttftP99Ms": 760.4,
+    "ttftMeanMs": 358.7,
+    "failures": 0,
+    "totalTokens": 10
+  },
+  "samples": [
+    {
+      "firstTokenMs": 570.0,
+      "firstEventMs": 570.0,
+      "totalMs": 570.0,
+      "tokenCount": 1,
+      "terminal": "done",
+      "round": 0,
+      "question": "资产管理的审批流程是什么？"
+    },
+    {
+      "firstTokenMs": 112.6,
+      "firstEventMs": 112.6,
+      "totalMs": 112.6,
+      "tokenCount": 1,
+      "terminal": "done",
+      "round": 1,
+      "question": "服务交接的时限规定是什么？"
+    },
+    {
+      "firstTokenMs": 434.8,
+      "firstEventMs": 434.8,
+      "totalMs": 434.8,
+      "tokenCount": 1,
+      "terminal": "done",
+      "round": 2,
+      "question": "资产盘点争议如何处理？"
+    },
+    {
+      "firstTokenMs": 107.9,
+      "firstEventMs": 107.9,
+      "totalMs": 107.9,
+      "tokenCount": 1,
+      "terminal": "done",
+      "round": 3,
+      "question": "技术变更评审需要哪些材料？"
+    },
+    {
+      "firstTokenMs": 636.1,
+      "firstEventMs": 636.1,
+      "totalMs": 636.1,
+      "tokenCount": 1,
+      "terminal": "done",
+      "round": 4,
+      "question": "审计证据如何管理？"
+    },
+    {
+      "firstTokenMs": 111.9,
+      "firstEventMs": 111.9,
+      "totalMs": 111.9,
+      "tokenCount": 1,
+      "terminal": "done",
+      "round": 5,
+      "question": "资产管理的审批流程是什么？"
+    },
+    {
+      "firstTokenMs": 110.6,
+      "firstEventMs": 110.6,
+      "totalMs": 110.6,
+      "tokenCount": 1,
+      "terminal": "done",
+      "round": 6,
+      "question": "服务交接的时限规定是什么？"
+    },
+    {
+      "firstTokenMs": 412.3,
+      "firstEventMs": 412.3,
+      "totalMs": 412.4,
+      "tokenCount": 1,
+      "terminal": "done",
+      "round": 7,
+      "question": "资产盘点争议如何处理？"
+    },
+    {
+      "firstTokenMs": 330.4,
+      "firstEventMs": 330.4,
+      "totalMs": 330.4,
+      "tokenCount": 1,
+      "terminal": "done",
+      "round": 8,
+      "question": "技术变更评审需要哪些材料？"
+    },
+    {
+      "firstTokenMs": 760.4,
+      "firstEventMs": 760.4,
+      "totalMs": 760.4,
+      "tokenCount": 1,
+      "terminal": "done",
+      "round": 9,
+      "question": "审计证据如何管理？"
+    }
+  ],
+  "base": "http://127.0.0.1:18080",
+  "environment": {
+    "chain": "Java relay -> worker qa:stream",
+    "embedding": "qwen3-embedding:0.6b (1024 dims, local Ollama)",
+    "chat": "mock OpenAI-compatible LLM (19090)"
+  },
+  "baseline": {
+    "status": "not_run",
+    "note": "迁移前 Java 生成路径（ed8a0218 worktree）未在本机同环境启动，按契约 §8.2 只报告当前绝对值，不虚构对比数字。"
+  },
+  "timestamp": "2026-11-29T09:11:50.881175"
+}
