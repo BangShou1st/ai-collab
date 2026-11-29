@@ -1,5 +1,18 @@
 # P2 E2 39 题质量门评测报告（2026-11-28，ai-service-split）
 
+> **P4 压测（E3/E4/E9）结果见**
+> [`docs/acceptance-evidence/2026-11-29/p4-agent-service-split-closeout/README.md`](../../acceptance-evidence/2026-11-29/p4-agent-service-split-closeout/README.md)。
+> 脚本位于本目录 `scripts/`：`e3_crash_driver.py`（20 轮崩溃 + 审批两用例）、
+> `e4_seed.py` / `e4_sse_driver.py`（100 SSE 客户端跨实例 + 真实断线重连）、
+> `e9_seed.py` / `e9_ttft_driver.py`（真实语料 + 真实 embedding 的 TTFT）、
+> `run_worker_clean.py`（隔离栈 worker 启动器，含 P0 环境清理与 Windows SelectorEventLoop）、
+> `p4_env.py`（一次性密钥、真实登录、psql/HTTP 帮助函数）。
+>
+> 运行约定：`e4_sse_driver.py` / `e9_ttft_driver.py` 依赖 worker venv 里的 `httpx`，
+> 必须用 `ai-collab-ai-worker/.venv/Scripts/python.exe` 执行（`uv run --no-project`
+> 会用无依赖的临时环境，客户端协程会静默失败、表现为 0 建连）；
+> mock 必须由 venv 解释器直接跑 `run_mock.py`，且 E3 场景下 `E4_MOCK_TOOL_ROUNDS=0`。
+
 > 契约：`docs/design/p2-rag-contract-2026-11-27.md` §9.1（硬门槛：QA 口径必要事实保留 ≥ 52/54）。
 > 本轮为 P2 切换合入 `ai-service-split`（merge commit `8363aa9a`）后的首次真实链路 E2 实测。
 > **结论：门禁通过。** 第 2 轮（基线校准轮廓）**52/54 ≥ 52**，与 P9 Java 基线（52/54）逐分一致，

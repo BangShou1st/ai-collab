@@ -196,6 +196,12 @@ mindmap
 
 ### Agent 受控审批与执行时序
 
+> **P4 起推理循环已迁 Python LangGraph**：Java 保留控制面（run 状态机/租约/权限/工具执行/
+> 审批/事件落库/SSE 出口），Python worker 负责 `prepare → agent → tools → finalize` 与
+> Postgres checkpoint。审批挂起由 Python `interrupt` 触发，Java 置 `WAITING_FOR_APPROVAL`，
+> 审批后 `claim_version+1` 重派发并从 checkpoint 恢复。实测见
+> [P4 收尾验收](docs/acceptance-evidence/2026-11-29/p4-agent-service-split-closeout/README.md)。
+
 ```mermaid
 sequenceDiagram
     autonumber
@@ -236,7 +242,7 @@ sequenceDiagram
 | **后端运行环境** | Java | `21 (LTS)` | 虚拟线程、强封装、新语言特性 |
 | **后端框架** | Spring Boot | `4.1.0` | 核心服务容器、Spring Security、OAuth2 Resource Server |
 | **持久层** | MyBatis-Plus | `3.5.17` | 高性能 ORM、条件构造器、分页插件 |
-| **数据库版本迁移** | Flyway | - | 连续递增版本迁移脚本（**V1–V103**，共 103 个版本，严禁篡改历史） |
+| **数据库版本迁移** | Flyway | - | 连续递增版本迁移脚本（**V1–V108**，共 108 个版本，严禁篡改历史） |
 | **文档解析引擎** | Apache Tika | `3.3.0` | 多源文档结构化内容与元数据提取 |
 | **模型协议适配** | AI Model Bridge | `0.2.0` | 统一 OpenAI 兼容 / Anthropic / Gemini 的 Chat、SSE、Tool Calling 与错误语义 |
 | **前端框架** | Vue | `3.5.18` | Composition API、`<script setup>` 高性能渲染 |

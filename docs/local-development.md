@@ -28,6 +28,11 @@ pnpm 11+、Docker Desktop（Compose）。首次在 `ai-collab-frontend` 执行
 已有知识库首次切换时，先按 [P2 切换契约](design/p2-rag-contract-2026-11-27.md#7-切换方案一次性不留开关)
 补齐正文，再由系统管理员提交全量索引重建。
 
+Windows 本机启动 worker 请用仓库内的 `ai-collab-ai-worker/run_worker_selector.py`
+（`uv run python run_worker_selector.py`）：它在创建连接池前把事件循环切到
+`SelectorEventLoop`，因为 psycopg 异步驱动不支持 Windows 默认的 `ProactorEventLoop`。
+`src/ai_collab_worker/main.py` 内也有同样的平台守卫，容器与 CI（Linux）行为不变。
+
 新后端 JVM 在启动前启用 `java.net.useSystemProxies=true`，自动使用 JDK 识别的系统代理；
 无需在项目中写本机代理端口。旧进程被复用时启动参数不会追溯生效，需按入口管理规则重启一次。
 Maven/Surefire 的 fork、IDE VM options、环境变量回退和本地服务排除见[模型网络代理](development/model-network-proxy.md)。

@@ -1,5 +1,23 @@
 # 能力矩阵
 
+## 2026-11-29 P4 Agent 服务化收尾（LangGraph 推理 + Java 控制面）
+
+> 验收报告：[p4-agent-service-split-closeout](acceptance-evidence/2026-11-29/p4-agent-service-split-closeout/README.md)
+> 契约：[p4-agent-contract-2026-11-28.md](design/p4-agent-contract-2026-11-28.md)
+
+| 能力 | 现状 | 实测证据 / 边界 |
+| --- | --- | --- |
+| Agent 推理循环 | **迁 Python LangGraph**（`prepare → agent → tools → finalize`，Postgres checkpoint） | 崩溃恢复 20/20 成功，P50 19.97s / P99 22.08s（隔离栈租约 20s、补偿 5s） |
+| Java 控制面 | 保留 run 状态机、租约/epoch、权限、工具执行、审批、事件落库与 SSE 出口 | 工具实际执行次数与账本双口径一致，20/20 恰好 1 次，重复执行 0 |
+| 写操作人工审批 | 审批写**只提案不执行**；批准/拒绝各自在独立事务内结算账本 | 审批前 0 行 → 批准后恰好 1 行、SUCCEEDED、账本 SUCCEEDED；拒绝后 0 行、提案/账本 REJECTED、run 仍 SUCCEEDED |
+| 挂起与续跑 | Python `interrupt` → `WAITING_FOR_APPROVAL` → `claim_version+1` → checkpoint 恢复 | 真实审批端点（nonce + expectedRevision + Idempotency-Key），事件序完整含 `APPROVAL_APPROVED/REJECTED` |
+| 工具账本 | 预订→派发证据→收口三段；`reservation_epoch` 支持崩溃接管；审批提案按 `proposalId` 精确结算 | 旧代次接管只在"无派发证据"时允许；UNKNOWN 不自动重发 |
+| 代际绑定 Embedding 租借 | Agent run 以 `rid/ep` 申请 EMBEDDING，校验项目/请求人/活跃状态 | 本项目检索到真实引用（`FW-JJ-2025-02`），空项目同题 0 引用；`run+taskId` 混用被拒 |
+| SSE 跨实例扇出 | A 订阅 / B 写入，Redis Pub/Sub 唤醒 + DB 游标追赶 | 100 客户端 100/100 完成、零丢失、零重复、144 次真实断线重连；实时 P50 331ms，重放 P50 34.6s（含断线空窗） |
+| SSE 补发收口 | 终态且游标追平即关闭；订阅建立即发注释帧提交响应头 | 修复前 100 并发下 83 条连接悬挂、首字节 1–5s；修复后无悬挂 |
+| 可见性门禁 | 订阅建立强校验 + 订阅级 5s 有界复核（正文帧/持久事件共用） | 批级/帧级不再逐次开事务，撤权最多延迟 5s 生效 |
+| 知识问答 TTFT | Java 中继 → worker `qa:stream` | P50 301.2ms / P99 614.3ms（真实语料 6 篇 + 真实 Ollama embedding） |
+
 ## 2026-11-28 P3 知识问答迁 Python（Java 中继上线）
 
 | 能力 | 现状 | 关键实现 / 边界 |
