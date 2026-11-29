@@ -52,4 +52,13 @@ public interface InternalTokenProvider {
     default String agentRunToken(UUID runId, long epoch, UUID userId, UUID projectId) {
         throw new UnsupportedOperationException("agent run token not supported");
     }
+
+    /**
+     * P5 规划 attempt 回调令牌（契约 §3.1，scope {@code plan:attempt:{attemptId}}，
+     * claims {@code uid/pid/plid/aid/ep/purp}）。默认 fail closed。
+     */
+    default String planAttemptToken(UUID planId, UUID attemptId, long epoch,
+            UUID userId, UUID projectId) {
+        throw new UnsupportedOperationException("planning attempt token not supported");
+    }
 }

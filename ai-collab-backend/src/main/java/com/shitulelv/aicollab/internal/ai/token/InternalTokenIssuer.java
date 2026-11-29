@@ -206,9 +206,23 @@ public final class InternalTokenIssuer {
     /** P4 契约 §3.1：Agent 运行令牌的 runId claim（UUID 字符串）。 */
     public static final String CLAIM_RID = "rid";
 
+    /** P5 契约 §3.1：规划 attempt scope 前缀，完整形如 {@code plan:attempt:{attemptId}}。 */
+    public static final String PLAN_ATTEMPT_SCOPE_PREFIX = "plan:attempt:";
+
+    /** P5 契约 §3.1：规划 attempt 令牌的 planId claim。 */
+    public static final String CLAIM_PLID = "plid";
+
+    /** P5 契约 §3.1：规划 attempt 令牌的 attemptId claim。 */
+    public static final String CLAIM_AID = "aid";
+
     /** {@code agent:run:{runId}} scope 值（P4 契约 §3.1）。 */
     public static String agentRunScope(UUID runId) {
         return AGENT_RUN_SCOPE_PREFIX + Objects.requireNonNull(runId, "runId");
+    }
+
+    /** {@code plan:attempt:{attemptId}} scope 值（P5 契约 §3.1）。 */
+    public static String planAttemptScope(UUID attemptId) {
+        return PLAN_ATTEMPT_SCOPE_PREFIX + Objects.requireNonNull(attemptId, "attemptId");
     }
 
     /**
@@ -229,6 +243,31 @@ public final class InternalTokenIssuer {
         extra.put(CLAIM_PURP, List.of("AGENT", "EMBEDDING", "RERANK"));
         return issue(SERVICE_AUDIENCES,
                 List.of(agentRunScope(runId), SCOPE_CREDENTIALS_LEASE, SCOPE_USAGE_REPORT),
+                extra, p1TtlSeconds());
+    }
+
+    /**
+     * P5 规划 attempt 令牌（契约 §3.1）：scope
+     * {@code plan:attempt:{attemptId} credentials:lease usage:report}，带
+     * {@code uid/pid/plid/aid/ep/purp=["PLANNING","EMBEDDING","RERANK"]}。
+     *
+     * <p>EMBEDDING/RERANK 是 Python 本地知识检索的租借资源授权；PLANNING 是规划模型调用。</p>
+     */
+    public String issuePlanAttemptToken(UUID planId, UUID attemptId, long epoch,
+            UUID userId, UUID projectId) {
+        Objects.requireNonNull(planId, "planId");
+        Objects.requireNonNull(attemptId, "attemptId");
+        Objects.requireNonNull(userId, "userId");
+        Objects.requireNonNull(projectId, "projectId");
+        Map<String, Object> extra = new LinkedHashMap<>();
+        extra.put(CLAIM_UID, userId.toString());
+        extra.put(CLAIM_PID, projectId.toString());
+        extra.put(CLAIM_PLID, planId.toString());
+        extra.put(CLAIM_AID, attemptId.toString());
+        extra.put(CLAIM_EP, epoch);
+        extra.put(CLAIM_PURP, List.of("PLANNING", "EMBEDDING", "RERANK"));
+        return issue(SERVICE_AUDIENCES,
+                List.of(planAttemptScope(attemptId), SCOPE_CREDENTIALS_LEASE, SCOPE_USAGE_REPORT),
                 extra, p1TtlSeconds());
     }
 

@@ -42,6 +42,8 @@ ALLOWED_ENV_NAMES = frozenset(
         "AI_WORKER_QA_PLAN_ENABLED",
         "AI_WORKER_MEMORY_JOB_DEADLINE_MS",
         "AI_WORKER_MEMORY_MAX_CANDIDATES",
+        "AI_WORKER_PLANNING_JOB_DEADLINE_MS",
+        "AI_WORKER_PLANNING_REFLECT_ENABLED",
     }
 )
 
@@ -88,6 +90,8 @@ def test_defaults_follow_readme() -> None:
     assert settings.query_plan_deadline_ms == 8000
     assert settings.memory_job_deadline_ms == 60000
     assert settings.memory_max_candidates == 50
+    assert settings.planning_job_deadline_ms == 300000
+    assert settings.planning_reflect_enabled is True
 
 
 def test_allowed_names_are_derived_from_fields() -> None:

@@ -1,10 +1,10 @@
 # ai-collab-ai-worker
 
 AI Collab 的 **Python AI 内核**：PromptPack、跨语言契约、离线评测、模型调用内核（凭据租借 →
-本地模型客户端 → 用量上报），以及两项认知能力：`POST /v1/rag/plan`（查询规划，同步 HTTP）与
-`MEMORY_EXTRACTION` 任务（从 Redis Stream `aicollab:ai:tasks` 消费，经 `/internal/ai/tasks/**`
-回调 Java）。另有 W6 P1/P2-A 默认关闭的内部 MCP Host 客户端与独立测试进程（默认主 app 不暴露
-MCP 路由）。
+本地模型客户端 → 用量上报），以及三项在线认知能力：`POST /v1/rag/plan`（查询规划，同步 HTTP）、
+`MEMORY_EXTRACTION` 任务与 P5 `PLAN_GENERATE` 任务（后两者从 Redis Stream
+`aicollab:ai:tasks` 消费，经 `/internal/ai/tasks/**` 或 `/internal/ai/plans/**` 回调 Java）。
+另有 W6 P1/P2-A 默认关闭的内部 MCP Host 客户端与独立测试进程（默认主 app 不暴露 MCP 路由）。
 
 - 设计依据：**P1 唯一实现依据** [`docs/design/p1-ai-kernel-contract-2026-11-26.md`](../docs/design/p1-ai-kernel-contract-2026-11-26.md)
   （凭据租借、用量上报、Stream 任务、模型客户端、删除清单）；
@@ -51,11 +51,12 @@ ai-collab-ai-worker/
     api/                         # health / prompts / query_plan / errors / auth
     clients/                     # java_internal（租借/用量/任务回调）+ mcp_host（MCP Host）
     models/                      # 模型内核：lease 缓存、厂商客户端工厂、错误映射、用量攒批上报
-    tasks/                       # Redis Stream 消费框架 + MEMORY_EXTRACTION 处理器
+    tasks/                       # Redis Stream 消费框架 + MEMORY_EXTRACTION / PLAN_GENERATE 处理器
     security/                    # 日志脱敏（键名规则 + 活跃密钥子串规则）
     contract/                    # Pydantic 模型 + JSON Schema 快照（schemaVersion=1，16 个模型）
     cognition/query/             # query plan Prompt 与解析（filters 白名单/子集过滤）
     cognition/memory/            # 候选 Prompt、解析、sourceRef 校验与 dedupeKey 计算
+    planning/                    # P5 规划管线、解析、Schema、提示词、来源预算与只读工具
     prompts/                     # manifest 加载、sha256 校验、manifest 构建 CLI、模板渲染
     eval/                        # canonical JSON、`ai-eval` CLI（memory / memory-arms）
     observability/               # Prometheus 指标与结构化日志
@@ -135,7 +136,7 @@ curl -s http://127.0.0.1:9100/v1/prompts/knowledge.system/2026-11-11.2
   `ai_worker_query_plan_confidence`、`ai_worker_query_plan_unknown_document_ids_total`；
   日志只记 `call_id/outcome/elapsed_ms`，不打印查询与历史摘要。
 
-### 4.3 Stream 任务与记忆抽取（P1 契约 §4）
+### 4.3 Stream 任务、记忆抽取与规划生成（P1 契约 §4 / P5 契约 §3–§8）
 
 - 消费：`XREADGROUP GROUP ai-worker {workerId} BLOCK 5000 COUNT n`（`n` = 空闲并发槽位，
   上限 `AI_TASK_CONCURRENCY`，默认 4）；消费组创建幂等（`BUSYGROUP` 视为已存在）。消息字段
@@ -177,6 +178,31 @@ curl -s http://127.0.0.1:9100/v1/prompts/knowledge.system/2026-11-11.2
   `ai_worker_memory_invalid_source_total`、`ai_worker_memory_invalid_dedupe_total`、
   `ai_model_calls_total`、`ai_usage_report_failures_total{purpose,caller_type}`；
   日志只记 `task_id/task_type/epoch/outcome/reason`，不打印快照正文、候选正文、令牌与密钥。
+
+#### 4.3.1 `PLAN_GENERATE`（P5）
+
+- 消息：`taskType=PLAN_GENERATE`、`taskId=attemptId`、`epoch=claim_epoch`、`token`。
+  令牌 claims 含 `uid/pid/plid/aid/ep`，worker 从 `plid/aid` 解析路径，不自行接受调用方传入的
+  plan/attempt 身份。
+- 回调：`claim / heartbeat / context / progress / skeleton / tool-invocations / result / fail`
+  全部走 `/internal/ai/plans/{planId}/attempts/{attemptId}/**`；epoch、租约、`active_attempt_id`
+  与 `generation_seq` 由 Java 校验，身份不符返回 409，worker 不重试。
+- 模式：
+  - `FULL_GENERATION`：骨架 → 骨架提前回调 → 分批细节 → 反思 → 受限修复；
+  - `RETRY_DETAIL`：只从 Java 下发的 `AI_SKELETON` 基线继续细节与反思；
+  - `PARTIAL_REPAIR`：只调用模型产出受限 patch，Java 在最新版本上按冻结 `repairScope` 套用。
+- 来源：`context.visibleDocumentIds` 是 Java 计算的 ACL 可见范围，Python 本地
+  `KnowledgeSearchPipeline` 只在该范围检索；`seedSources` 的 `S1..S12` 身份与摘录原样保留，
+  Agent 入口的 `seedEvidence` 契约不变。回传来源只带标识与摘录，Java 用数据库正文重验后才落版本。
+- 工具：`query_project_tasks` / `get_member_workload` / `get_project_milestones` 仍由 Java
+  执行（权限与数据口径在 Java）；`search_project_knowledge` 在 Python 本地执行。工具结果经
+  `sanitize_tool_result` 按键名脱敏、限长、限数组与总字节后进入上下文。
+- 结果：全量/细节重试提交 `{schemaVersion,mode,skeleton?,draft,sources,issues,metrics,diagnostics}`；
+  局部重生成提交 `{schemaVersion,mode,patch,sources,metrics,diagnostics}`。模型输出从不直接落库，
+  Java 终检 HARD 问题返回 422，不写版本。
+- 失败：`TaskFailedError(code, retryable)` 统一转 `/fail`；取消、租约过期与重复回调由 Java
+  收口，Python 不做业务状态机或重试决策。规划 deadline 由
+  `AI_WORKER_PLANNING_JOB_DEADLINE_MS` 限制，超时上报 `DEADLINE_EXCEEDED`。
 
 ### 4.4 内部 MCP Host 客户端与 P2-A 测试进程（W6 P1/P2-A，默认关闭）
 
@@ -244,10 +270,13 @@ uv run python -m ai_collab_worker.contract.schema --write
   `historySummary`/`documentIds`）；`memory.extract.system`（`maxCandidates`）与
   `memory.extract.user`（`snapshotJson`/`allowedSourceRefsJson`）。端点只经 `PromptStore` 读取
   （每次重读并复算 `sha256`/`chars`/`variables`），版本取 manifest 中的最高版本。
+- P5 规划消费 `planning.skeleton.{system,user}`、`planning.detail.{system,user}`、
+  `planning.reflect.{system,user}`、`planning.repair.{system,user}` 与
+  `planning.partial.{system,user}`；同一份文本由 Java fallback 导出并做逐字节校验。
 - `decide.system` / `decide.user`（含 `decide.system@2026-11-12.1/.2/.3` 历史版本）与
-  `planning.draft.system` / `planning.draft.user` 仍作为 PromptPack 资产保留：Java 侧 fallback
-  文本与 `ai-prompts export-java --check` 依赖它们逐字节一致；worker 已**没有**消费它们的端点
-  （2026-11-25 删除 decide / planning）。
+  `planning.draft.system` / `planning.draft.user` 仍作为历史 PromptPack 资产保留：Java 侧
+  fallback 文本与 `ai-prompts export-java --check` 依赖它们逐字节一致；worker 不再消费
+  decide 端点，P5 规划改由 §4.3.1 的 Stream 任务消费新的 `planning.*` 模板。
 - 不做在线编辑：改 Prompt 走代码评审 + 发布；Java 启动时拉 manifest 并预取所需 key，
   `sha256` 与文本不匹配即拒绝（设计 §7.2）。
 - `GET /v1/prompts/manifest` 按设计 §7.2 只返回 `key/version/sha256/chars`；`variables` 只用于
@@ -353,11 +382,14 @@ Java 对齐要点：Jackson 需启用 `USE_BIG_DECIMAL_FOR_FLOATS` + `WRITE_BIGD
 | `AI_WORKER_QUERY_PLAN_DEADLINE_MS` | `8000` | query plan 服务端 deadline 上限；实际取 min(请求 deadlineMs, 本值) |
 | `AI_WORKER_MEMORY_JOB_DEADLINE_MS` | `60000` | 记忆抽取任务服务端 deadline 上限（1–120000） |
 | `AI_WORKER_MEMORY_MAX_CANDIDATES` | `50` | 每次记忆抽取提交给 Java 的候选上限；不得高于契约的 50 |
+| `AI_WORKER_PLANNING_JOB_DEADLINE_MS` | `300000` | 单个规划 attempt 的总 deadline（10000–900000） |
+| `AI_WORKER_PLANNING_REFLECT_ENABLED` | `true` | 细节完成后是否执行反思与受限修复 |
 
 2026-11-25 删除的变量再出现即按未知 `AI_WORKER_*` 拒绝启动：`AI_WORKER_SERVICE_TOKEN`、
 `AI_WORKER_TOKEN_MODE`、`AI_WORKER_ALLOW_INSECURE_INTERNAL`、`AI_WORKER_MODEL_ALIAS`、
 `AI_WORKER_IDEMPOTENCY_TTL_SECONDS`、`AI_WORKER_MAX_CANDIDATES`、`AI_WORKER_DECIDE_*`、
-`AI_WORKER_PLANNING_*`，以及 2026-11-26 删除的 `AI_WORKER_JAVA_GATEWAY_URL`
+`AI_WORKER_PLANNING_MODEL_ALIAS`、`AI_WORKER_PLANNING_DEADLINE_MS`，以及 2026-11-26 删除的
+`AI_WORKER_JAVA_GATEWAY_URL`
 （`tests/unit/test_config.py` 逐个断言）。
 
 `AI_WORKER_ED25519_PUBLIC_KEYS` 只从环境变量读取：不写进日志、不进错误信封、不落仓库。配置里
@@ -411,7 +443,7 @@ docker run --rm -p 9100:9100 ai-collab-ai-worker:dev
 镜像基于 `python:3.13-slim`，非 root 运行，`/app/prompts` 只读挂载即可；不装 dev 依赖、
 不装任何 eval/local-ml extra。
 
-## 11. 不在本批（P4+）
+## 11. 当前未覆盖
 
 MCP 生产主路径、Python 直连外部 MCP、OTel 导出、Memory 候选审核 UI 与发布路径。W6 P1 只交付
 默认关闭的内部 Host 契约客户端。记忆抽取只产出候选（Java 侧没有"候选 → `agent_memory`"的写路径），

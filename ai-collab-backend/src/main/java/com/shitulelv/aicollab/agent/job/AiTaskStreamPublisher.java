@@ -126,7 +126,7 @@ public class AiTaskStreamPublisher {
         groupReady.set(true);
     }
 
-    static boolean isBusyGroup(Throwable failure) {
+    public static boolean isBusyGroup(Throwable failure) {
         for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
             if (cause.getMessage() != null && cause.getMessage().contains("BUSYGROUP")) {
                 return true;

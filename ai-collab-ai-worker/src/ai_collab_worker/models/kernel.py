@@ -89,6 +89,9 @@ class Completion:
     call_id: str
     input_tokens: int
     output_tokens: int
+    latency_ms: int = 0
+    provider: str = ""
+    model: str = ""
 
 
 @dataclass(frozen=True)
@@ -197,6 +200,7 @@ class ModelKernel:
     async def _complete(
         self, scope: CallScope, lease: Lease, messages: Sequence[BaseMessage]
     ) -> Completion:
+        started = time.monotonic()
         built = build_chat_model(lease, self._runtime)
         callback = UsageCallback()
         status: str | None = None
@@ -228,6 +232,9 @@ class ModelKernel:
             call_id=callback.call_id,
             input_tokens=callback.input_tokens,
             output_tokens=callback.output_tokens,
+            latency_ms=max(0, int((time.monotonic() - started) * 1000)),
+            provider=lease.provider_type,
+            model=lease.model,
         )
 
     async def complete_stream(

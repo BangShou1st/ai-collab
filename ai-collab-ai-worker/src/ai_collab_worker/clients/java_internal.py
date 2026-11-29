@@ -49,6 +49,17 @@ from ai_collab_worker.contract.agent_run import (
     ToolInvocationResponse,
 )
 from ai_collab_worker.contract.knowledge_search import ChunkType
+from ai_collab_worker.contract.planning import (
+    PlanClaimResponse,
+    PlanContext,
+    PlanFailRequest,
+    PlanHeartbeatResponse,
+    PlanProgressRequest,
+    PlanResultRequest,
+    PlanSkeletonRequest,
+    PlanToolInvocationRequest,
+    PlanToolInvocationResponse,
+)
 from ai_collab_worker.models.lease import Lease, LeaseRequest
 
 logger: Final[logging.Logger] = logging.getLogger(__name__)
@@ -58,6 +69,7 @@ USAGE_PATH: Final[str] = "/internal/ai/usage"
 TASKS_PATH: Final[str] = "/internal/ai/tasks"
 DOCUMENTS_PATH: Final[str] = "/internal/ai/documents"
 AGENT_RUNS_PATH: Final[str] = "/internal/ai/agent/runs"
+PLANS_PATH: Final[str] = "/internal/ai/plans"
 
 DEFAULT_BODY_PAGE_LIMIT: Final[int] = 200
 MAX_BODY_PAGE_LIMIT: Final[int] = 200
@@ -65,6 +77,8 @@ CODE_INDEX_SNAPSHOT_STALE: Final[str] = "INDEX_SNAPSHOT_STALE"
 #: P4 §3.3：run 认领冲突（已被认领/终态/epoch 不符）与心跳租约丢失。
 CODE_AGENT_RUN_CLAIM_CONFLICT: Final[str] = "AGENT_RUN_CLAIM_CONFLICT"
 CODE_AGENT_RUN_EPOCH_STALE: Final[str] = "AGENT_RUN_EPOCH_STALE"
+CODE_PLANNING_ATTEMPT_CLAIM_CONFLICT: Final[str] = "PLANNING_ATTEMPT_CLAIM_CONFLICT"
+CODE_PLANNING_ATTEMPT_EPOCH_STALE: Final[str] = "PLANNING_ATTEMPT_EPOCH_STALE"
 
 CONNECT_TIMEOUT_SECONDS: Final[float] = 2.0
 READ_TIMEOUT_SECONDS: Final[float] = 10.0
@@ -627,6 +641,150 @@ class JavaInternalClient:
             allow_empty=True,
         )
 
+    # ---- P5 规划 attempt 控制面 ------------------------------------------------
+
+    async def plan_claim(
+        self,
+        plan_id: str,
+        attempt_id: str,
+        *,
+        worker_id: str,
+        bearer_token: str,
+    ) -> PlanClaimResponse:
+        payload = await self._request(
+            "POST",
+            f"{_plan_path(plan_id, attempt_id)}/claim",
+            body={"workerId": worker_id},
+            bearer_token=bearer_token,
+            kind="plan_claim",
+        )
+        return _validate(PlanClaimResponse, payload, kind="plan_claim")
+
+    async def plan_heartbeat(
+        self,
+        plan_id: str,
+        attempt_id: str,
+        *,
+        epoch: int,
+        worker_id: str,
+        bearer_token: str,
+    ) -> PlanHeartbeatResponse:
+        payload = await self._request(
+            "POST",
+            f"{_plan_path(plan_id, attempt_id)}/heartbeat",
+            body={"epoch": epoch, "workerId": worker_id},
+            bearer_token=bearer_token,
+            kind="plan_heartbeat",
+        )
+        return _validate(PlanHeartbeatResponse, payload, kind="plan_heartbeat")
+
+    async def plan_context(
+        self, plan_id: str, attempt_id: str, *, bearer_token: str
+    ) -> PlanContext:
+        payload = await self._request(
+            "GET",
+            f"{_plan_path(plan_id, attempt_id)}/context",
+            body=None,
+            bearer_token=bearer_token,
+            kind="plan_context",
+        )
+        try:
+            return PlanContext.model_validate(payload)
+        except ValidationError as exc:
+            fields = ",".join(
+                f"{'.'.join(str(part) for part in error['loc'])}:{error['type']}"
+                for error in exc.errors()[:8]
+            )
+            logger.warning("java internal contract mismatch kind=plan_context fields=%s", fields)
+            raise JavaInternalError(REASON_CONTRACT, status=200, retryable=False) from None
+
+    async def plan_progress(
+        self,
+        plan_id: str,
+        attempt_id: str,
+        request: PlanProgressRequest,
+        *,
+        bearer_token: str,
+    ) -> None:
+        await self._request(
+            "POST",
+            f"{_plan_path(plan_id, attempt_id)}/progress",
+            body=request.model_dump(by_alias=True, mode="json"),
+            bearer_token=bearer_token,
+            kind="plan_progress",
+            allow_empty=True,
+        )
+
+    async def plan_tool_invocation(
+        self,
+        plan_id: str,
+        attempt_id: str,
+        request: PlanToolInvocationRequest,
+        *,
+        bearer_token: str,
+    ) -> PlanToolInvocationResponse:
+        payload = await self._request(
+            "POST",
+            f"{_plan_path(plan_id, attempt_id)}/tool-invocations",
+            body=request.model_dump(by_alias=True, mode="json"),
+            bearer_token=bearer_token,
+            kind="plan_tool",
+        )
+        return _validate(PlanToolInvocationResponse, payload, kind="plan_tool")
+
+    async def plan_result(
+        self,
+        plan_id: str,
+        attempt_id: str,
+        request: PlanResultRequest,
+        *,
+        bearer_token: str,
+    ) -> dict[str, Any]:
+        payload = await self._request(
+            "POST",
+            f"{_plan_path(plan_id, attempt_id)}/result",
+            body=request.model_dump(by_alias=True, mode="json"),
+            bearer_token=bearer_token,
+            kind="plan_result",
+        )
+        if not isinstance(payload, dict):
+            raise JavaInternalError(REASON_CONTRACT, status=200, retryable=False)
+        return payload
+
+    async def plan_skeleton(
+        self,
+        plan_id: str,
+        attempt_id: str,
+        request: PlanSkeletonRequest,
+        *,
+        bearer_token: str,
+    ) -> None:
+        await self._request(
+            "POST",
+            f"{_plan_path(plan_id, attempt_id)}/skeleton",
+            body=request.model_dump(by_alias=True, mode="json"),
+            bearer_token=bearer_token,
+            kind="plan_skeleton",
+            allow_empty=True,
+        )
+
+    async def plan_fail(
+        self,
+        plan_id: str,
+        attempt_id: str,
+        request: PlanFailRequest,
+        *,
+        bearer_token: str,
+    ) -> None:
+        await self._request(
+            "POST",
+            f"{_plan_path(plan_id, attempt_id)}/fail",
+            body=request.model_dump(by_alias=True, mode="json"),
+            bearer_token=bearer_token,
+            kind="plan_fail",
+            allow_empty=True,
+        )
+
     # ---- 内部 ----------------------------------------------------------------
 
     async def _request(
@@ -677,6 +835,15 @@ class JavaInternalClient:
         if isinstance(payload, dict) or (allow_list and isinstance(payload, list)) or allow_empty:
             return payload
         raise JavaInternalError(REASON_CONTRACT, status=status, retryable=True)
+
+
+def _plan_path(plan_id: str, attempt_id: str) -> str:
+    try:
+        plan_uuid = uuid.UUID(plan_id)
+        attempt_uuid = uuid.UUID(attempt_id)
+    except (ValueError, AttributeError):
+        raise ValueError("plan_id/attempt_id must be UUID") from None
+    return f"{PLANS_PATH}/{plan_uuid}/attempts/{attempt_uuid}"
 
 
 def _validate[ModelT: BaseModel](model: type[ModelT], payload: object, *, kind: str) -> ModelT:

@@ -1,5 +1,21 @@
 # 能力矩阵
 
+## 2026-11-29 P5 任务规划迁 Python（Java 控制面 + Python 推理面）
+
+> 验收报告：[p5-planning-python](acceptance-evidence/2026-11-29/p5-planning-python/README.md)
+> 契约：[p5-planning-python-contract-2026-11-29.md](design/p5-planning-python-contract-2026-11-29.md)
+
+| 能力 | 现状 | 实测证据 / 边界 |
+| --- | --- | --- |
+| 规划推理（骨架/分批细节/修复/反思） | **迁 Python worker**；Java 创建 attempt 并 AFTER_COMMIT 派发 Redis Stream `PLAN_GENERATE` | 真实 Java→Redis→Python→Java 链路 8/8 场景 PASS；外部模型使用确定性 mock，未验证真实供应商质量 |
+| 全量生成 | Python 先回调 `/skeleton` 落 `AI_SKELETON`，再提交完整 draft；Java 终检写 `AI_COMPLETE` | `READY`，v1 骨架 + v2 完整版本，2 任务；重复派发仅 1 条成功 attempt |
+| 细节失败与重试 | 骨架提前落库；细节失败保留 `DETAIL_GENERATION_FAILED` 与骨架，重试沿用任务身份 | 失败后仅 v1 骨架；重试 `READY`；旧 attempt 迟到回调 HTTP 409 |
+| 局部重生成 | 模型只产出受限 patch；Java 用冻结 `repairScope` 套用到最新版本 | 仅选中 `t1.description` 改变；`t2` 与 `t1` 其它字段保持 |
+| 权限与来源 | Java 计算项目 ACL/可见文档并下发；Python 只在该范围检索；回传来源由 Java 数据库重验 | 跨项目访问 404；Agent `seedEvidence` 的 `S1` 可追溯，来源不越权 |
+| 取消/租约/旧 attempt | `active_attempt_id + generation_seq + claim_epoch + lease` fencing；补偿扫描重派 | 运行中取消 `CANCELED` 且零版本；Worker 停止后 epoch 0→1 接管并 `READY` |
+| 确认幂等 | 沿用确认唯一键/请求哈希；重复确认返回同一响应 | 同键重复确认同一 `confirmationId`，2 任务/1 里程碑/1 依赖无重复副作用 |
+| 前端页面 | API/轮询/编辑与确认入口不变 | bsk：创建 → 轮询 `READY` → 人工编辑 v3 → 确认 → 任务看板 2 任务；截图外置归档 |
+
 ## 2026-11-29 P4 Agent 服务化收尾（LangGraph 推理 + Java 控制面）
 
 > 验收报告：[p4-agent-service-split-closeout](acceptance-evidence/2026-11-29/p4-agent-service-split-closeout/README.md)
@@ -162,7 +178,7 @@
 
 | 功能 | 关键组件 | 角色 | 状态 | 验证层级 | 证据 |
 | --- | --- | --- | --- | --- | --- |
-| 规划生成（骨架/详情分阶段、草稿版本） | `TaskPlanCommandService`、`TaskPlanGenerationOrchestrator` | 管理员 | 已验收（真实双模型完整规划） | 集成 + 真实模型 | `real-planning-ling.png` 等 |
+| 规划生成（骨架/详情分阶段、草稿版本） | `TaskPlanCommandService`（attempt/派发/终检）、Python `planning` worker（骨架/细节/修复/反思） | 管理员 | 已验收（P5 真实 Java/Redis/Python 链路 + mock 模型；历史真实双模型结果保留） | 集成 + 隔离栈 E2E + 浏览器 | [P5 验收](acceptance-evidence/2026-11-29/p5-planning-python/README.md) |
 | 结构化校验与局部修复 | `TaskPlanOutputParser`、`TaskPlanPartialRepairService`、V53 | 管理员 | 已验收 | 集成 | `TaskPlanRepairPatchTest` |
 | 人工确认与事务落库 | `TaskPlanConfirmationService` | 管理员 | 已验收（浏览器确认链路、防重复提交） | 集成 + 浏览器 | `space-bunny-browser-A/B` 系列 |
 | Agent 调用规划工具 | `AgentPlanningOperationService`、V55 | 管理员/所有者交互运行 | 已实现：生成、修订、读取、取消；受理与完成分开，人工确认仍在规划页 | 集成 + 真实模型 + 浏览器 | 交付报告 P3/P4、long-quality-fix |

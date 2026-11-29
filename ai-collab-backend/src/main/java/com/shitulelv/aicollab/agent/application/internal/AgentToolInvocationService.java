@@ -74,6 +74,10 @@ public class AgentToolInvocationService {
     private final TransactionTemplate transactions;
     private final ObjectMapper json;
 
+    /** 真实成员角色用于受控写策略；run.role 是执行角色（SUPERVISOR），不能替代项目 RBAC。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.shitulelv.aicollab.project.domain.policy.ProjectAccessGuard projectAccess;
+
     public AgentToolInvocationService(AgentRepository repository,
             AgentEventRepository events, AgentToolRegistry registry, AgentToolScheduler scheduler,
             AgentToolResultSanitizer sanitizer, AgentApprovalService approvals,
@@ -139,8 +143,13 @@ public class AgentToolInvocationService {
             return finishUnknown(run, invocationId, toolName, "AGENT_TOOL_NOT_FOUND");
         }
         AgentTool tool = found.get();
+        String projectRole = run.role();
+        if (projectAccess != null) {
+            projectRole = projectAccess.requireMember(
+                    run.projectId(), run.requesterId()).name();
+        }
         AgentToolContext toolCtx = new AgentToolContext(run.id(), run.projectId(), run.requesterId(),
-                run.role(), run.scheduled(), run.depth(), invocationId);
+                projectRole, run.scheduled(), run.depth(), invocationId);
         try {
             registry.checkPolicy(tool, toolCtx);
         } catch (BusinessException rejection) {

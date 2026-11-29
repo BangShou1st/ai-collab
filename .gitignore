@@ -129,6 +129,8 @@ scripts/
 # P4 压测脚本是可复现交付物（E3/E4/E9），随验收证据一起入库；
 # 只放行该任务目录，避免把其他 benchmark 的本地脚本一并带出。
 !docs/benchmark/2026-11-28-ai-service-split/scripts/
+# P5 隔离栈与 E2E 脚本同样是可复现交付物，只放行该任务目录。
+!docs/benchmark/2026-11-29-ai-service-split-p5/scripts/
 
 # ===========================
 # Local Startup Helpers (Windows)

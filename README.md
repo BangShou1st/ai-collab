@@ -129,6 +129,7 @@ mindmap
 * **两阶段生成管线**：
   * *阶段一（骨架生成）*：结合项目背景与知识库资产，提炼项目核心里程碑与顶层交付物架构。
   * *阶段二（细节填充）*：基于骨架逐级下钻，细化任务属性、执行周期、优先级与依赖拓扑。
+  * *P5 服务化*：Java 保留 attempt/租约/权限/终检/确认，Python worker 承担提示词、模型、检索与分批修复/反思编排。
 * **单里程碑局部展开与交互编辑**：支持针对特定里程碑发起局部自省式任务细化与多轮追加，提供主从联动交互编辑面板，支持自由拖拽与增删改。
 * **严格 Schema 校验**：强类型结构化 JSON 格式校验器，结合后置断言与修复重试，有效遏制模型幻觉导致的字段缺失或结构错乱。
 * **事务性幂等落库**：规划确认落库走全链路数据库事务保护，依托分布式锁与版本校验保障并发下的幂等落库。
@@ -202,6 +203,13 @@ mindmap
 > 审批后 `claim_version+1` 重派发并从 checkpoint 恢复。实测见
 > [P4 收尾验收](docs/acceptance-evidence/2026-11-29/p4-agent-service-split-closeout/README.md)。
 
+> **P5 起任务规划推理已迁 Python**：Java 创建 attempt/租约并通过 Redis Stream 派发
+> `PLAN_GENERATE`，Python worker 负责骨架、分批细节、修复、反思、提示词与本地检索；
+> Java 继续做权限、`active_attempt_id + generation_seq` fencing、Schema/业务规则终检、
+> 人工编辑与幂等确认落库。全量生成、细节重试、局部重生成、Agent `seedEvidence`、
+> 取消、Worker 重启和旧 attempt 拒收见
+> [P5 验收](docs/acceptance-evidence/2026-11-29/p5-planning-python/README.md)。
+
 ```mermaid
 sequenceDiagram
     autonumber
@@ -242,9 +250,10 @@ sequenceDiagram
 | **后端运行环境** | Java | `21 (LTS)` | 虚拟线程、强封装、新语言特性 |
 | **后端框架** | Spring Boot | `4.1.0` | 核心服务容器、Spring Security、OAuth2 Resource Server |
 | **持久层** | MyBatis-Plus | `3.5.17` | 高性能 ORM、条件构造器、分页插件 |
-| **数据库版本迁移** | Flyway | - | 连续递增版本迁移脚本（**V1–V108**，共 108 个版本，严禁篡改历史） |
+| **数据库版本迁移** | Flyway | - | 连续递增版本迁移脚本（**V1–V109**，共 109 个版本，严禁篡改历史） |
 | **文档解析引擎** | Apache Tika | `3.3.0` | 多源文档结构化内容与元数据提取 |
 | **模型协议适配** | AI Model Bridge | `0.2.0` | 统一 OpenAI 兼容 / Anthropic / Gemini 的 Chat、SSE、Tool Calling 与错误语义 |
+| **Python AI worker** | Python / FastAPI / LangGraph | `3.13` / - | P5 规划推理、P4 Agent 图、P3 问答与检索；Redis Stream 消费、Ed25519 短令牌、PromptPack |
 | **前端框架** | Vue | `3.5.18` | Composition API、`<script setup>` 高性能渲染 |
 | **类型系统** | TypeScript | `5.8.3` | 全栈严格类型安全，消除隐式 `any` |
 | **构建工具** | Vite | `7.1.3` | 秒级热更新、Rollup 生产打包 |
@@ -533,13 +542,13 @@ ai-collab/
 │   │   ├── document/                # Tika 文档抽取、切块清洗、MinIO 存储
 │   │   ├── knowledge/               # 问答中继（Python 生成）、会话与反馈、SSE 流式引用问答
 │   │   ├── connector/               # 外部数据连接器（飞书知识库 OAuth/事件流同步、对象存储增量扫描）
-│   │   ├── planning/                # 两阶段任务拆解、Schema 严格校验、幂等确认落库
+│   │   ├── planning/                # 规划控制面：attempt/租约、Python 派发、Schema 终检、幂等确认落库
 │   │   ├── agent/                   # 协作 Agent 运行时、6 大 Scenario、审批拦截器、长期记忆
 │   │   ├── notification/            # 站内实时通知与未读计数
 │   │   ├── common/                  # 全局统一响应包装、业务异常体系、MyBatis 序列化
 │   │   └── infrastructure/          # 多厂商模型网关、向量适配器、安全清洗过滤网关
 │   ├── src/main/resources/
-│   │   ├── db/migration/            # Flyway 迁移脚本（连续递增 V1–V103，共 103 个版本）
+│   │   ├── db/migration/            # Flyway 迁移脚本（连续递增 V1–V109，共 109 个版本）
 │   │   └── application.yml          # 主配置模板与默认参数
 │   └── src/test/                    # 完整单元测试与 Testcontainers 集成测试套件（1600+ 单元与集成测试）
 ├── ai-collab-frontend/              # Vue 3.5 + TypeScript 5.8 前端工程（195 源文件 / 约 2.7 万行）
@@ -552,7 +561,7 @@ ai-collab/
 │   │   └── modules/                 # 按业务域划分的高内聚页面模块（Work, Agent, RAG 等）
 │   └── vitest.config.ts             # Vitest 单元与组件交互测试套件（487+ 测试全绿）
 ├── ai-collab-deploy/                # 生产与开发 Docker Compose 编排
-├── ai-collab-ai-worker/             # Python 认知面（P3 问答生成/查询理解 + P2 检索索引 + PromptPack，FastAPI + ai-eval，独立镜像）
+├── ai-collab-ai-worker/             # Python 认知面（P5 规划推理 + P4 Agent LangGraph + P3 问答/检索 + PromptPack）
 ├── docs/                            # 系统架构、模块设计、接口规范与历史归档（详见 docs/README.md）
 ├── tests/fixtures/documents/        # 知识库 RAG 评测与端到端测试的标准文档语料
 ├── dev.ps1                          # Windows 本地开发一键启停运维入口

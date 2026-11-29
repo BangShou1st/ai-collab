@@ -68,6 +68,10 @@ from ai_collab_worker.tasks.agent_run import TASK_TYPE_AGENT_RUN, AgentRunHandle
 from ai_collab_worker.tasks.index import build_index_handlers
 from ai_collab_worker.tasks.memory import TASK_TYPE as MEMORY_TASK_TYPE
 from ai_collab_worker.tasks.memory import MemoryExtractionHandler
+from ai_collab_worker.tasks.planning import (
+    TASK_TYPE_PLAN_GENERATE,
+    build_planning_handler,
+)
 from ai_collab_worker.tasks.stream import (
     DEFAULT_SOCKET_CONNECT_TIMEOUT_SECONDS,
     DEFAULT_SOCKET_TIMEOUT_SECONDS,
@@ -209,6 +213,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             ),
         }
         transports: dict[str, TaskTransport] = {}
+        planning_handler, planning_transport = build_planning_handler(
+            settings=resolved,
+            java=java,
+            kernel=kernel,
+            prompt_store=store,
+            search_pipeline=app.state.knowledge_search_pipeline,
+            worker_id=worker_id,
+        )
+        handlers[TASK_TYPE_PLAN_GENERATE] = planning_handler
+        transports[TASK_TYPE_PLAN_GENERATE] = planning_transport
         if index_db is not None:
             handlers.update(build_index_handlers(java=java, kernel=kernel, db=index_db))
         if runtime_db is not None:

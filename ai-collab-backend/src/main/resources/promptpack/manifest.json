@@ -120,6 +120,29 @@
       ]
     },
     {
+      "key": "planning.detail.system",
+      "version": "2026-11-29.1",
+      "sha256": "dd1d0f408b42fbd6f226d131b78de29e2683dc7f8f982ed05ac5024f31613bce",
+      "chars": 637,
+      "variables": [
+        "jsonSchema",
+        "timeContext"
+      ]
+    },
+    {
+      "key": "planning.detail.user",
+      "version": "2026-11-29.1",
+      "sha256": "0d87cedd187eee3d2b80509ba19fb4c352eb88d62703420074262fc7de6d78af",
+      "chars": 219,
+      "variables": [
+        "batch",
+        "memberContext",
+        "planInput",
+        "skeleton",
+        "sources"
+      ]
+    },
+    {
       "key": "planning.draft.system",
       "version": "2026-11-12.1",
       "sha256": "06a0922c5128c63c91b5e55eb6f0e2b59710d7c12a401c9f9f5be89c6bd80af5",
@@ -141,6 +164,95 @@
       "variables": [
         "goal",
         "projectFactsJson"
+      ]
+    },
+    {
+      "key": "planning.partial.system",
+      "version": "2026-11-29.1",
+      "sha256": "8af320509a6e21c7ebec2409f6d771358e9137c969221ef008342eacdfbe9d89",
+      "chars": 346,
+      "variables": [
+        "allowedScope",
+        "jsonSchema",
+        "timeContext"
+      ]
+    },
+    {
+      "key": "planning.partial.user",
+      "version": "2026-11-29.1",
+      "sha256": "ce8acadfe0652068115c164821c09ae60f3b215ddeb2a8643c0d4f6967089a2b",
+      "chars": 191,
+      "variables": [
+        "draft",
+        "issues",
+        "sources",
+        "userInstructions"
+      ]
+    },
+    {
+      "key": "planning.reflect.system",
+      "version": "2026-11-29.1",
+      "sha256": "3caea97ae49ba8cb7586f8a99b5068fc4a822f73de8ba01197fe92220f221ea3",
+      "chars": 455,
+      "variables": [
+        "jsonSchema",
+        "timeContext"
+      ]
+    },
+    {
+      "key": "planning.reflect.user",
+      "version": "2026-11-29.1",
+      "sha256": "6aa52db594f1426cfba04fe929dc01c7537a96e6ad87160988319804b2527b48",
+      "chars": 209,
+      "variables": [
+        "draft",
+        "existingTasks",
+        "planInput",
+        "sources"
+      ]
+    },
+    {
+      "key": "planning.repair.system",
+      "version": "2026-11-29.1",
+      "sha256": "43ea974c547915a85769c36bd168fe06497f5ee0c0bce1e08797e66e939d3be3",
+      "chars": 308,
+      "variables": [
+        "jsonSchema",
+        "timeContext"
+      ]
+    },
+    {
+      "key": "planning.repair.user",
+      "version": "2026-11-29.1",
+      "sha256": "2c1b486fa01e42cd691c74860a8932092f034fea818d6b050793965451f1d75b",
+      "chars": 184,
+      "variables": [
+        "draft",
+        "issues",
+        "planInput",
+        "sources"
+      ]
+    },
+    {
+      "key": "planning.skeleton.system",
+      "version": "2026-11-29.1",
+      "sha256": "06ab573a6097f0cb13b6828887619c137c21fa57cacb7ae438f9da2d48fc359e",
+      "chars": 682,
+      "variables": [
+        "jsonSchema",
+        "maxTasks",
+        "timeContext"
+      ]
+    },
+    {
+      "key": "planning.skeleton.user",
+      "version": "2026-11-29.1",
+      "sha256": "17944af6aedd681a01934bb38153cc5213ec0b45410bd4d4c308c7f52771c128",
+      "chars": 141,
+      "variables": [
+        "planInput",
+        "projectData",
+        "sources"
       ]
     },
     {

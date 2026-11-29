@@ -5,6 +5,7 @@ import com.shitulelv.aicollab.planning.api.CreateTaskPlanRequest;
 import com.shitulelv.aicollab.planning.application.TaskPlanCommandService;
 import com.shitulelv.aicollab.planning.application.TaskPlanActionPolicy;
 import com.shitulelv.aicollab.planning.application.TaskPlanGenerationOrchestrator;
+import com.shitulelv.aicollab.planning.job.PlanningAttemptQueuedEvent;
 import com.shitulelv.aicollab.planning.domain.TaskPlanStatus;
 import com.shitulelv.aicollab.project.domain.policy.ProjectAccessGuard;
 import com.shitulelv.aicollab.project.domain.model.ProjectRole;
@@ -15,6 +16,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
@@ -29,6 +31,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.never;
@@ -178,7 +183,7 @@ class TaskPlanRepositoryIntegrationTest {
 
     /**
      * RED-3: TaskPlanCommandService.create() must return a record with non-null activeAttemptId
-     * and orchestrator.dispatch() must be called with that record.
+     * and publish a P5 PlanningAttemptQueuedEvent for that attempt.
      */
     @Test
     void createReturnsDispatchableRecord() {
@@ -187,11 +192,20 @@ class TaskPlanRepositoryIntegrationTest {
         UUID projectId = insertProject("Red-3 Project", userId);
         insertMember(projectId, userId, "OWNER");
 
-        TaskPlanGenerationOrchestrator orchestrator = mock(TaskPlanGenerationOrchestrator.class);
+        ApplicationEventPublisher events = mock(ApplicationEventPublisher.class);
+        java.util.List<PlanningAttemptQueuedEvent> published = new java.util.ArrayList<>();
+        doAnswer(invocation -> {
+            if (invocation.getArgument(0) instanceof PlanningAttemptQueuedEvent event) {
+                published.add(event);
+            }
+            return null;
+        }).when(events).publishEvent(any(Object.class));
         TaskPlanCommandService service = new TaskPlanCommandService(
-                stubGuard(), repository, orchestrator,
+                stubGuard(), repository, mock(TaskPlanGenerationOrchestrator.class),
                 null, jdbc, stubQuota(), stubThrottle(), mock(AuditService.class),
                 null, null, null, null, null, null, null, null, new TaskPlanActionPolicy());
+        org.springframework.test.util.ReflectionTestUtils.setField(
+                service, "attemptEvents", events);
 
         CreateTaskPlanRequest request = validRequest();
 
@@ -204,14 +218,14 @@ class TaskPlanRepositoryIntegrationTest {
         assertThat(result).isNotNull();
         assertThat(result.activeAttemptId()).isNotNull();
 
-        // Assert: dispatch was called with the plan that has a non-null activeAttemptId
-        verify(orchestrator).dispatch(
-                org.mockito.ArgumentMatchers.argThat(plan ->
-                        plan.activeAttemptId() != null
-                        && plan.id().equals(result.id())
-                        && plan.status() == TaskPlanStatus.SKELETON_GENERATING),
-                org.mockito.ArgumentMatchers.eq(userId),
-                org.mockito.ArgumentMatchers.eq(false));
+        // Assert: P5 dispatch publishes the queued attempt (no Java orchestrator call)
+        assertThat(published).hasSize(1);
+        PlanningAttemptQueuedEvent event = published.getFirst();
+        assertThat(event.planId()).isEqualTo(result.id());
+        assertThat(event.attemptId()).isEqualTo(result.activeAttemptId());
+        assertThat(event.projectId()).isEqualTo(projectId);
+        assertThat(event.userId()).isEqualTo(userId);
+        assertThat(event.epoch()).isZero();
     }
 
     // ── helpers ──────────────────────────────────────────────────────────

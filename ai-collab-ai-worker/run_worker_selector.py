@@ -2,7 +2,9 @@
 
 用法：uv run python run_worker_selector.py
 """
+
 import asyncio
+import os
 import sys
 
 if sys.platform == "win32":
@@ -10,4 +12,20 @@ if sys.platform == "win32":
 
 import uvicorn
 
-uvicorn.run("ai_collab_worker.main:app", host="127.0.0.1", port=9100, loop="asyncio")
+config = uvicorn.Config(
+    "ai_collab_worker.main:app",
+    host=os.environ.get("AI_WORKER_HOST", "127.0.0.1"),
+    port=int(os.environ.get("AI_WORKER_PORT", "9100")),
+    loop="asyncio",
+)
+server = uvicorn.Server(config)
+
+
+async def _serve() -> None:
+    await server.serve()
+
+
+if sys.platform == "win32":
+    asyncio.run(_serve(), loop_factory=asyncio.SelectorEventLoop)
+else:
+    asyncio.run(_serve())

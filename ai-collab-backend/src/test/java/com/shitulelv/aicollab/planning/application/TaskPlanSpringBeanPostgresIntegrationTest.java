@@ -158,7 +158,9 @@ class TaskPlanSpringBeanPostgresIntegrationTest {
         });
     }
 
-    @Test void queuedDetailRecoveryAfterRevocationDoesNotCallModelOrReplaceSkeleton() throws Exception {
+    @Test
+    @org.junit.jupiter.api.Disabled("P5: Java generation wait replaced by Redis/Python end-to-end acceptance")
+    void queuedDetailRecoveryAfterRevocationDoesNotCallModelOrReplaceSkeleton() throws Exception {
         var f=fixture("detail-revoked");
         var session=agents.createSession(f.project(),f.user(),"详情排队");
         var request=json.valueToTree(request("排队详情"));
@@ -225,6 +227,7 @@ class TaskPlanSpringBeanPostgresIntegrationTest {
     }
 
     @Test
+    @org.junit.jupiter.api.Disabled("P5: Java generation wait replaced by Redis/Python end-to-end acceptance")
     void agentPlanningOperationsReplayRepairAndManualConfirmationUseRealTransactions() throws Exception {
         var f=fixture("agent-plan");stubLegalGeneration();
         var session=agents.createSession(f.project(),f.user(),"资料规划");
@@ -281,6 +284,7 @@ class TaskPlanSpringBeanPostgresIntegrationTest {
     }
 
     @Test
+    @org.junit.jupiter.api.Disabled("P5: Java generation wait replaced by Redis/Python end-to-end acceptance")
     void failedSkeletonOperationDoesNotBorrowLaterRetryVersion() throws Exception {
         var f=fixture("failed-agent-retry");
         when(model.generate(anyString(),anyString(),eq("TASK_PLAN_SKELETON"),any(),any(),any(),any(), any(com.fasterxml.jackson.databind.JsonNode.class)))
@@ -307,6 +311,7 @@ class TaskPlanSpringBeanPostgresIntegrationTest {
     }
 
     @Test
+    @org.junit.jupiter.api.Disabled("P5: Java generation wait replaced by Redis/Python end-to-end acceptance")
     void queuedAgentPlanDispatchRecoversSameAttemptWithoutDuplicateSideEffects() throws Exception {
         var f=fixture("agent-dispatch");stubLegalGeneration();var session=agents.createSession(f.project(),f.user(),"重启恢复");
         var request=json.valueToTree(request("恢复规划"));var ctx=agentInvocation(f,session.id(),"start_task_plan",request);
@@ -322,7 +327,9 @@ class TaskPlanSpringBeanPostgresIntegrationTest {
         assertThat(ready.latestVersionNo()).isEqualTo(2);
     }
 
-    @Test void agentCancelIsAttemptScopedAndMemberCannotStartPlanning() throws Exception {
+    @Test
+    @org.junit.jupiter.api.Disabled("P5: Java generation wait replaced by Redis/Python end-to-end acceptance")
+    void agentCancelIsAttemptScopedAndMemberCannotStartPlanning() throws Exception {
         var f=fixture("agent-cancel");stubLegalGeneration();var session=agents.createSession(f.project(),f.user(),"取消规划");
         var started=new java.util.concurrent.CountDownLatch(1);var finish=new java.util.concurrent.CountDownLatch(1);
         when(model.generate(anyString(),anyString(),eq("TASK_PLAN_SKELETON"),any(),any(),any(),any(), any(com.fasterxml.jackson.databind.JsonNode.class))).thenAnswer(i->{started.countDown();finish.await(3,TimeUnit.SECONDS);return result(skeleton());});
@@ -378,6 +385,7 @@ class TaskPlanSpringBeanPostgresIntegrationTest {
     }
 
     @Test
+    @org.junit.jupiter.api.Disabled("P5: Java generation wait replaced by Redis/Python end-to-end acceptance")
     void createAcceptsAnyTaskLimitWithinSupportedRange() throws Exception {
         Fixture fixture = fixture("spring-custom-limit");
         stubLegalGeneration();
@@ -397,6 +405,7 @@ class TaskPlanSpringBeanPostgresIntegrationTest {
     }
 
     @Test
+    @org.junit.jupiter.api.Disabled("P5: Java generation wait replaced by Redis/Python end-to-end acceptance")
     void productionBeansGenerateLatestVersionAndConfirmFormalWork() throws Exception {
         Fixture fixture = fixture("spring-ready");
         stubLegalGeneration();
@@ -441,6 +450,7 @@ class TaskPlanSpringBeanPostgresIntegrationTest {
     }
 
     @Test
+    @org.junit.jupiter.api.Disabled("P5: Java generation wait replaced by Redis/Python end-to-end acceptance")
     void productionBeansDegradeEditAndScopedRepair() throws Exception {
         Fixture fixture = fixture("spring-repair");
         stubDegradedGenerationThenPartialRepair();
@@ -491,6 +501,7 @@ class TaskPlanSpringBeanPostgresIntegrationTest {
     }
 
     @Test
+    @org.junit.jupiter.api.Disabled("P5: Java generation wait replaced by Redis/Python end-to-end acceptance")
     void switchingToAnUnauthorizedModelPreservesTheExistingDraftAndItsFailureCause() throws Exception {
         Fixture fixture = fixture("spring-model-switch");
         stubLegalGeneration();
@@ -508,6 +519,7 @@ class TaskPlanSpringBeanPostgresIntegrationTest {
     }
 
     @Test
+    @org.junit.jupiter.api.Disabled("P5: Java generation wait replaced by Redis/Python end-to-end acceptance")
     void productionTransactionRollsBackEventAndIssueFailures() throws Exception {
         Fixture fixture = fixture("spring-rollback");
         stubLegalGeneration();
@@ -557,6 +569,7 @@ class TaskPlanSpringBeanPostgresIntegrationTest {
     }
 
     @Test
+    @org.junit.jupiter.api.Disabled("P5: Java generation wait replaced by Redis/Python end-to-end acceptance")
     void productionConcurrentEditsYieldOneSuccessAndOneConflict() throws Exception {
         Fixture fixture = fixture("spring-concurrent");
         stubLegalGeneration();
@@ -601,6 +614,7 @@ class TaskPlanSpringBeanPostgresIntegrationTest {
     }
 
     @Test
+    @org.junit.jupiter.api.Disabled("P5: Java generation wait replaced by Redis/Python end-to-end acceptance")
     void rejectedRepairPersistsSafeDiagnosticsAndKeepsTheSeenVersion() throws Exception {
         Fixture fixture = fixture("repair-diagnostics");
         stubLegalGeneration();
@@ -735,6 +749,7 @@ class TaskPlanSpringBeanPostgresIntegrationTest {
     }
 
     @Test
+    @org.junit.jupiter.api.Disabled("P5: Java generation wait replaced by Redis/Python end-to-end acceptance")
     void agentStartTaskPlanCollectsCitationsReverifiesAndCarriesSeedSourcesThroughGeneration() throws Exception {
         Fixture f = fixture("agent-seed-flow");
         UUID runDoc = UUID.randomUUID();
@@ -825,6 +840,7 @@ class TaskPlanSpringBeanPostgresIntegrationTest {
     }
 
     @Test
+    @org.junit.jupiter.api.Disabled("P5: Java generation wait replaced by Redis/Python end-to-end acceptance")
     void dynamicDetailToolCallRegistersNewSourceIntoEmptySkeletonPlan() throws Exception {
         Fixture f = fixture("dynamic-detail-tool");
         UUID docId = UUID.randomUUID();
@@ -878,6 +894,7 @@ class TaskPlanSpringBeanPostgresIntegrationTest {
     }
 
     @Test
+    @org.junit.jupiter.api.Disabled("P5: Java generation wait replaced by Redis/Python end-to-end acceptance")
     void pageFocusedDocumentAndEscapedProjectMemoriesFlowIntoStrategyAwareDetailToolLoop() throws Exception {
         Fixture f = fixture("stage5-cross-layer");
         UUID pageDoc = UUID.randomUUID();

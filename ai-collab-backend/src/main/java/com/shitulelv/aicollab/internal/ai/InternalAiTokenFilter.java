@@ -94,6 +94,13 @@ public class InternalAiTokenFilter extends OncePerRequestFilter {
     private static final Pattern AGENT_RUN_PATH =
             Pattern.compile("^/internal/ai/agent/runs/([^/]+)(?:/.*)?$");
 
+    /**
+     * P5 规划 attempt 回调（契约 §3.3）：{@code /internal/ai/plans/{planId}/attempts/{attemptId}/**}
+     * 要求 scope {@code plan:attempt:{attemptId}}，且令牌 {@code plid/aid} 与路径一致。
+     */
+    private static final Pattern PLAN_ATTEMPT_PATH =
+            Pattern.compile("^/internal/ai/plans/([^/]+)/attempts/([^/]+)(?:/.*)?$");
+
     private final InternalTokenVerifier tokenVerifier;
     private final ObjectMapper objectMapper;
 
@@ -162,6 +169,16 @@ public class InternalAiTokenFilter extends OncePerRequestFilter {
                 return AuthOutcome.rejected("agent_run_path_invalid");
             }
         }
+        Matcher planAttemptMatcher = path == null ? null : PLAN_ATTEMPT_PATH.matcher(path);
+        UUID pathPlanId = null;
+        UUID pathAttemptId = null;
+        if (planAttemptMatcher != null && planAttemptMatcher.matches()) {
+            pathPlanId = parseUuid(planAttemptMatcher.group(1));
+            pathAttemptId = parseUuid(planAttemptMatcher.group(2));
+            if (pathPlanId == null || pathAttemptId == null) {
+                return AuthOutcome.rejected("plan_attempt_path_invalid");
+            }
+        }
         InternalTokenVerifier.Result result = verifyForPath(providedToken, path);
         if (!result.valid()) {
             return AuthOutcome.rejected(result.reasonName());
@@ -178,6 +195,18 @@ public class InternalAiTokenFilter extends OncePerRequestFilter {
             UUID claimRunId = rid == null ? null : parseUuid(rid.toString());
             if (!pathRunId.equals(claimRunId)) {
                 return AuthOutcome.rejected("rid_mismatch");
+            }
+        }
+        if (pathAttemptId != null) {
+            Object aid = result.claims() == null
+                    ? null : result.claims().get(InternalTokenIssuer.CLAIM_AID);
+            Object plid = result.claims() == null
+                    ? null : result.claims().get(InternalTokenIssuer.CLAIM_PLID);
+            if (!pathAttemptId.equals(parseUuid(aid == null ? null : aid.toString()))) {
+                return AuthOutcome.rejected("aid_mismatch");
+            }
+            if (!pathPlanId.equals(parseUuid(plid == null ? null : plid.toString()))) {
+                return AuthOutcome.rejected("plid_mismatch");
             }
         }
         return AuthOutcome.granted(result.claims());
@@ -225,6 +254,12 @@ public class InternalAiTokenFilter extends OncePerRequestFilter {
             // 非法 runId：返回不可能满足的 scope，fail closed。
             return Set.of(runId == null ? "agent:run:<invalid>"
                     : InternalTokenIssuer.agentRunScope(runId));
+        }
+        Matcher planAttemptPath = PLAN_ATTEMPT_PATH.matcher(path);
+        if (planAttemptPath.matches()) {
+            UUID attemptId = parseUuid(planAttemptPath.group(2));
+            return Set.of(attemptId == null ? "plan:attempt:<invalid>"
+                    : InternalTokenIssuer.planAttemptScope(attemptId));
         }
         return null;
     }

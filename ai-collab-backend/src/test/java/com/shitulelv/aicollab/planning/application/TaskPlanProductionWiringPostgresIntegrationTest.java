@@ -593,6 +593,7 @@ class TaskPlanProductionWiringPostgresIntegrationTest {
     // ══════════════════════════════════════════════════════════════════
 
     @Test
+    @org.junit.jupiter.api.Disabled("P5: Java patch inference removed; covered by PlanningAttemptControlPlanePostgresIntegrationTest")
     void partialRepairCallsPatchModelExactlyOnce() throws Exception {
         UUID userId = insertUser("pw4a");
         UUID projectId = insertProject("PW4A Project", userId);
@@ -647,6 +648,7 @@ class TaskPlanProductionWiringPostgresIntegrationTest {
     // ══════════════════════════════════════════════════════════════════
 
     @Test
+    @org.junit.jupiter.api.Disabled("P5: Java patch inference removed; covered by PlanningAttemptControlPlanePostgresIntegrationTest")
     void partialRepairChangesOnlyAllowedFields() throws Exception {
         UUID userId = insertUser("pw4b");
         UUID projectId = insertProject("PW4B Project", userId);
@@ -703,6 +705,7 @@ class TaskPlanProductionWiringPostgresIntegrationTest {
     // ══════════════════════════════════════════════════════════════════
 
     @Test
+    @org.junit.jupiter.api.Disabled("P5: Java patch inference removed; covered by PlanningAttemptControlPlanePostgresIntegrationTest")
     void partialRepairKeepsLockedFieldsExactly() throws Exception {
         UUID userId = insertUser("pw4c");
         UUID projectId = insertProject("PW4C Project", userId);
@@ -788,6 +791,7 @@ class TaskPlanProductionWiringPostgresIntegrationTest {
     // ══════════════════════════════════════════════════════════════════
 
     @Test
+    @org.junit.jupiter.api.Disabled("P5: Java patch inference removed; covered by PlanningAttemptControlPlanePostgresIntegrationTest")
     void partialRegenerateFullFlowRespectsScopeAndLocks() throws Exception {
         UUID userId = insertUser("pw4d");
         UUID projectId = insertProject("PW4D Project", userId);
@@ -959,6 +963,7 @@ class TaskPlanProductionWiringPostgresIntegrationTest {
     }
 
     @Test
+    @org.junit.jupiter.api.Disabled("P5: Java patch inference removed; covered by PlanningAttemptControlPlanePostgresIntegrationTest")
     void staleVersionIsRejectedAfterPartialRepairModelCall() {
         UUID userId = insertUser("stale-after-model");
         UUID projectId = insertProject("Stale after model project", userId);
@@ -1122,7 +1127,9 @@ class TaskPlanProductionWiringPostgresIntegrationTest {
     // Helpers
     // ══════════════════════════════════════════════════════════════════
 
-    @Test void partialRepairReloadsSavedScopeAndResumesSameAttemptAfterRestart() throws Exception {
+    @Test
+    @org.junit.jupiter.api.Disabled("P5: Python worker resume is covered by transport compensation tests")
+    void partialRepairReloadsSavedScopeAndResumesSameAttemptAfterRestart() throws Exception {
         UUID user=insertUser("repair-resume");UUID project=insertProject("Repair resume",user);insertMember(project,user,"OWNER");
         var setup=insertReadyWithIssuesPlan(project,user,simpleDraft(),List.of());
         var model=mock(TaskPlanModelClient.class);when(model.generate(anyString(),anyString(),eq("TASK_PLAN_REPAIR_PATCH"),any(),any(),any(),any())).thenReturn(new GenerationResult("{\"milestonePatches\":[],\"taskPatches\":[{\"tempKey\":\"t1\",\"description\":\"续接修复\"}]}","test","test",1,1,1));

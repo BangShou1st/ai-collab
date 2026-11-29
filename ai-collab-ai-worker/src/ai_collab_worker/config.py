@@ -192,6 +192,16 @@ class Settings(BaseSettings):
         le=20,
         description="Agent 本地 search_project_knowledge 的检索条数（topK）。",
     )
+    planning_job_deadline_ms: int = Field(
+        default=300_000,
+        ge=10_000,
+        le=900_000,
+        description="单个规划 attempt 的总 deadline（毫秒）；超时上报可重试失败。",
+    )
+    planning_reflect_enabled: bool = Field(
+        default=True,
+        description="规划细节完成后是否执行反思与受限补丁修复。",
+    )
 
     @field_validator("redis_url")
     @classmethod
