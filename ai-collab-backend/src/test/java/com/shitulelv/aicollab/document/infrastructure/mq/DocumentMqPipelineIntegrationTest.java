@@ -324,12 +324,12 @@ class DocumentMqPipelineIntegrationTest {
     @Test
     void consumptionFailureRetriesDespiteLegacyReservation() {
         DocumentEntity entity = document();
-        // 模拟旧消费者写入占位后、认领文档前崩溃。
-        jdbc.update("""
-                INSERT INTO idempotency_record
-                    (user_id, endpoint, idempotency_key, request_hash, response_json, expires_at)
-                VALUES (?, ?, ?, repeat('0', 64), '{}'::jsonb, now() + interval '1 hour')
-                """, entity.getUploadedBy(), "mq:document-processing:parse", entity.getId());
+        // P7：旧幂等占位表 idempotency_record 已废弃删除，重试语义改由 MQ 自身重投保证。
+
+
+
+
+
 
         // 首次认领前遇到系统异常，消息仍可重投并完成处理。
         org.mockito.Mockito.doThrow(new IllegalStateException("数据库瞬时不可用"))

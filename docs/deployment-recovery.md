@@ -101,6 +101,63 @@ agent.enabled=false 关闭 Agent；agent.capabilities.planning=false 关闭规�
 结论见 `ai-collab-deploy/backup/README.md` 与
 `docs/release-readiness/p5-release-readiness-02/backup-restore-runbook.md`。
 
+
+> **P7 起关键表核验清单已调整**：默认 `VERIFY_KEY_TABLES` 中的 `document_chunk` 已替换为
+> `document_body_chunk`（V111 已删除 `document_chunk`）。旧环境变量显式传了
+> `document_chunk` 的，核验会因表不存在而失败——升级前先从该变量里去掉 `document_chunk`，
+> 或改用仓库默认值。
+
+## 废弃表删除与回滚边界（2026-11-30 增补，P7 / V111）
+
+P7 由新增迁移 `V111__p7_drop_deprecated_tables.sql` 一次性删除 **19 张**已无运行时引用的
+废弃表：`document_chunk`、`embedding_index_document`、`embedding_index_generation`、
+`project_embedding_config`、`knowledge_eval_result` / `knowledge_eval_run`、
+`agent_evaluation_result` / `_run` / `_case` / `_template`、`agent_schedule_fire` /
+`agent_schedule`、`model_purpose_assignment` / `model_configuration`、
+`agent_project_mcp_binding`、`ai_task_plan_dependency` / `_task` / `_milestone`、
+`idempotency_record`；同时删掉 `system_embedding_config.generation_id` 列。
+
+### 迁移前必做
+
+1. **必须先 `pg_dump` 留档**（`backup-postgres.sh`，`pg_dump -Fc` + SHA256 校验 + 保留策略）。
+   历史 `document_chunk` 的分块正文是**唯一副本**——P2 之后正文块写入 `document_body_chunk`、
+   向量写入 Python 侧 `ai_index.chunk`，但旧 `document_chunk` 行本身不会再被任何代码维护。
+2. **核对目标库当前 Flyway 版本**：`SELECT max(version::integer) FROM flyway_schema_history
+   WHERE success`。仓库最高版本为 **V111**；各环境实际已执行版本可能落后，
+   不能假定所有环境都已到最高版本。
+3. 备份必须**在迁移前**完成并校验可恢复；`restore-postgres.sh` / `run-restore-drill.sh`
+   的隔离恢复演练要在应用升级前跑通。
+
+### 迁移特性
+
+- **只增不改**：V111 是新增迁移文件，未改写任何历史迁移，因此不会触发 Flyway checksum
+  不一致；历史迁移（含 V1–V110）对老库的语义完全不变。
+- **幂等**：`DROP TABLE IF EXISTS` / `DROP COLUMN IF EXISTS` 保护，可重复执行。
+- **不删业务数据**：删除的 19 张表在当前代码里没有任何运行时读写；引用身份已由 V106 从
+  `document_chunk` 回填进 `knowledge_citation`（`document_id` / `chunk_no` / `content_hash`）
+  并删除了外键，因此删表**不会级联删除引用行**。
+- **业务真值不受影响**：`document_body` / `document_body_chunk`（Java 侧正文）、
+  `ai_job*` / `agent_*` / `ai_task_plan*` / `project_event*` / `system_embedding_config` 等
+  保留表原样存在；`ai_index` / `ai_runtime` 两个 schema 由 Python worker 自行迁移，不走 Flyway。
+
+### 回滚边界（不可逆）
+
+- **删除表不可逆**：没有 "undo migration"。回滚 V111 只有一条路：**回滚代码 + 整库恢复**
+  （用迁移前留档的 dump 覆盖恢复）。仅回滚代码不恢复数据。
+- 因此迁移前的 `pg_dump` 留档是硬前置；没有留档就不要升级。
+- 若只需要撤销「应用升级」而不需要撤销「删表」，可以只回滚镜像并保留 V111 之后的 schema：
+  旧代码已不再读那 19 张表，但引用与正文数据在 `document_body_chunk` / `knowledge_citation` 里完好。
+- 升级后建议立即核对：`SELECT to_regclass('document_chunk') IS NULL`（应为 `t`）、
+  `SELECT count(*) FROM knowledge_citation`（应与迁移前一致）、以及
+  `SELECT count(*) FROM flyway_schema_history WHERE version='111' AND success`（应为 1）。
+
+### 隔离库演练口径（P7 实测）
+
+在隔离 PostgreSQL 上先应用 V1–V110 → 灌入代表性数据 → `pg_dump -Fc` → 恢复到第二个隔离库
+→ 逐表比对行数（10 张关键表全部一致）→ 在恢复库上执行 V111 → 确认 19 张废弃表全部消失、
+14 张业务表保留、`knowledge_citation` 行与引用身份完好 → 另在全新库上顺序应用 V1–V111
+验证全链可跑通。演练结论固化在
+`ai-collab-backend/src/test/java/com/shitulelv/aicollab/deployment/V111DeprecatedTablesMigrationPostgresTest.java`。
 ## 部署环境变量：统一公开地址与邮件（2026-10-31 增补，P7.1）
 
 服务器部署除既有变量外新增以下配置（`docker-compose.yml` 已透传，只改 `.env` 零代码生效）：

@@ -71,7 +71,6 @@ public class TaskPlanCommandService {
             """;
     private final ProjectAccessGuard access;
     private final TaskPlanRepository repository;
-    private final TaskPlanGenerationOrchestrator orchestrator;
     private final TaskPlanDraftValidator validator;
     private final JdbcTemplate jdbc;
     private final PlanningGenerationQuotaService quotaService;
@@ -82,7 +81,6 @@ public class TaskPlanCommandService {
     private final TaskPlanVersionCommitService commitService;
     private final TaskPlanRepairPatchParser patchParser;
     private final TaskPlanRepairPatchApplier patchApplier;
-    private final TaskPlanModelClient modelClient;
     private final com.fasterxml.jackson.databind.ObjectMapper json;
     private final TaskPlanPartialRepairService partialRepairService;
     private final TaskPlanActionPolicy actionPolicy;
@@ -98,18 +96,16 @@ public class TaskPlanCommandService {
     private com.shitulelv.aicollab.retrieval.application.EvidenceVerificationService evidenceVerificationService;
 
     public TaskPlanCommandService(ProjectAccessGuard access, TaskPlanRepository repository,
-                                  TaskPlanGenerationOrchestrator orchestrator,
                                   TaskPlanDraftValidator validator, JdbcTemplate jdbc,
                                   PlanningGenerationQuotaService quotaService,
                                   PlanningAttemptThrottle attemptThrottle, AuditService audit,
                                   TaskPlanDraftNormalizer normalizer, GenerationOutcomeDecider outcomeDecider,
                                   TaskPlanVersionCommitService commitService,
                                    TaskPlanRepairPatchParser patchParser, TaskPlanRepairPatchApplier patchApplier,
-                                   TaskPlanModelClient modelClient,
                                    com.fasterxml.jackson.databind.ObjectMapper json,
                                    TaskPlanPartialRepairService partialRepairService,
                                    TaskPlanActionPolicy actionPolicy) {
-        this.access = access; this.repository = repository; this.orchestrator = orchestrator;
+        this.access = access; this.repository = repository;
         this.validator = validator; this.jdbc = jdbc;
         this.quotaService = quotaService;
         this.attemptThrottle = attemptThrottle;
@@ -117,7 +113,6 @@ public class TaskPlanCommandService {
         this.normalizer = normalizer; this.outcomeDecider = outcomeDecider;
         this.commitService = commitService;
         this.patchParser = patchParser; this.patchApplier = patchApplier;
-        this.modelClient = modelClient;
         this.json = json;
         this.partialRepairService = partialRepairService;
         this.actionPolicy = actionPolicy;
@@ -125,7 +120,7 @@ public class TaskPlanCommandService {
 
     /**
      * P2-4 fix: validate before rate limiting. Invalid requests do not consume quota.
-     * R7 fix: pass actor (not plan.createdBy) to orchestrator and repository.
+     * R7 fix: pass actor (not plan.createdBy) to the attempt dispatch and repository.
      * Phase 08: Use separate quota and throttle services.
      */
     public TaskPlanRecord create(UUID projectId, CreateTaskPlanRequest request, UUID actor) {

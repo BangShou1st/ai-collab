@@ -9,36 +9,42 @@ import sys
 import xml.etree.ElementTree as ET
 
 # 覆盖上下文压缩、Flyway 迁移与运行恢复的关键真实 PostgreSQL 用例。
-# RetrievalCoveragePostgresTest 是 D-RAG-01A 的检索覆盖基线：用真实 pgvector
-# 观察向量候选与上下文保留；整类被跳过时同样判失败。
-# RetrievalQualityHardGatePostgresTest 是 D-RAG-01C 第二轮的确定性质量硬门槛，
-# AgentResearchQualityPostgresTest 是直接研究/委派同题对照（真实 PostgreSQL + 真实工具），
-# 两者都必须真实执行，不得整类跳过（真实 Ollama 门槛为 Opt-in，不在此列）。
+# P7 更新：本清单原先引用的 9 个类已在 P2–P6 迁移（Java 侧检索 / 规划生成 /
+# Java 模型轮次整体迁 Python）期间删除，继续保留会让 CI 恒定失败。这里逐条
+# 换成仍然存活、且覆盖同一保证的集成用例，并补上 P1/P4/P5/P6/P7 的真实链路用例。
 # SystemConfigTransactionPostgresIntegrationTest 验证真实 PostgreSQL + Redis 动态配置事务一致性：
 # 包含提交与回滚可见性，不得整类跳过。
 required = [
     "com.shitulelv.aicollab.agent.infrastructure.diagnostics.AgentObservabilityPostgresTest",
-    "com.shitulelv.aicollab.agent.infrastructure.diagnostics.AgentRuntimeMetricsTest",
+    "com.shitulelv.aicollab.agent.infrastructure.AgentModelCostLedgerPostgresTest",
     "com.shitulelv.aicollab.agent.infrastructure.diagnostics.AgentActuatorSecurityTest",
     "com.shitulelv.aicollab.agent.infrastructure.diagnostics.AgentModelTransportMetricsTest",
-    "com.shitulelv.aicollab.agent.application.runtime.AgentRemoteOutcomePostgresTest",
+    "com.shitulelv.aicollab.agent.application.internal.AgentRunControlPlanePostgresTest",
     "com.shitulelv.aicollab.agent.application.runtime.AgentRemoteOutcomeMigrationPostgresTest",
     "com.shitulelv.aicollab.agent.application.runtime.AgentToolSchedulerTest",
-    "com.shitulelv.aicollab.agent.application.runtime.AgentPauseResumePostgresTest",
-    "com.shitulelv.aicollab.agent.application.runtime.PersistedModelTurnRecoveryPostgresTest",
+    "com.shitulelv.aicollab.agent.infrastructure.repository.AgentDualInstanceClaimPostgresTest",
+    "com.shitulelv.aicollab.agent.job.AiTaskCompensationIntegrationTest",
     "com.shitulelv.aicollab.acceptance.LegacyApprovalCitationUpgradeTest",
-    "com.shitulelv.aicollab.agent.application.runtime.AgentRunContextCommitPostgresTest",
+    "com.shitulelv.aicollab.agent.infrastructure.repository.AgentWorkingStateConstraintIntegrationTest",
     "com.shitulelv.aicollab.agent.application.AgentRunRetryPostgresIntegrationTest",
     "com.shitulelv.aicollab.agent.infrastructure.AgentMigrationIntegrationTest",
     "com.shitulelv.aicollab.acceptance.NextStageMigrationPostgresTest",
     "com.shitulelv.aicollab.infrastructure.ai.user.V102LegacyProviderMigrationPostgresTest",
-    "com.shitulelv.aicollab.retrieval.RetrievalCoveragePostgresTest",
-    "com.shitulelv.aicollab.retrieval.RetrievalQualityHardGatePostgresTest",
-    "com.shitulelv.aicollab.agent.application.runtime.AgentDelegationPostgresTest",
-    "com.shitulelv.aicollab.agent.infrastructure.tool.AgentResearchQualityPostgresTest",
+    "com.shitulelv.aicollab.knowledge.infrastructure.P2CitationIdentityMigrationPostgresTest",
+    "com.shitulelv.aicollab.agent.infrastructure.tool.DocumentBodyPageBudgetIntegrationTest",
+    "com.shitulelv.aicollab.agent.application.runtime.AgentDelegationLedgerPostgresTest",
+    "com.shitulelv.aicollab.agent.infrastructure.AgentProposalContinuityIntegrationTest",
     "com.shitulelv.aicollab.agent.infrastructure.repository.AgentFinalCitationContractPostgresTest",
     "com.shitulelv.aicollab.notification.NotificationNavigationPostgresTest",
     "com.shitulelv.aicollab.system.application.service.SystemConfigTransactionPostgresIntegrationTest",
+    # P1/P4/P5/P6/P7 真实链路：Stream 派发、凭据租借、规划控制面、
+    # 项目事件事务消息、Redis 协作读模型、废弃表删除迁移。
+    "com.shitulelv.aicollab.agent.job.AiTaskStreamIntegrationTest",
+    "com.shitulelv.aicollab.internal.ai.credential.CredentialLeaseIntegrationTest",
+    "com.shitulelv.aicollab.planning.application.PlanningAttemptControlPlanePostgresIntegrationTest",
+    "com.shitulelv.aicollab.collaboration.infrastructure.mq.ProjectEventMqIntegrationTest",
+    "com.shitulelv.aicollab.collaboration.ProjectCollaborationPostgresRedisIntegrationTest",
+    "com.shitulelv.aicollab.deployment.V111DeprecatedTablesMigrationPostgresTest",
 ]
 
 problems = []
@@ -115,12 +121,12 @@ for name in required:
         )
 
 # 5. 本地 Ollama 等明确 Opt-in 测试的跳过策略验证
-# Local Ollama experiments must stay explicitly opt-in; a superclass
-# EnabledIfEnvironmentVariable does not gate a concrete subclass.
+# Local Ollama / ModelBridge 冒烟必须保持显式 opt-in；P2–P7 删除的 Java 侧
+# RAG 实验类已不在仓库（检索与规划推理整体迁 Python），这里换成仍然存活的
+# 本地模型 opt-in 用例。
 for name in [
-    "com.shitulelv.aicollab.retrieval.P6RagQualityBaselinePostgresTest",
-    "com.shitulelv.aicollab.retrieval.P8AgentRagCrossLayerPostgresTest",
-    "com.shitulelv.aicollab.retrieval.P8RagQualityFixExperimentPostgresTest",
+    "com.shitulelv.aicollab.infrastructure.ai.embedding.OllamaEmbeddingSmokeTest",
+    "com.shitulelv.aicollab.infrastructure.ai.model.ModelBridgeLiveSmokeTest",
 ]:
     item = stats.get(name)
     if item is None or item["tests"] == 0 or item["skipped"] != item["tests"]:

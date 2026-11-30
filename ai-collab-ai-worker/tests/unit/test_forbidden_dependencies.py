@@ -277,7 +277,7 @@ def test_p4_allowlist_is_exactly_langgraph_packages() -> None:
     """P4：白名单只多出 LangGraph 推理栈的精确包名；同族其它分发与禁用四件套仍命中。"""
 
     in_lock = {normalize(name) for name in lock_package_names()} & P4_ALLOWED
-    assert P4_ALLOWED == in_lock, f"锁文件里的 langgraph 栈与白名单不一致：{sorted(in_lock)}"
+    assert in_lock == P4_ALLOWED, f"锁文件里的 langgraph 栈与白名单不一致：{sorted(in_lock)}"
     still_forbidden = [
         "langchain",
         "langchain-community",

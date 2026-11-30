@@ -167,8 +167,11 @@ class FakeSearchPipeline:
             strategy=RetrievalStrategy.HYBRID,
             hits=tuple(self._hits),
             diagnostics=SearchDiagnostics(
-                dense_candidates=20, lexical_candidates=0,
-                iterative_scan=True, rerank=RerankMode.HEURISTIC, latency_ms=3,
+                dense_candidates=20,
+                lexical_candidates=0,
+                iterative_scan=True,
+                rerank=RerankMode.HEURISTIC,
+                latency_ms=3,
             ),
         )
 
@@ -340,7 +343,8 @@ def test_single_round_no_tool_calls_completes() -> None:
         assert state["final"] == "直接回答。"
         assert java.executions == []
         types = [t for t, _payload in collected_events(sink)]
-        assert "MODEL_STARTED" in types and "MODEL_COMPLETED" in types
+        assert "MODEL_STARTED" in types
+        assert "MODEL_COMPLETED" in types
         assert "RESULT_VERIFIED" in types
 
     asyncio.run(run())
@@ -348,10 +352,12 @@ def test_single_round_no_tool_calls_completes() -> None:
 
 def test_tool_round_then_final() -> None:
     async def run() -> None:
-        caller = ScriptedCaller(turns=[
-            _ai({"name": "list_tasks", "id": "call-1", "args": {"status": "OPEN"}}),
-            _ai(content="共 3 个进行中任务。"),
-        ])
+        caller = ScriptedCaller(
+            turns=[
+                _ai({"name": "list_tasks", "id": "call-1", "args": {"status": "OPEN"}}),
+                _ai(content="共 3 个进行中任务。"),
+            ]
+        )
         java = FakeJavaTools()
         sink = FakeEventSink()
         state = await _run_graph(caller, java, sink, _context())
@@ -368,17 +374,22 @@ def test_duplicate_invocation_replay_executed_false() -> None:
     """§5.7：同 invocationId 重发命中账本，executed=False 且不再执行。"""
 
     async def run() -> None:
-        caller = ScriptedCaller(turns=[
-            _ai({"name": "list_tasks", "id": "call-1", "args": {}}),
-            _ai(content="完成。"),
-        ])
+        caller = ScriptedCaller(
+            turns=[
+                _ai({"name": "list_tasks", "id": "call-1", "args": {}}),
+                _ai(content="完成。"),
+            ]
+        )
         java = FakeJavaTools()
         sink = FakeEventSink()
         await _run_graph(caller, java, sink, _context())
         assert len(java.executions) == 1
         replay = await java.invoke(
-            invocation_id="call-1", turn_sequence=1, ordinal=1,
-            tool_name="list_tasks", arguments={},
+            invocation_id="call-1",
+            turn_sequence=1,
+            ordinal=1,
+            tool_name="list_tasks",
+            arguments={},
         )
         assert replay.executed is False
 
@@ -405,13 +416,21 @@ def test_steps_limit_forces_finalize() -> None:
     """§5.1：步数触达上限 → Command(goto=finalize) 强制收尾而非继续工具轮。"""
 
     async def run() -> None:
-        context = _context(limits={
-            "maxSteps": 1, "maxToolCalls": 8, "maxChildren": 3,
-            "stepsUsed": 0, "toolCallsUsed": 0, "childrenUsed": 0,
-        })
-        caller = ScriptedCaller(turns=[
-            _ai({"name": "list_tasks", "id": "call-1", "args": {}}),
-        ])
+        context = _context(
+            limits={
+                "maxSteps": 1,
+                "maxToolCalls": 8,
+                "maxChildren": 3,
+                "stepsUsed": 0,
+                "toolCallsUsed": 0,
+                "childrenUsed": 0,
+            }
+        )
+        caller = ScriptedCaller(
+            turns=[
+                _ai({"name": "list_tasks", "id": "call-1", "args": {}}),
+            ]
+        )
         java = FakeJavaTools()
         sink = FakeEventSink()
         state = await _run_graph(caller, java, sink, context)
@@ -425,10 +444,17 @@ def test_write_tool_interrupt_and_resume() -> None:
     """§5.4：写工具 PENDING_APPROVAL → interrupt 挂起；Command(resume) 续跑到完成。"""
 
     async def run() -> None:
-        caller = ScriptedCaller(turns=[
-            _ai({"name": "create_task_after_approval",
-                 "id": "call-w1", "args": {"title": "新任务"}}),
-        ])
+        caller = ScriptedCaller(
+            turns=[
+                _ai(
+                    {
+                        "name": "create_task_after_approval",
+                        "id": "call-w1",
+                        "args": {"title": "新任务"},
+                    }
+                ),
+            ]
+        )
         java = FakeJavaTools()
         sink = FakeEventSink()
         java.responses["create_task_after_approval"] = ToolInvocationResponse(
@@ -450,9 +476,16 @@ def test_write_tool_interrupt_and_resume() -> None:
         caller2 = ScriptedCaller(turns=[_ai(content="提案已通过，任务创建完成。")])
         sink2 = FakeEventSink()
         resumed = await _run_graph(
-            caller2, java, sink2, context,
-            resume={"kind": "APPROVAL", "proposal_id": "prop-1",
-                    "proposal_status": "APPROVED", "proposal_result": {"taskId": "t9"}},
+            caller2,
+            java,
+            sink2,
+            context,
+            resume={
+                "kind": "APPROVAL",
+                "proposal_id": "prop-1",
+                "proposal_status": "APPROVED",
+                "proposal_result": {"taskId": "t9"},
+            },
             saver=saver,
         )
         assert resumed["final"] == "提案已通过，任务创建完成。"
@@ -465,10 +498,17 @@ def test_request_user_input_interrupt() -> None:
     """§5.5：request_user_input → interrupt；resume 携带用户回答。"""
 
     async def run() -> None:
-        caller = ScriptedCaller(turns=[
-            _ai({"name": "request_user_input", "id": "call-u1",
-                 "args": {"question": "请确认目标范围？"}}),
-        ])
+        caller = ScriptedCaller(
+            turns=[
+                _ai(
+                    {
+                        "name": "request_user_input",
+                        "id": "call-u1",
+                        "args": {"question": "请确认目标范围？"},
+                    }
+                ),
+            ]
+        )
         java = FakeJavaTools()
         sink = FakeEventSink()
         java.responses["request_user_input"] = ToolInvocationResponse(
@@ -486,7 +526,10 @@ def test_request_user_input_interrupt() -> None:
         caller2 = ScriptedCaller(turns=[_ai(content="澄清完成。")])
         sink2 = FakeEventSink()
         resumed = await _run_graph(
-            caller2, java, sink2, context,
+            caller2,
+            java,
+            sink2,
+            context,
             resume={"kind": "USER_INPUT", "user_answer": "范围是全项目"},
             saver=saver,
         )
@@ -511,15 +554,21 @@ def test_local_search_tool_uses_python_pipeline() -> None:
             body_snapshot_id=_uuid.UUID("66666666-6666-4666-8666-666666666666"),
             source_ref=SourceRef(),
             context=None,
-            scores=SearchScores(dense=0.83, lexical=None, rrf=0.016,
-                                rerank=None, final=0.83),
+            scores=SearchScores(dense=0.83, lexical=None, rrf=0.016, rerank=None, final=0.83),
         )
         search = FakeSearchPipeline(hits=[hit])
-        caller = ScriptedCaller(turns=[
-            _ai({"name": "search_project_knowledge", "id": "call-s1",
-                 "args": {"query": "项目风险"}}),
-            _ai(content="根据 [S1] 检索结果，存在交付风险。"),
-        ])
+        caller = ScriptedCaller(
+            turns=[
+                _ai(
+                    {
+                        "name": "search_project_knowledge",
+                        "id": "call-s1",
+                        "args": {"query": "项目风险"},
+                    }
+                ),
+                _ai(content="根据 [S1] 检索结果，存在交付风险。"),
+            ]
+        )
         java = FakeJavaTools()
         sink = FakeEventSink()
         state = await _run_graph(caller, java, sink, _context(), search=search)
@@ -537,10 +586,12 @@ def test_events_emitted_with_whitelist_types() -> None:
     from ai_collab_worker.contract.agent_run import ALLOWED_EVENT_TYPES
 
     async def run() -> None:
-        caller = ScriptedCaller(turns=[
-            _ai({"name": "list_tasks", "id": "call-1", "args": {}}),
-            _ai(content="完成。"),
-        ])
+        caller = ScriptedCaller(
+            turns=[
+                _ai({"name": "list_tasks", "id": "call-1", "args": {}}),
+                _ai(content="完成。"),
+            ]
+        )
         java = FakeJavaTools()
         sink = FakeEventSink()
         await _run_graph(caller, java, sink, _context())
@@ -564,7 +615,8 @@ def test_checkpoint_serializes_without_runtime_handle() -> None:
         state = await _run_graph(caller, java, sink, _context())
         payload = json.dumps(
             {key: value for key, value in state.items() if key != "__interrupt__"},
-            ensure_ascii=False, default=str,
+            ensure_ascii=False,
+            default=str,
         )
         assert "test-token" not in payload
         assert "RuntimeHandle" not in payload

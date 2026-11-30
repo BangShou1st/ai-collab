@@ -1,5 +1,20 @@
 # 能力矩阵
 
+## 2026-11-30 P7 做减法与废弃表清理（收口）
+
+> 上位设计：[ai-service-split-and-redis-2026-11-25.md](design/ai-service-split-and-redis-2026-11-25.md) §11 做减法清单 / §13 P7 阶段 / §18 停止条件
+> 结论：**每个能力只有一个负责方、一条主路径**——Python 负责「怎么想」，Java 负责「能不能做、做了算不算数」。
+
+| 能力 | 现状 | 实测证据 / 边界 |
+| --- | --- | --- |
+| 规划推理（骨架/细节/修复/反思） | **只走 Python worker**。Java 侧旧实现（`TaskPlanGenerationOrchestrator` 1704 行、`TaskPlanModelClient`、`PlanningToolLoop`、`PlanningFallbackConfiguration`、`PlanningModelConfigurationStore`、`PlanningPromptPolicy`、`DetailBatchPlanner`）已在 P7 全部删除 | 隔离库 `mvnw test-compile` + 全量 `mvnw verify` 通过；规划生成链路仍由 P5 的 Java→Redis→Python→Java 8/8 场景覆盖 |
+| 规划结构化 schema 契约 | 迁到 `planning/domain/PlanningSchemaTemplates.java`（Java 单一来源），作为 Python 生成与能力探针共用契约 | `PlanningSchemaTemplatesTest` 覆盖骨架 / 细节 schema 边界；探针通过仍等价于「真实规划该模型可用」 |
+| Java 侧模型网关 | **收窄为仅管理面「AI 供应商能力探针」一个消费者**（`AiCapabilityProbeService`）。业务推理（RAG / 问答 / Agent / 规划）全部在 Python | `OpenAiCompatibleChatModelGateway`（无消费者）已删除；`RoutingChatModelGateway` / `RoutingModelTurnGateway` 保留供探针与凭据路由 |
+| Java 侧检索 / 索引代次 | Java 检索管线、Java 侧 `embedding_index_generation` / `embedding_index_document` 实现与测试脚手架已删除；检索由 Python 在 `ai_index` 内完成，Java 只做 ACL 与引用复核 | `retrieval/pipeline/**` 与 Java 检索评测脚手架（E1/E2 Java 侧）已删除，E1/E2 改由 Python 评测脚本承担 |
+| 模式与开关 | `RERANK_MODE` / `DECIDE_MODE` / `PLANNING_DRAFT_MODE` / `INTERNAL_AI_TOKEN_MODE=static` / 进程内 MQ 回落 **P0 已下线**；P7 确认运行期零引用，只保留黑名单守卫（`*-compose-contract.mjs`、`generate_staging_env.py`）与反向断言（`DefaultOffConfigurationContractTest`） | 生产 `application.yml` / `compose.prod.yml` / `compose.staging.yml` 均无这些键；环境变量误留不会导致启动失败 |
+| 废弃表（V111） | `V111__p7_drop_deprecated_tables.sql` 一次删除 **19 张**已无运行时引用的表：`document_chunk`、`embedding_index_document`、`embedding_index_generation`、`project_embedding_config`、`knowledge_eval_result` / `knowledge_eval_run`、`agent_evaluation_result` / `_run` / `_case` / `_template`、`agent_schedule_fire` / `agent_schedule`、`model_purpose_assignment` / `model_configuration`、`agent_project_mcp_binding`、`ai_task_plan_dependency` / `_task` / `_milestone`、`idempotency_record`；并删 `system_embedding_config.generation_id` 列 | 隔离库实测：19 张全部消失、14 张业务表保留、`knowledge_citation` 行与引用身份（document_id/chunk_no/content_hash）完好无级联丢失、V1→V111 全链在全新库可顺序应用；`V111DeprecatedTablesMigrationPostgresTest` 固化为回归 |
+| 迁移版本 | **V1–V111**（共 111 个版本）。V104–V110 为 P1–P6 新增，V111 为 P7 废弃表清理；全程只增不改，未改写任何历史迁移 | `flyway_schema_history` 中 V111 `success=true`；迁移前 `pg_dump` 留档 + 恢复行数逐表一致（10 张关键表全 match） |
+
 ## 2026-11-30 P6 协作读模型与项目事件事务消息
 
 > 验收报告：[p6-redis-collaboration-01](archive/reports/p6-redis-collaboration-01-delivery-20261130.md)
@@ -90,13 +105,23 @@
 | ArchUnit 最小护栏 | 仅 test scope | 3 条规则 + 5 条历史 domain→infrastructure 边显式冻结；全量 Java 门禁绿 | 无 |
 | 前端项目记忆抽屉 | `MEMORY_JOB_ENABLED=false` | BSK 真 UI 触发 Job、审批候选；Ed25519 `/v1/jobs` `SUCCEEDED`；下轮 Agent 召回两条 ACTIVE 记忆 | local 默认关闭；按需 `MEMORY_JOB_ENABLED=true` + Ed25519 |
 | F1 Decide v4 | 不改变运行默认 | v1/v4 真 worker 采数：golden 一致率 `0.95` / `0.953125`，JSON 合法率 `1.0`；`qualityClaim=NOT_VERIFIED`，adversarial rejectedRate `0.0` 不作为质量结论 | `MEASURED_LOCAL` |
-| F2 Decide 真 Worker | `DECIDE_MODE=java` | shadow 1 次 CALL_TOOL agreement=match；python `python:CALL_TOOL`、`python_fallback:decision_final`、停 worker `python_fallback:worker_unavailable` | local 默认 java；按需 shadow/python |
-| G Planning 真 Worker | `PLANNING_DRAFT_MODE=java` | shadow 成功 9.4s、schema pass；python `python:SKELETON`、Java detail/reflect、确认后 3 任务；worker 422/停机均回退 | local 默认 java；按需 shadow/python |
-| 服务令牌 Planning scope | `INTERNAL_AI_TOKEN_MODE=static` | 修复 `SERVICE_SCOPES` 缺少 `planning` 导致的 Ed25519 401；定向 18 项 exit=0 | 生产默认不变；Ed25519 模式已可用 |
+| F2 Decide 真 Worker | **开关已下线**（P0 删 `DECIDE_MODE`） | shadow 1 次 CALL_TOOL agreement=match；python `python:CALL_TOOL`、`python_fallback:decision_final`、停 worker `python_fallback:worker_unavailable` | 历史记录；现在只留黑名单守卫与反向断言，`DECIDE_MODE` 已无运行期语义 |
+| G Planning 真 Worker | **开关已下线**（P0 删 `PLANNING_DRAFT_MODE`） | shadow 成功 9.4s、schema pass；python `python:SKELETON`、Java detail/reflect、确认后 3 任务；worker 422/停机均回退 | 历史记录；规划推理 P5 起整体迁 Python，P7 已删除 Java 侧生成实现 |
+| 服务令牌 Planning scope | **开关已下线**（P0 删 `INTERNAL_AI_TOKEN_MODE`，Ed25519 唯一） | 修复 `SERVICE_SCOPES` 缺少 `planning` 导致的 Ed25519 401；定向 18 项 exit=0 | 历史记录；内部令牌只剩 Ed25519 短令牌一种 |
 | Wave 2 集成栈 | 保持生产默认 | llama-server 18081、ai-worker 19100、隔离后端 18095、前端 15177 全部真进程跑通 | 资源已在收口时清理 |
 | Java 全量门禁 | — | 集成后 `3123 tests, 0 failures, 0 errors, 61 skipped, exit=0`（23:08 min） | 未删除/修改失败用例或阈值 |
 
-**开关与迁移（截至 2026-11-24 融合改造 Stage 2–3）**：仓库默认启用 `RETRIEVAL_QA_MODE=STRATEGY_AWARE`（`RETRIEVAL_FORCE_LEGACY_DENSE=false`），内部 Worker 基地址统一默认 `http://ai-worker:9100`；`RERANK_MODE=java`、`DECIDE_MODE=java`、`PLANNING_DRAFT_MODE=java`、`MEMORY_JOB_ENABLED=false`、`INTERNAL_AI_TOKEN_MODE=static`、`AI_WORKER_TOKEN_MODE=static`、`AGENT_MCP_GATEWAY_ENABLED=false`、`MQ_ENABLED=false`、`QUERY_PLAN_ENABLED=false` 保持默认关闭；local profile 额外启用 `configured-rerank + inline-rerank-top8` 与 `127.0.0.1:3425` 白名单。迁移为 V1–V103（其中 V102 清理退役预设，V103 新增 `ai_task_plan.seed_evidence_json`，未改写任何历史迁移）。
+**开关与迁移（截至 2026-11-30 P7 收口）**：内部 Worker 基地址统一默认 `http://ai-worker:9100`。
+`RERANK_MODE`、`DECIDE_MODE`、`PLANNING_DRAFT_MODE`、`INTERNAL_AI_TOKEN_MODE`、`AI_WORKER_TOKEN_MODE`
+与进程内 MQ 回落**已在 P0 全部下线**——运行期零引用，只保留黑名单守卫
+（`ai-collab-deploy/scripts/local-compose-contract.mjs`、`prod-compose-contract.mjs`、
+`staging-compose-contract.mjs`、`ai-collab-deploy/scripts/generate_staging_env.py`）与反向断言
+（`ai-collab-backend/src/test/java/com/shitulelv/aicollab/deployment/DefaultOffConfigurationContractTest.java`），
+防止旧环境变量或误配置把双路径打开。`MEMORY_JOB_ENABLED=false`、`AGENT_MCP_GATEWAY_ENABLED=false`、
+`MQ_ENABLED`（P0 起默认常驻）、`QUERY_PLAN_ENABLED=false` 保持现有语义；local profile 额外启用
+`configured-rerank + inline-rerank-top8` 与 `127.0.0.1:3425` 白名单。
+迁移为 **V1–V111**（V104–V110 为 P1–P6 新增，**V111 为 P7 废弃表清理**：一次删除 19 张已无运行时
+引用的废弃表并删 `system_embedding_config.generation_id` 列；全程只增不改，未改写任何历史迁移）。
 
 ### 设计前基线（保留）
 
@@ -111,11 +136,11 @@
 | 看板缓存跨实例互斥（P6） | **默认 `redisson`** | `DASHBOARD_CACHE_REBUILD_MUTEX` | **已验收（E6 三档 200 并发）** | 回源次数 none/in-process/redisson = 2/2/1；三档 200/200 成功 |
 | 问答检索主链 | **默认 `DENSE_LEGACY`** | `ProjectKnowledgeRetrieval.Mode` | **默认在线** | `StrategyAwareRetrievalExecutor` 暂未接入主链，待下轮按开关接通 |
 | 专用 Reranker 配置平台（V92–V95 + N5 UI） | **默认未接入主链** | `RerankerType.CONFIGURED_RERANK` | **后端/UI/本机模型就绪** | 业务路径未传 `CONFIGURED_RERANK` 且 `>8` 候选会触发限流，待下轮 Top-8 接通 |
-| Python Rerank 路由（W3） | **`RERANK_MODE=java`** | `RERANK_MODE=java\|shadow\|python` | **主链实现；shadow 待实测** | `Agent` 知识工具才进 `RetrievalPipeline`；LLM 打分 P95 ~4.8s，只适于 shadow/诊断 |
-| Python Decide 路由（W4/F2） | **`DECIDE_MODE=java`** | `DECIDE_MODE=java\|shadow\|python` | **Java 受限主链 + Prompt v5 就绪** | 仅过 stub/集成；真 `ai-worker` 双跑与 F1 80 条复核待下轮补齐 |
-| Python Planning Skeleton 路由（W5/G） | **`PLANNING_DRAFT_MODE=java`** | `PLANNING_DRAFT_MODE=java\|shadow\|python` | **Java 受限主链就绪** | 仅过 stub/集成；真 `ai-worker` 双跑待下轮补齐 |
+| Python Rerank 路由（W3） | **开关已下线**（P0 删 `RERANK_MODE`） | 无运行期开关 | **重排随检索整体迁 Python（P2）** | 历史记录；Java 侧 `retrieval/pipeline/**` 已于 P7 删除，只留黑名单守卫与反向断言 |
+| Python Decide 路由（W4/F2） | **开关已下线**（P0 删 `DECIDE_MODE`） | 无运行期开关 | **Agent 推理图整体迁 Python（P4）** | 历史记录；Java 侧不再有 decide 路由分支 |
+| Python Planning Skeleton 路由（W5/G） | **开关已下线**（P0 删 `PLANNING_DRAFT_MODE`） | 无运行期开关 | **规划生成整体迁 Python（P5）** | 历史记录；P7 已删除 Java 侧 `TaskPlanGenerationOrchestrator` 等生成实现 |
 | Python Query Plan（W4） | **`QUERY_PLAN_ENABLED=false`** | `QUERY_PLAN_ENABLED` | **仅客户端** | 待下轮接入 `QueryRouter` 可选增强并测耗时/收益 |
-| Memory Dreaming Job（W5） | **`MEMORY_JOB_ENABLED=false`** | `MEMORY_JOB_ENABLED` + `INTERNAL_AI_TOKEN_MODE=ed25519` | **staging E2E 通过；缺前端入口** | 待下轮补前端最小抽屉并用本地 Ed25519 跑通 |
+| Memory Dreaming Job（W5） | **`MEMORY_JOB_ENABLED=false`** | `MEMORY_JOB_ENABLED`（内部令牌固定 Ed25519，无 mode 开关） | **staging E2E 通过；缺前端入口** | 待下轮补前端最小抽屉并用本地 Ed25519 跑通 |
 | RocketMQ 文档注册事务消息 | **`MQ_ENABLED=true`**（2026-11-26 P0） | `MQ_ENABLED`（仅运维紧急关闭；关闭后文档上传返回 503，不在进程内执行） | **local/staging/prod compose 常驻** | 规划与 Agent 的 MQ 链路已删除，P4/P5 改走 Redis Stream |
 | W6 MCP Gateway / Python Host | **已冻结（`CLOSED_AS_DEFAULT_OFF`）** | `AGENT_MCP_GATEWAY_ENABLED=false` | **功能与安全矩阵完备；未上生产** | [w6-production-decision-2026-11-14.md](archive/report/w6-production-decision-2026-11-14.md) |
 
@@ -155,6 +180,12 @@
 
 本轮（五组剩余缺陷）结果见 [稳定性剩余缺陷修复报告](acceptance-evidence/2026-10-04/agent-stability-remainder/report.md)。**并纠正上一轮的不准确声明**：上一轮"10→8→6 全链路正确"实际中间态不成立（真实第 10 轮 8/10 被标待澄清、旧 10 仍 active），本轮以真实原句复现修复后，8 active/10 superseded 已在真实运行验证；上一轮"仅剩规划正文未验"本轮已补验（真实草稿零旧数量残留），并在检索可用环境下首次取得规划来源真实证据。摘要重压缩预算受控且按调用记账（真实 8 次重压缩独立 PROVIDER 入账）、取消结算以 V57 账本幂等、预算收尾未做核心动作不再记 SUCCEEDED（真实第 23 轮实际受理规划，失败重试链路保留）。**fixed24 为 22/24 SUCCEEDED：第 9 轮宿主中断恢复、第 15 轮真实输入 53437>50000 超额终止，均为诚实结果**。后端全量 1022 项：1011 通过、11 显式 opt-in 跳过、零失败/错误；前端 143 项、vue-tsc、Vite 构建及后端打包通过。新增 V57 迁移仅应用隔离副本。开发分支推送仅用于备份，不代表正式发布。
 
+> **以下 §1–§8 是 2026-10-20 当时的基线快照**，用于追溯当时的组件与验收层级。
+> 2026-11-25 起的 AI 服务化（Python 推理面）与 P7 做减法已改动其中若干条目
+> （例如 `EmbeddingIndexService`、`RoutingAgentModelExecutor`、`AgentContextSummarizer`、
+> `LegacyReadOnlyAgentExecutor` 等已删除，检索 / 生成迁 Python），**当前事实以本文件顶部的
+> P4–P7 专项记录为准**。
+
 ## 1. 基础设施与模型接入
 
 | 功能 | 关键组件 | 模型要求 | 状态 | 验证层级 | 证据 |
@@ -163,7 +194,7 @@
 | 模型配置快照与凭据加密 | V51 迁移、`ModelSecretCipher` | 无 | 已验收 | 集成 | 同上 |
 | 模型能力探测 | `AiCapabilityProbeService` | 无 | 已实现 | 单测/集成 | 本轮快照代码 |
 | Ollama 本地 Embedding（含本地目标白名单） | `EmbeddingEndpointPolicy`、`embedding.local-allowed-targets` | 无 | 已验收 | 集成 + 真实模型 | `real-ollama-index-active.png` |
-| Embedding 索引代际（候选/构建/显式激活） | V46/V48、`EmbeddingIndexService` | 无 | 已验收 | 集成 | `EmbeddingGenerationIntegrationTest` |
+| Embedding 索引代际（候选/构建/显式激活） | **P2 起迁 Python `ai_index.generation`**；Java 侧 `embedding_index_generation` / `embedding_index_document` 表与 `EmbeddingIndexService` 已于 **P7（V111）删除** | 无 | 已验收（P2 迁移 Python） | 集成 | `docs/benchmark/2026-11-28-ai-service-split/README.md`（E2 建索引与激活链路） |
 
 ## 2. Agent Runtime
 

@@ -61,7 +61,8 @@ class P2CitationIdentityMigrationPostgresTest {
         jdbc.update("INSERT INTO knowledge_citation(id,message_id,chunk_id,rank,similarity,quote_text) "
                 + "VALUES (?,?,?,1,0.5,'q')", legacyCitation, message, chunk);
 
-        Flyway.configure().dataSource(dataSource).locations("classpath:db/migration").load().migrate();
+        // P7：V111 已删除 document_chunk；本用例验证 V105/V106 的历史行为，故停在 V111 之前。
+        Flyway.configure().dataSource(dataSource).locations("classpath:db/migration").target("110").load().migrate();
 
         // V106 回填
         Map<String, Object> row = jdbc.queryForMap(

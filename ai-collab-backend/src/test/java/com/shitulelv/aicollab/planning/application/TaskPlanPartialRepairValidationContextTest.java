@@ -44,8 +44,8 @@ class TaskPlanPartialRepairValidationContextTest {
     }
 
     private TaskPlanPartialRepairService service(TaskPlanRepository repository) {
-        return new TaskPlanPartialRepairService(null, repository, null, new TaskPlanDraftValidator(),
-                null, null, null, null, null, null, null, null, null, null, null, null);
+        return new TaskPlanPartialRepairService(null, repository, null, null, new TaskPlanDraftValidator(),
+                null, null, null, null, null, null);
     }
 
     @Test

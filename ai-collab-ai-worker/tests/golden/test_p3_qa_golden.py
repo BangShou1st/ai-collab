@@ -48,10 +48,10 @@ def test_kgram_constants_match_java() -> None:
     from ai_collab_worker.qa.constants import BLOCKED_ANSWER, INSUFFICIENT_ANSWER, K_GRAM
 
     for record in iter_safety("constants"):
-        assert K_GRAM == record["kGram"]
-        assert BLOCKED_ANSWER == record["blockedAnswer"]
-        assert INSUFFICIENT_ANSWER == record["insufficientAnswer"]
-        assert 20 == record["minSourceContentLength"]
+        assert record["kGram"] == K_GRAM
+        assert record["blockedAnswer"] == BLOCKED_ANSWER
+        assert record["insufficientAnswer"] == INSUFFICIENT_ANSWER
+        assert record["minSourceContentLength"] == 20
 
 
 def test_kgram_fingerprint_digest_matches_java() -> None:
@@ -79,7 +79,8 @@ def test_time_row_format_matches_java() -> None:
     for record in iter_safety("time_row"):
         at = dt.datetime.fromisoformat(record["iso"])
         actual = (
-            "当前北京时间：" + at.strftime("%Y-%m-%d %H:%M")
+            "当前北京时间："
+            + at.strftime("%Y-%m-%d %H:%M")
             + "（UTC+8），日期计算必须基于此时区。\n"
         )
         assert actual == record["expected"], f"time golden {record['id']}"
@@ -94,7 +95,9 @@ def test_citation_validation_golden_matches_java() -> None:
         context = f"citation golden {record['id']}"
         assert validated.answer == expected["answer"], context
         assert validated.insufficient_evidence == expected["insufficientEvidence"], context
-        assert [source.rank for source in validated.cited_sources] == expected["citedRanks"], context
+        assert [source.rank for source in validated.cited_sources] == expected["citedRanks"], (
+            context
+        )
         assert validated.invalid_citation_count == expected["invalidCitationCount"], context
         assert validated.invalid_output == expected["invalidOutput"], context
         assert list(validated.unsupported_claims) == expected["unsupportedClaims"], context
@@ -146,8 +149,12 @@ def test_user_payload_golden_matches_java() -> None:
         inputs = record["inputs"]
         variants = record["variants"]
         actual = {
-            "plainQuestion": render_user_payload(inputs["plainQuestion"], inputs["sourcesBlock"], None),
-            "injectedQuestion": render_user_payload(inputs["injectedQuestion"], inputs["sourcesBlock"], None),
+            "plainQuestion": render_user_payload(
+                inputs["plainQuestion"], inputs["sourcesBlock"], None
+            ),
+            "injectedQuestion": render_user_payload(
+                inputs["injectedQuestion"], inputs["sourcesBlock"], None
+            ),
             "placeholderQuestion": render_user_payload(
                 inputs["placeholderQuestion"], inputs["sourcesBlock"], None
             ),

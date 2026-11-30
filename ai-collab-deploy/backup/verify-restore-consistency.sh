@@ -20,7 +20,7 @@ MINIO_RESTORE_USER="$(get_env MINIO_RESTORE_USER "$(get_env MINIO_ROOT_USER '')"
 MINIO_RESTORE_PASSWORD="$(get_env MINIO_RESTORE_PASSWORD "$(get_env MINIO_ROOT_PASSWORD '')")"
 
 # 参与行数核验的关键业务表（恢复价值最高、且能代表数据库↔对象存储关联链路）。
-KEY_TABLES="$(get_env VERIFY_KEY_TABLES "app_user project project_member project_task milestone task_comment project_document document_chunk ai_task_plan audit_log")"
+KEY_TABLES="$(get_env VERIFY_KEY_TABLES "app_user project project_member project_task milestone task_comment project_document document_body_chunk ai_task_plan audit_log")"
 # 恢复库中持有对象引用的表.列（默认 documents 的 object_key）。
 OBJECT_KEY_SQL="$(get_env VERIFY_OBJECT_KEY_SQL "SELECT object_key FROM project_document")"
 

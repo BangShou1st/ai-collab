@@ -1,7 +1,6 @@
 package com.shitulelv.aicollab.document.infrastructure;
 
 import com.shitulelv.aicollab.document.domain.model.DocumentChunk;
-import com.shitulelv.aicollab.document.infrastructure.repository.LegacyDocumentRepository;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -49,13 +48,11 @@ class DocumentRepositoryIntegrationTest {
 
     @Autowired
     JdbcTemplate jdbc;
-    @Autowired
-    LegacyDocumentRepository documents;
     @Autowired com.shitulelv.aicollab.document.application.service.DocumentContentService content;
     @Autowired com.shitulelv.aicollab.work.application.service.TaskApplicationService tasks;
 
     @Test
-    void searchReadsJsonMetadataIntoTheResultView() {
+    void bodyContentRemainsReadableAfterParseFailure() {
         UUID userId = UUID.randomUUID();
         UUID projectId = UUID.randomUUID();
         UUID documentId = UUID.randomUUID();
@@ -74,29 +71,6 @@ class DocumentRepositoryIntegrationTest {
                 VALUES (?, ?, '需求', '需求.pdf', 'application/pdf',
                     10, ?, 'READY', 1, 'test-provider', 'test-model', 3, ?)
                 """, documentId, projectId, "projects/" + projectId + "/requirements.pdf", userId);
-        documents.replaceChunks(
-                projectId,
-                documentId,
-                List.of(new DocumentChunk(
-                        0, "验收", "必须通过全部自动化测试", "hash", 8,
-                        Map.of("pageNumber", 7))),
-                List.of(List.of(1d, 0d, 0d)),
-                "test-provider",
-                "test-model",
-                3,
-                "需求.pdf");
-
-        var result = documents.search(
-                projectId, List.of(1d, 0d, 0d),
-                "test-provider", "test-model", 3,
-                com.shitulelv.aicollab.infrastructure.ai.embedding.EmbeddingFingerprints
-                        .fingerprint("test-provider", "test-model", 3),
-                List.of(documentId), 8);
-
-        assertThat(result).singleElement().satisfies(hit -> {
-            assertThat(hit.originalFilename()).isEqualTo("需求.pdf");
-            assertThat(hit.metadata()).containsEntry("pageNumber", 7);
-        });
         UUID token=UUID.randomUUID();
         jdbc.update("UPDATE project_document SET status='PARSING',processing_token=? WHERE id=?",token,documentId);
         var bodyChunks=new com.shitulelv.aicollab.document.domain.service.DocumentChunker().split("# 验收\n"+"正文。".repeat(1000));

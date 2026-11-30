@@ -29,13 +29,30 @@ AI Collab 采用模块化单体架构，后端为 Spring Boot 模块化单体，
 │  │   Mapper → Entity → External Service Adapter         │   │
 │  └──────────────────────────────────────────────────────┘   │
 └─────────────────────────┬───────────────────────────────────┘
-                          │
-          ┌───────────────┼───────────────┐
-          ▼               ▼               ▼
-   ┌─────────────┐ ┌─────────────┐ ┌─────────────┐
-   │ PostgreSQL  │ │    Redis    │ │    MinIO    │
-   └─────────────┘ └─────────────┘ └─────────────┘
+                           │  ① 长任务派发（Redis Stream）
+                           │  ② 同步流式 HTTP（问答中继）
+                           ▼
+ ┌─────────────────────────────────────────────────────────────┐
+ │                Python AI Worker (FastAPI + LangGraph)       │
+ │   模型调用 · 切块向量化 · 检索重排 · Agent 图 · 规划生成      │
+ │   凭据按次向 Java 租借（Ed25519 短令牌，仅存内存）           │
+ └─────────────────────────┬───────────────────────────────────┘
+                           │  ③ 回调 Java 控制面（工具 / 事件 / 结果）
+                           │
+           ┌───────────────┼───────────────┐
+           ▼               ▼               ▼
+    ┌─────────────┐ ┌─────────────┐ ┌─────────────┐
+    │ PostgreSQL  │ │    Redis    │ │    MinIO    │
+    │ 业务 schema  │ │ Stream/缓存 │ │  文档原件   │
+    │ ai_index    │ │ Pub/Sub/ZSET│ │             │
+    │ ai_runtime  │ └─────────────┘ └─────────────┘
+    └─────────────┘
 ```
+
+**职责边界（2026-11-25 设计 §0 / P0–P7 落地）**：Python 决定「怎么想」，Java 决定
+「能不能做、做了算不算数」。RAG 检索与向量化、问答生成、Agent 推理图、规划生成全部在
+Python；权限、状态机、租约与 epoch、工具执行、写操作审批、事件落库与 SSE 对外出口全部
+在 Java。Java 侧不再保留任何业务推理实现（见 §10 与「P7 做减法」）。
 
 ## 2. 后端模块
 
@@ -188,9 +205,9 @@ SSE 推送 citations/done（done 前必落库）
 ```
 用户需求 + 参考文档
     ↓
-LLM 生成结构化输出 (JSON)
+Redis Stream 派发 PLAN_GENERATE → Python worker 生成结构化输出 (JSON)
     ↓
-Schema 校验
+Java 终检：Schema 校验
     ↓
 业务校验 (日期、依赖、工时)
     ↓
@@ -202,6 +219,10 @@ Schema 校验
     ↓
 事务创建里程碑、任务、依赖
 ```
+ 
+P5 起骨架 / 分批细节 / 修复 / 反思与提示词全部由 Python worker 生成，Java 只保留
+attempt、租约与 epoch、权限、Schema 与业务规则终检、人工编辑与幂等确认落库；
+P7 已删除 Java 侧的规划生成 / 修复 / 反思实现（`TaskPlanGenerationOrchestrator` 等）。
 
 ## 8. Agent 系统
 
@@ -258,8 +279,9 @@ AgentEventStreamService (SSE 推送)
 
 - 主业务数据库
 - pgvector 扩展用于向量存储
-- Flyway 管理迁移，文件位于 `ai-collab-backend/src/main/resources/db/migration/`；截至 2026-11-24，仓库包含连续的 V1–V103，共 103 个版本迁移文件，最高版本为 V103
+- Flyway 管理迁移，文件位于 `ai-collab-backend/src/main/resources/db/migration/`；截至 2026-11-30（P7），仓库包含连续的 V1–V111，共 111 个版本迁移文件，最高版本为 V111（`V111__p7_drop_deprecated_tables.sql` 删除 19 张废弃表）
 - 仓库文件版本不代表各环境实际已执行版本；须分别核对各环境的 `flyway_schema_history`，不能认定所有环境均已迁移到最高版本
+- `ai_index` / `ai_runtime` 两个 schema 由 Python worker 自行迁移（`ai-collab-ai-worker/src/ai_collab_worker/index/migrations.py`），**不走 Flyway**；业务 schema 与 Java 同库不同属主，Python 以非超级角色 `ai_worker` 访问
 
 ### Redis
 
@@ -273,7 +295,7 @@ AgentEventStreamService (SSE 推送)
 - 预签名下载
 - 兼容 S3 API
 
-## 10. AI 模型网关
+## 10. AI 模型网关（收窄：仅管理面能力探针）
 
 ### 统一抽象
 
@@ -288,10 +310,25 @@ AI Model Bridge core (v0.2.0)
     └── Gemini generateContent / streamGenerateContent
 ```
 
-`RoutingChatModelGateway` / `RoutingModelTurnGateway` 仍按数据库中的用户或共享 Provider
+`RoutingChatModelGateway` / `RoutingModelTurnGateway` 按数据库中的用户或共享 Provider
 选择模型；`ModelBridgeProviderAdapter` 只负责把本项目的 `ChatCompletionCommand` /
 `ModelTurnCommand` 映射为桥接库合同，并把结果、usage、finish reason 与错误码映射回来。
 桥接库只以 core 依赖引入，其 YAML starter 与独立 OpenAI 兼容网关均不参与本系统运行。
+
+> **P7 后的边界**：Java 侧模型网关**不再承担任何业务推理**。P1–P6 已把 RAG 检索与向量化、
+> 问答生成、Agent 推理图、规划生成整体迁到 Python worker（P5 起规划生成与工具循环也在
+> Python），Java 只保留 Provider 配置管理、凭据加密保管与按次租借、以及管理面
+> **「AI 供应商能力探针」**（`AiCapabilityProbeService`）这唯一一个直接出站调用模型的
+> 消费者——探针属于控制面治理而非业务推理。P7 已删除 Java 侧规划模型客户端
+> （`TaskPlanModelClient`）、进程内检索与规划编排、以及 `OpenAiCompatibleChatModelGateway`
+> 这类无消费者的实现。
+
+### 凭据租借（Java → Python）
+
+Python 不持有主密钥，也不持有任何长期 API Key：每次调用模型前通过内部网关
+`POST /internal/ai/credentials/lease` 按 run / plan / index 用途向 Java 租借短期凭据
+（Ed25519 短令牌鉴权，TTL ≤ 5 分钟），凭据只存在进程内存、不落盘、不进 checkpoint、
+不进日志。用量由 Python 批量回报，Java 幂等写入 `ai_call_log`。
 
 ### 用户级路由（V2）
 
@@ -318,7 +355,34 @@ projectId 仅为业务上下文，不决定 Credential 归属。
 | MCP / 集成 | 项目管理员（项目设置 → 集成与 MCP） |
 
 向量语义指纹 `sha256(provider|model|dimensions)`；不同空间绝不混合检索；
-语义变更且存在旧索引时拒绝静默修改，须经重建通道。旧项目级模型表保留为废弃数据。
+语义变更且存在旧索引时拒绝静默修改，须经重建通道。旧项目级模型配置表（`project_embedding_config`）
+与旧项目模型表（`model_configuration` / `model_purpose_assignment`）已在 P7 由 V111 删除，
+配置统一收敛到系统级 `system_embedding_config` 与用户级 `user_ai_provider`。
+
+### P7 做减法清单（2026-11-30）
+
+上位设计 `docs/design/ai-service-split-and-redis-2026-11-25.md` §11 要求「每个能力只有一个
+负责方、一条主路径，不再保留 java/python 二选一开关和 shadow 对比」。P0–P6 已完成主链路
+切换，P7 负责删除随之失效的旧实现：
+
+| 类别 | P7 删除内容 |
+|---|---|
+| 规划侧 Java 推理 | `TaskPlanGenerationOrchestrator`（1704 行：骨架 / 分批细节 / 修复 / 反思）、`TaskPlanModelClient`、`PlanningToolLoop`、`PlanningFallbackConfiguration`、`PlanningModelConfigurationStore`、`PlanningPromptPolicy`、`DetailBatchPlanner` |
+| Java 侧检索 / 索引代次 | `retrieval/pipeline/**`（Java 检索管线）、Java 侧 `embedding_index_generation` / `embedding_index_document` 对应实现与测试脚手架 |
+| 进程内模型调用 | `OpenAiCompatibleChatModelGateway`（无消费者）、`AgentTracing` 等零引用类 |
+| 模式开关 | `RERANK_MODE` / `DECIDE_MODE` / `PLANNING_DRAFT_MODE` / `INTERNAL_AI_TOKEN_MODE=static` / 进程内 MQ 回落（P0 已下线，P7 确认只剩黑名单守卫与反向断言） |
+| 废弃表（V111） | `document_chunk`、`embedding_index_document`、`embedding_index_generation`、`project_embedding_config`、`knowledge_eval_run` / `knowledge_eval_result`、`agent_evaluation_*`、`agent_schedule` / `agent_schedule_fire`、`model_configuration` / `model_purpose_assignment`、`agent_project_mcp_binding`、`ai_task_plan_task` / `_milestone` / `_dependency`、`idempotency_record`（共 19 张） |
+
+删除前后的不变式：
+
+- 规划结构化 schema 契约不在被删代码里——已迁到 `planning/domain/PlanningSchemaTemplates.java`，
+  作为 Python 生成与能力探针的**单一来源**，探针通过仍等价于「真实规划该模型可用」；
+- 引用身份不依赖 `document_chunk`——V106 已把 `knowledge_citation` 的历史引用回填为
+  `document_id` / `chunk_no` / `content_hash` 并删除外键，删表不会级联删除引用；
+- 正文真值不依赖 `document_chunk`——Java 侧正文块写在 `document_body_chunk`，向量索引在
+  Python 侧的 `ai_index.chunk`；
+- 回滚方式：废弃表删除不可逆，回滚 = 回滚代码 + 整库恢复（迁移前必须 `pg_dump` 留档，
+  历史 `document_chunk` 正文是唯一副本）。
 
 ## 11. 前端架构
 

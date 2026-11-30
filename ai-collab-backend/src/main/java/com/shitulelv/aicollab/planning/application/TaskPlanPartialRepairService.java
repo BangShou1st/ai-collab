@@ -80,34 +80,6 @@ public class TaskPlanPartialRepairService {
         this.json = json;
     }
 
-    /**
-     * @deprecated P5 兼容旧单测装配；生产只使用上面的新构造器。该重载不执行任何 Java 推理，
-     * 也不发布兜底事件。
-     */
-    @Deprecated(since = "P5")
-    public TaskPlanPartialRepairService(
-            ProjectAccessGuard access,
-            TaskPlanRepository repository,
-            TaskPlanIssueRepository issueRepository,
-            TaskPlanDraftValidator validator,
-            JdbcTemplate jdbc,
-            PlanningGenerationQuotaService quota,
-            PlanningAttemptThrottle throttle,
-            TaskPlanDraftNormalizer normalizer,
-            GenerationOutcomeDecider outcomeDecider,
-            TaskPlanVersionCommitService commitService,
-            TaskPlanRepairPatchParser patchParser,
-            TaskPlanRepairPatchApplier patchApplier,
-            TaskPlanModelClient model,
-            ObjectMapper json,
-            java.util.concurrent.Executor executor,
-            TaskPlanActionPolicy actionPolicy) {
-        this(access, repository,
-                jdbc == null ? null : new PlanningAttemptRepository(jdbc),
-                issueRepository, validator, jdbc, quota, throttle, actionPolicy,
-                event -> { }, json);
-    }
-
     public TaskPlanRecord start(UUID projectId, UUID planId,
             PartialRegenerateRequest request, UUID actor) {
         access.requireAdmin(projectId, actor);

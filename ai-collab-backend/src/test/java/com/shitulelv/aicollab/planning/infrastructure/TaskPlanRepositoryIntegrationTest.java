@@ -4,7 +4,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.shitulelv.aicollab.planning.api.CreateTaskPlanRequest;
 import com.shitulelv.aicollab.planning.application.TaskPlanCommandService;
 import com.shitulelv.aicollab.planning.application.TaskPlanActionPolicy;
-import com.shitulelv.aicollab.planning.application.TaskPlanGenerationOrchestrator;
 import com.shitulelv.aicollab.planning.job.PlanningAttemptQueuedEvent;
 import com.shitulelv.aicollab.planning.domain.TaskPlanStatus;
 import com.shitulelv.aicollab.project.domain.policy.ProjectAccessGuard;
@@ -201,9 +200,9 @@ class TaskPlanRepositoryIntegrationTest {
             return null;
         }).when(events).publishEvent(any(Object.class));
         TaskPlanCommandService service = new TaskPlanCommandService(
-                stubGuard(), repository, mock(TaskPlanGenerationOrchestrator.class),
+                stubGuard(), repository,
                 null, jdbc, stubQuota(), stubThrottle(), mock(AuditService.class),
-                null, null, null, null, null, null, null, null, new TaskPlanActionPolicy());
+                null, null, null, null, null, null, null, new TaskPlanActionPolicy());
         org.springframework.test.util.ReflectionTestUtils.setField(
                 service, "attemptEvents", events);
 

@@ -1,24 +1,25 @@
-package com.shitulelv.aicollab.planning.application;
+package com.shitulelv.aicollab.planning.domain;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.shitulelv.aicollab.planning.domain.PlanMilestone;
-import com.shitulelv.aicollab.planning.domain.PlanSource;
-import com.shitulelv.aicollab.planning.domain.PlanTask;
-import com.shitulelv.aicollab.planning.domain.TaskPlanDraft;
 import org.junit.jupiter.api.Test;
 
+import java.util.Collections;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-class TaskPlanSkeletonSchemaTest {
+/**
+ * 规划结构化输出的 schema 契约（P7：schema 单一来源从 Java 编排器迁到
+ * {@link PlanningSchemaTemplates}，Python 生成与能力探针共用同一份）。
+ */
+class PlanningSchemaTemplatesTest {
     private final ObjectMapper json = new ObjectMapper();
 
     @Test
     void schemaBoundsTasksAndMilestonesToTheRequestedPlanSize() throws Exception {
-        JsonNode schema = json.readTree(TaskPlanGenerationOrchestrator.skeletonSchema(4));
+        JsonNode schema = json.readTree(PlanningSchemaTemplates.skeletonSchema(4));
 
         assertThat(schema.at("/properties/tasks/maxItems").intValue()).isEqualTo(4);
         assertThat(schema.at("/properties/milestones/maxItems").intValue()).isEqualTo(4);
@@ -31,30 +32,17 @@ class TaskPlanSkeletonSchemaTest {
 
     @Test
     void schemaPreservesTheProductMaximumForLargerPlans() throws Exception {
-        JsonNode schema = json.readTree(TaskPlanGenerationOrchestrator.skeletonSchema(40));
+        JsonNode schema = json.readTree(PlanningSchemaTemplates.skeletonSchema(40));
 
         assertThat(schema.at("/properties/tasks/maxItems").intValue()).isEqualTo(40);
         assertThat(schema.at("/properties/milestones/maxItems").intValue()).isEqualTo(8);
     }
 
     @Test
-    void batchSchemasBoundEachCallAndAllowLaterBatchesToReusePriorMilestones() throws Exception {
-        JsonNode first = json.readTree(TaskPlanGenerationOrchestrator.skeletonBatchSchema(4, 1, 2));
-        JsonNode afterMilestoneLimit = json.readTree(TaskPlanGenerationOrchestrator.skeletonBatchSchema(4, 0, 0));
-
-        assertThat(first.at("/properties/tasks/minItems").intValue()).isEqualTo(1);
-        assertThat(first.at("/properties/tasks/maxItems").intValue()).isEqualTo(4);
-        assertThat(first.at("/properties/milestones/minItems").intValue()).isEqualTo(1);
-        assertThat(first.at("/properties/milestones/maxItems").intValue()).isEqualTo(2);
-        assertThat(afterMilestoneLimit.at("/properties/milestones/minItems").intValue()).isZero();
-        assertThat(afterMilestoneLimit.at("/properties/milestones/maxItems").intValue()).isZero();
-    }
-
-    @Test
     void schemaRejectsTaskLimitsOutsideTheCreatePlanContract() {
-        assertThatThrownBy(() -> TaskPlanGenerationOrchestrator.skeletonSchema(0))
+        assertThatThrownBy(() -> PlanningSchemaTemplates.skeletonSchema(0))
                 .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> TaskPlanGenerationOrchestrator.skeletonSchema(41))
+        assertThatThrownBy(() -> PlanningSchemaTemplates.skeletonSchema(41))
                 .isInstanceOf(IllegalArgumentException.class);
     }
 
@@ -76,7 +64,7 @@ class TaskPlanSkeletonSchemaTest {
                 List.of(new PlanSource("S1", null, "文档 1", "依据"),
                         new PlanSource("S2", null, "文档 2", "依据")));
 
-        JsonNode schema = json.readTree(TaskPlanGenerationOrchestrator.detailSchema(skeleton));
+        JsonNode schema = json.readTree(PlanningSchemaTemplates.detailSchema(skeleton));
 
         assertThat(schema.at("/properties/milestones/minItems").intValue()).isEqualTo(2);
         assertThat(schema.at("/properties/milestones/maxItems").intValue()).isEqualTo(2);
@@ -85,9 +73,9 @@ class TaskPlanSkeletonSchemaTest {
         assertThat(schema.at("/properties/tasks/items/properties/description/maxLength").intValue()).isEqualTo(400);
         assertThat(schema.at("/properties/tasks/items/properties/sourceRefs/maxItems").intValue()).isEqualTo(2);
         assertThat(schema.at("/properties/tasks/items/properties/dependencyTempKeys/maxItems").intValue()).isEqualTo(3);
-        assertThat(TaskPlanGenerationOrchestrator.detailSchema(skeleton)).doesNotContain("{{");
+        assertThat(PlanningSchemaTemplates.detailSchema(skeleton)).doesNotContain("{{");
 
-        JsonNode firstBatch = json.readTree(TaskPlanGenerationOrchestrator.detailSchema(
+        JsonNode firstBatch = json.readTree(PlanningSchemaTemplates.detailSchema(
                 skeleton, milestones.subList(0, 1), tasks.subList(0, 2)));
         assertThat(firstBatch.at("/properties/milestones/minItems").intValue()).isEqualTo(1);
         assertThat(firstBatch.at("/properties/milestones/maxItems").intValue()).isEqualTo(1);
@@ -98,10 +86,10 @@ class TaskPlanSkeletonSchemaTest {
     @Test
     void detailSchemaSupportsTheProductTaskCeiling() throws Exception {
         TaskPlanDraft skeleton = new TaskPlanDraft("摘要", List.of(), List.of(),
-                java.util.Collections.nCopies(8, null),
-                java.util.Collections.nCopies(40, null), List.of());
+                Collections.nCopies(8, null),
+                Collections.nCopies(40, null), List.of());
 
-        JsonNode schema = json.readTree(TaskPlanGenerationOrchestrator.detailSchema(skeleton));
+        JsonNode schema = json.readTree(PlanningSchemaTemplates.detailSchema(skeleton));
 
         assertThat(schema.at("/properties/milestones/maxItems").intValue()).isEqualTo(8);
         assertThat(schema.at("/properties/tasks/minItems").intValue()).isEqualTo(40);

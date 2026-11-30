@@ -256,7 +256,7 @@ def resume_command(pending: dict[str, Any]) -> Command[Any]:
 
 
 def _make_prepare(deps: AgentGraphDeps) -> NodeFn:
-    async def prepare(state: AgentGraphState, config: RunnableConfig) -> dict[str, Any]:
+    async def prepare(state: AgentGraphState, config: RunnableConfig) -> dict[str, Any]:  # noqa: ARG001 - LangGraph 以关键字传入 config
         plan = state.get("plan")
         if not plan:
             return {}
@@ -603,7 +603,7 @@ def _make_research(deps: AgentGraphDeps) -> BranchFn:
 
 
 def _make_research_join(deps: AgentGraphDeps) -> NodeFn:
-    async def research_join(state: AgentGraphState, config: RunnableConfig) -> dict[str, Any]:
+    async def research_join(state: AgentGraphState, config: RunnableConfig) -> dict[str, Any]:  # noqa: ARG001 - LangGraph 以关键字传入 config
         results = list(state.get("subagent_results") or [])
         reported = int(state.get("delegation_reported", 0))
         pending_ids = list(state.get("pending_delegation_tool_call_ids") or [])
@@ -652,7 +652,7 @@ def _make_research_join(deps: AgentGraphDeps) -> NodeFn:
 
 
 def _make_finalize(deps: AgentGraphDeps) -> NodeFn:
-    async def finalize(state: AgentGraphState, config: RunnableConfig) -> dict[str, Any]:
+    async def finalize(state: AgentGraphState, config: RunnableConfig) -> dict[str, Any]:  # noqa: ARG001 - LangGraph 以关键字传入 config
         seq = int(state.get("event_seq", 0))
         citations = list(state.get("citations") or [])
         final_text = _final_message_text(state)

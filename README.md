@@ -217,18 +217,36 @@ mindmap
 > 取消、Worker 重启和旧 attempt 拒收见
 > [P5 验收](docs/acceptance-evidence/2026-11-29/p5-planning-python/README.md)。
 
+> **P7 起做减法**：Java 侧的旧推理入口已全部删除——规划生成 / 修复 / 反思
+> （`TaskPlanGenerationOrchestrator` 等）、Java 侧检索与索引代次、进程内模型调用与
+> 模式开关（`RERANK_MODE` / `DECIDE_MODE` / `PLANNING_DRAFT_MODE` /
+> `INTERNAL_AI_TOKEN_MODE=static`）均已下线，只保留黑名单守卫防止回归。Java 侧模型网关
+> （`ChatModelGateway` / `ModelTurnGateway`）收窄为**仅管理面「AI 供应商能力探针」**一个
+> 消费者，业务推理（RAG / 问答 / Agent / 规划）全部在 Python worker。规划结构化 schema
+> 契约迁到 `planning/domain/PlanningSchemaTemplates.java`，作为 Python 生成与能力探针的
+> 单一来源。同时新增 Flyway **V111** 一次性删除 19 张已无运行时引用的废弃表
+> （`document_chunk`、`embedding_index_*`、`project_embedding_config` 等）。
+
 ```mermaid
 sequenceDiagram
     autonumber
     actor User as 用户 (Frontend)
-    participant Agent as 协作 Agent (Backend)
-    participant Model as 大模型 (LLM Gateway)
+    participant Agent as Agent 控制面 (Backend)
+    participant Stream as Redis Stream
+    participant Worker as Python AI Worker (LangGraph)
+    participant Model as 大模型 (厂商 API)
     participant Guard as 审批与安全守卫 (Guard)
     participant DB as 业务数据库 (Postgres)
 
     User->>Agent: 发送指令（例如："将本周未完成任务延期至下个里程碑"）
-    Agent->>Model: 携带项目上下文与工具定义请求推理
-    Model-->>Agent: 触发写工具调用 (UpdateTaskApprovalAgentTool)
+    Agent->>DB: 创建 run / claim_version，落库
+    Agent->>Stream: XADD 派发 AgentRun 任务
+    Stream->>Worker: 消费任务（claim + 心跳 + epoch fencing）
+    Worker->>Agent: 租借短期凭据（Ed25519 短令牌，≤5 分钟）
+    Agent-->>Worker: 返回凭据（仅内存，不落盘）
+    Worker->>Model: 携带项目上下文与工具定义请求推理
+    Model-->>Worker: 触发写工具调用 (UpdateTaskApprovalAgentTool)
+    Worker->>Agent: 回调工具调用（invocationId 幂等）
     Agent->>Guard: 拦截工具执行，创建待审批记录
     Guard-->>Agent: 挂起当前步，生成 Approval ID
     Agent-->>User: 通过 SSE 推送审批卡片（含参数对比 Semantic Diff）
@@ -237,13 +255,14 @@ sequenceDiagram
         User->>Agent: POST /approvals/{id}/resolve (status=APPROVED)
         Agent->>DB: 开启事务，执行任务写更新
         DB-->>Agent: 更新成功
-        Agent->>Model: 回传工具执行成功结果，继续 Agent 循环
-        Model-->>Agent: 输出自然语言总结
+        Agent->>Worker: 回传工具执行成功结果（claim_version+1 重派发）
+        Worker->>Model: 从 checkpoint 继续推理，输出自然语言总结
+        Worker->>Agent: 回传最终结果与事件
         Agent-->>User: SSE 流式推送最终完成回答
     else 用户拒绝审批 (Reject)
         User->>Agent: POST /approvals/{id}/resolve (status=REJECTED)
-        Agent->>Model: 回传工具调用被用户拒绝
-        Model-->>Agent: 调整策略或向用户说明取消
+        Agent->>Worker: 回传工具调用被用户拒绝
+        Worker->>Model: 调整策略或向用户说明取消
         Agent-->>User: 推送取消结果
     end
 ```
@@ -257,7 +276,7 @@ sequenceDiagram
 | **后端运行环境** | Java | `21 (LTS)` | 虚拟线程、强封装、新语言特性 |
 | **后端框架** | Spring Boot | `4.1.0` | 核心服务容器、Spring Security、OAuth2 Resource Server |
 | **持久层** | MyBatis-Plus | `3.5.17` | 高性能 ORM、条件构造器、分页插件 |
-| **数据库版本迁移** | Flyway | - | 连续递增版本迁移脚本（**V1–V110**，共 110 个版本，严禁篡改历史） |
+| **数据库版本迁移** | Flyway | - | 连续递增版本迁移脚本（**V1–V111**，共 111 个版本，严禁篡改历史） |
 | **文档解析引擎** | Apache Tika | `3.3.0` | 多源文档结构化内容与元数据提取 |
 | **模型协议适配** | AI Model Bridge | `0.2.0` | 统一 OpenAI 兼容 / Anthropic / Gemini 的 Chat、SSE、Tool Calling 与错误语义 |
 | **Python AI worker** | Python / FastAPI / LangGraph | `3.13` / - | P5 规划推理、P4 Agent 图、P3 问答与检索；Redis Stream 消费、Ed25519 短令牌、PromptPack |
@@ -388,6 +407,16 @@ bash ./mvnw spring-boot:run -Dspring-boot.run.profiles=local
 # Windows PowerShell
 .\mvnw.cmd spring-boot:run "-Dspring-boot.run.profiles=local"
 ```
+
+> **Windows 上跑后端测试必须用 `mvnw.cmd`，不要用 `bash ./mvnw`。**
+> `bash ./mvnw` 在 WSL 里用的是 **Linux 版 JDK**（`/usr/bin/java`），
+> 它看不到 Docker Desktop 的命名管道，Testcontainers 会整体退化成「找不到 Docker 环境」：
+> **容器类用例被静默跳过**（P7 实测：`bash ./mvnw verify` = 2131 项里 **440 项跳过**，
+> 而 `mvnw.cmd verify` 才是真实的容器覆盖）。
+> 识别特征：日志里出现
+> `Could not find a valid Docker environment … UnixSocketClientProviderStrategy: /var/run/docker.sock`，
+> 且 `Tests run: N, Skipped: N` 的类数量异常偏多。
+> **判定口径**：容器类用例被整类跳过不算通过——CI 的 `container-test-guard.py` 就是为此设的门禁。
 
 #### 第三步：启动前端
 
@@ -554,12 +583,12 @@ ai-collab/
 │   │   ├── agent/                   # 协作 Agent 运行时、6 大 Scenario、审批拦截器、长期记忆
 │   │   ├── notification/            # 站内实时通知与未读计数
 │   │   ├── common/                  # 全局统一响应包装、业务异常体系、MyBatis 序列化
-│   │   └── infrastructure/          # 多厂商模型网关、向量适配器、安全清洗过滤网关
+│   │   └── infrastructure/          # 多厂商 Provider 管理与能力探针、向量适配器、安全清洗过滤网关
 │   ├── src/main/resources/
-│   │   ├── db/migration/            # Flyway 迁移脚本（连续递增 V1–V110，共 110 个版本）
+│   │   ├── db/migration/            # Flyway 迁移脚本（连续递增 V1–V111，共 111 个版本）
 │   │   └── application.yml          # 主配置模板与默认参数
 │   └── src/test/                    # 完整单元测试与 Testcontainers 集成测试套件（1600+ 单元与集成测试）
-├── ai-collab-frontend/              # Vue 3.5 + TypeScript 5.8 前端工程（195 源文件 / 约 2.7 万行）
+├── ai-collab-frontend/              # Vue 3.5 + TypeScript 5.8 前端工程（234 源文件 / 约 3.8 万行）
 │   ├── src/
 │   │   ├── api/                     # 严格类型定义的 Axios 请求客户端与错误规范化层
 │   │   ├── auth/                    # 内存态访问凭证、自动静默续期协调器
@@ -567,7 +596,7 @@ ai-collab/
 │   │   ├── stores/                  # Pinia 共享状态（authStore, projectContextStore 等）
 │   │   ├── router.ts                # 前端路由与导航守卫配置
 │   │   └── modules/                 # 按业务域划分的高内聚页面模块（Work, Agent, RAG 等）
-│   └── vitest.config.ts             # Vitest 单元与组件交互测试套件（487+ 测试全绿）
+│   └── vitest.config.ts             # Vitest 单元与组件交互测试套件（480+ 测试全绿）
 ├── ai-collab-deploy/                # 生产与开发 Docker Compose 编排
 ├── ai-collab-ai-worker/             # Python 认知面（P5 规划推理 + P4 Agent LangGraph + P3 问答/检索 + PromptPack）
 ├── docs/                            # 系统架构、模块设计、接口规范与历史归档（详见 docs/README.md）
@@ -610,8 +639,8 @@ ai-collab/
    # 前端代码检查
    cd ai-collab-frontend && pnpm lint && pnpm typecheck && pnpm test && pnpm build
 
-   # 后端代码检查
-   cd ai-collab-backend && ./mvnw -B -ntp test
+   # 后端代码检查（Windows 用 .\mvnw.cmd；Linux/macOS 用 ./mvnw）
+   cd ai-collab-backend && ./mvnw -B -ntp verify
    ```
 
 ---

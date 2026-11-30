@@ -366,22 +366,310 @@ POST /internal/ai/agent/runs/{runId}/tool-invocations
 
 ## 17. 面试追问卡（P7 补全答案与 file:line）
 
-1. 为什么 AI 放 Python、业务放 Java？边界怎么划？Python 挂了会影响什么？
-2. 为什么不把主密钥交给 Python？凭据租借怎么防泄漏？
-3. 长任务为什么用 Redis Stream，项目事件为什么用 RocketMQ？两者的可靠性分别靠什么？
-4. XREADGROUP、XACK、XAUTOCLAIM 的语义是什么？消息丢了怎么办？
-5. epoch fencing 解决什么问题？和 Redisson 锁丢失有什么关系？
-6. LangGraph 的 interrupt / checkpoint 怎么实现人在环？审批期间 worker 重启怎么办？
-7. 同一工具调用为什么不会执行两次？
-8. 跨实例 SSE 为什么要先订阅再补发？Pub/Sub 和 Stream 各负责什么？
-9. HNSW 的原理和参数 m、ef_construction、ef_search 是什么？带过滤条件时召回为什么会下降？
-10. 为什么默认 Dense 而不是混合检索？（消融数据）
-11. 事务消息的半消息和回查流程？回查查什么？
-12. Feed 推模式和拉模式怎么选？ZSET 游标分页时 score 重复怎么办？
-13. 未读计数以 Redis 为准，丢了怎么办？
-14. Redisson 看门狗原理？主从切换丢锁的后果和兜底？
-15. 做减法：为什么删除 shadow 和 mode 开关？删之前怎么确认没有回归？
+> 本节由 P7 收口：每题给出**边界结论**、**代码位置（file:line）**与**实测证据**。
+> 代码基线 `dev`（P7 清理后），Flyway `V1–V111`。
+> 证据目录：`docs/acceptance-evidence/2026-11-29/p4-agent-service-split-closeout/`（E3/E4/E9）、
+> `docs/benchmark/2026-11-28-ai-service-split/`（E2）、`docs/acceptance-evidence/2026-11-30/p6-redis-collaboration-01/`（E5–E8）。
 
+1. **为什么 AI 放 Python、业务放 Java？边界怎么划？Python 挂了会影响什么？**
+   - **边界一句话**：Python 决定"怎么想"，Java 决定"能不能做、做了算不算数"。
+     Python 只做**无状态推理**：模型调用、提示词、检索打分、Agent 图、规划生成；它**碰不到业务表**——
+     索引数据在独立的 `ai_index` schema（属主 `ai_worker`），checkpoint 在 `ai_runtime` schema，
+     业务表（项目/任务/文档/审批）由 Java 的 `ai_collab_app` 角色独占。
+     Java 只做**控制面**：权限、ACL、状态机、租约与 epoch、配额、工具执行、写操作审批、事件落库与 SSE 对外出口。
+   - **代码位置**：
+     - Python 推理面：`ai-collab-ai-worker/src/ai_collab_worker/agent/graph.py:707`（`builder.compile(checkpointer=checkpointer)`，LangGraph 图编译）、
+       `ai-collab-ai-worker/src/ai_collab_worker/main.py:132`（FastAPI 装配）。
+     - Java 控制面：`ai-collab-backend/src/main/java/com/shitulelv/aicollab/agent/application/AgentRunService.java:30`、
+       `ai-collab-backend/src/main/java/com/shitulelv/aicollab/agent/application/AgentApprovalService.java:37`、
+       `ai-collab-backend/src/main/java/com/shitulelv/aicollab/planning/application/internal/PlanningAttemptInternalService.java`。
+     - 两侧唯一的契约面（Java 提供给 Python 的内部接口）：`ai-collab-backend/src/main/java/com/shitulelv/aicollab/internal/ai/task/InternalAiTaskController.java:74`、
+       `ai-collab-backend/src/main/java/com/shitulelv/aicollab/internal/ai/credential/CredentialLeaseController.java:37`。
+   - **Python 挂了会怎样**：**不静默降级**。检索侧 Java 把 Python 的 503 原样映射为业务错误
+     （`ai-collab-backend/src/main/java/com/shitulelv/aicollab/retrieval/remote/KnowledgeSearchClient.java:173` → `RETRIEVAL_DENSE_UNAVAILABLE`）；
+     Agent / 规划的长任务停在 `QUEUED`/`LEASED`，由补偿扫描在新 epoch 下重派
+     （`ai-collab-backend/src/main/java/com/shitulelv/aicollab/agent/job/AgentRunCompensationJob.java:34`、
+     `ai-collab-backend/src/main/java/com/shitulelv/aicollab/planning/job/PlanningAttemptCompensationJob.java:33`）。
+     **业务数据与权限判定完全不受影响**：读页面、改任务、审批仍然可用，只是新推理排不上队。
+   - **实测证据**：E3 杀掉 worker 20 次，20/20 全部恢复到 `SUCCEEDED`，工具重复执行 **0** 次。
+
+2. **为什么不把主密钥交给 Python？凭据租借怎么防泄漏？**
+   - **结论**：主密钥（`MODEL_CONFIG_MASTER_KEY`）只在 Java；Python **永远拿不到长期密钥**，
+     只在**一次调用**期间向 Java 租一张**短期凭据**（≤5 分钟），用完即弃。
+   - **代码位置**：
+     - Java 侧签发：`ai-collab-backend/src/main/java/com/shitulelv/aicollab/internal/ai/credential/CredentialLeaseService.java:145`（`lease(Request, InternalAiClaims)`）、
+       `:60`（`LEASE_TTL_SECONDS = InternalTokenIssuer.P1_MAX_TTL_SECONDS`）、`:177`（`expiresAt = issuedAt + TTL`）；
+       解密入口 `ai-collab-backend/src/main/java/com/shitulelv/aicollab/infrastructure/ai/model/ModelSecretCipher.java:60`（`decrypt`），
+       加密入口同文件 `:41`（`encrypt`）——**接口只写不读**，密文落库、明文不出 Java。
+     - Python 侧调用：`ai-collab-ai-worker/src/ai_collab_worker/clients/java_internal.py:67`（`LEASE_PATH = "/internal/ai/credentials/lease"`）、
+       `:284`（`async def lease(...)`）；内核侧缓存 `ai-collab-ai-worker/src/ai_collab_worker/models/kernel.py:170`（`async def lease(self, scope)`），
+       缓存**在 `expiresAt − 30s` 即失效**（同文件 `:7` 模块说明）。
+     - 身份边界：Python 只持 **Ed25519 公钥**验签（`ai-collab-ai-worker/src/ai_collab_worker/auth/token.py:79` `Ed25519KeyRing`，
+       `:84` 公钥未配置即拒启动，`:117` 非合法 SPKI DER 直接拒），
+       私钥只在 Java（`ai-collab-backend/src/main/java/com/shitulelv/aicollab/internal/ai/token/Ed25519InternalTokenProvider.java`）。
+   - **防泄漏的四道闸**：① 凭据只驻留进程内存，不落盘、不进 LangGraph checkpoint；
+     ② 短令牌 TTL ≤5 分钟且 scope 绑定（`agent:run:{runId}` / `plan:attempt:{attemptId}` / `knowledge:answer` / `index:document:{docId}`），
+     令牌不能跨 run、跨项目复用；③ 租借前 Java 校验调用者是项目成员且用途允许；
+     ④ Python 进程配置层拒绝任何 `*_API_KEY` 环境变量。
+   - **实测证据**：P1 契约测试覆盖"越权项目或用途被拒""过期后不可用""日志和 checkpoint 中搜不到密钥"；
+     P4 实测中 `CredentialLeaseService` 接受 `rid/ep` 绑定的 Agent run scope，**拒绝 run+taskId 混用**
+     （`docs/acceptance-evidence/2026-11-29/p4-agent-service-split-closeout/README.md`）。
+
+3. **长任务为什么用 Redis Stream，项目事件为什么用 RocketMQ？两者的可靠性分别靠什么？**
+   - **分工**：Redis Stream 承担**可重放的长任务派发**（索引 / Agent run / 规划 attempt）——
+     天然是"至少一次"投递 + 消费组 + 挂起列表（PEL），需要的是**崩溃接管**与**补偿重派**；
+     RocketMQ 承担**与业务写同事务的项目事件**——需要的是**半消息 + 回查**这一"业务提交与消息可见性原子化"的能力，
+     Stream 做不到（Stream 的 XADD 与业务库写在两个系统里，没有分布式事务）。
+   - **代码位置**：
+     - Stream 发布：`ai-collab-backend/src/main/java/com/shitulelv/aicollab/agent/job/AiTaskStreamPublisher.java:40`
+       （`:28-29` 注明 **业务事务 `AFTER_COMMIT` 之后才 XADD**，回滚的任务绝不会被派发；XADD 失败只记指标，由补偿扫描兜底）、
+       `ai-collab-backend/src/main/java/com/shitulelv/aicollab/agent/job/AgentRunDispatchPublisher.java:34`、
+       `ai-collab-backend/src/main/java/com/shitulelv/aicollab/planning/job/PlanningAttemptDispatchPublisher.java:30`。
+     - RocketMQ 发布：`ai-collab-backend/src/main/java/com/shitulelv/aicollab/collaboration/infrastructure/mq/RocketMqProjectEventMessenger.java:69`（`sendMessageInTransaction`）、
+       `:107`（`stage`）、`:139`（`confirm`）、`:169`（`abort`）；
+       事务编排 `ai-collab-backend/src/main/java/com/shitulelv/aicollab/collaboration/application/service/ProjectEventPublicationService.java:121`（`stage`）、
+       `:130`（`afterCommit` 里 `confirm`）、`:140`（回滚则 `abort`）。
+   - **可靠性机制**：
+     - Stream：消费组 + PEL + `XAUTOCLAIM` 接管 + **Java 侧补偿扫描重派**（`AgentRunCompensationJob` / `PlanningAttemptCompensationJob`）。
+     - RocketMQ：**半消息对消费者不可见**，本地事务提交后 `confirm` 才可见；若 broker 在"业务已提交、消息未确认"窗口挂掉，
+       broker **回查**本地状态决定提交还是回滚（见第 11 题）。
+   - **实测证据**：E7 扇出吞吐 **7.44 事件/s**（200 事件 / 26.9s），分页 200 条 **0 重复 0 遗漏**；
+     E8 事务消息故障注入 **孤儿记录 0 / 孤儿消息 0**。
+
+4. **XREADGROUP、XACK、XAUTOCLAIM 的语义是什么？消息丢了怎么办？**
+   - **语义**：
+     - `XREADGROUP GROUP <group> <consumer> ...`：把新消息投递给该消费组并**挂到该 consumer 的 PEL（Pending Entries List）**；
+       消息**不会**因为投递就消失，只是不再出现在"未投递"流里。
+     - `XACK`：把 entry 从 PEL 里摘掉，即"我处理完了"。**XACK 之前崩溃，消息永远留在 PEL**。
+     - `XAUTOCLAIM ... MIN-IDLE-TIME <ms>`：把**空闲超时**的、挂在别的（多半已死）consumer 名下的 entry 抢过来，
+       连带把 owner 改成自己——这是"消费者崩溃后任务不丢"的关键。
+    - **代码位置**：`ai-collab-ai-worker/src/ai_collab_worker/tasks/stream.py:3-17`（完整生命周期注释）、`:463` `xreadgroup`、`:500` `xautoclaim`、`:787` `xack`、`:79` `_claim_rejected`（均在同一文件）。
+
+   - **消息丢了怎么办**——三层兜底：
+     ① **不 ACK 即重试**：429/5xx/超时/传输失败/200 但形状不对，**一律不 ACK**，留在 PEL 等 `XAUTOCLAIM` 重投（`ai-collab-ai-worker/src/ai_collab_worker/tasks/stream.py:8`）。
+     ② **可判定的失败直接 ACK**：令牌过期、任务已被别人认领、任务已不存在 → 不可重试，直接 ACK 丢弃，由 Java 补偿扫描兜底（`ai-collab-ai-worker/src/ai_collab_worker/tasks/stream.py:7`、`:79-82`）。
+     ③ **Java 补偿扫描**：即使 Redis 整个丢消息，Java 侧也能按 `ai_job` / `ai_task_plan_attempt` 的状态把没终态的任务重新 XADD
+       （`ai-collab-backend/src/main/java/com/shitulelv/aicollab/agent/job/AgentRunCompensationJob.java:34`）。**因此 Redis 不是唯一真相源**，数据库才是。
+   - **实测证据**：E3 连续 20 次在活跃态 kill worker，全部恢复到 `SUCCEEDED`，**工具重复执行 0 次**。
+
+5. **epoch fencing 解决什么问题？和 Redisson 锁丢失有什么关系？**
+   - **epoch fencing 解决"僵尸写"**：任务被重新派发后，旧 worker 可能还在跑并回调结果。
+     Java 给每次派发一个单调递增的 `leaseEpoch`（`ai_job.lease_epoch`）或 `claim_epoch`（`ai_task_plan_attempt.claim_epoch`），
+     **回调必须带当前 epoch**，不等就 **409** 拒收。fencing token 的语义是"锁的持有者变了就作废旧持有者"，
+     它是**持久化的、可校验的**（存在数据库列里），而 Redisson 锁是**易失的**（存在 Redis 里，可能因主从切换丢）。
+   - **代码位置**：
+     - 回调侧 409 语义：`ai-collab-backend/src/main/java/com/shitulelv/aicollab/internal/ai/task/InternalAiTaskController.java:44-46`
+       （claim 条件不满足 → 409 `TASK_CLAIM_CONFLICT`；heartbeat/result/fail 的 epoch 或 leaseToken 不符 → 409 `TASK_EPOCH_STALE`）、
+       `:81`（请求体 epoch 必须与令牌内 epoch 一致）。
+     - 服务侧校验：`ai-collab-backend/src/main/java/com/shitulelv/aicollab/agent/job/AiJobService.java:379`、`:390`（`current.leaseEpoch() != epoch` 即拒）、
+       `:415`（`snapshot` 同样校验 attempt 与 epoch）。
+     - epoch 列的来源：`ai-collab-backend/src/main/resources/db/migration/V109__p5_planning_python_dispatch.sql:11`（`claim_epoch bigint NOT NULL DEFAULT 0`）。
+   - **和 Redisson 锁丢失的关系**：Redisson 锁**可能丢**（主从切换时锁还没复制过去，原主就挂了）。
+     锁丢的后果是"两个实例同时重建同一个缓存"——**这是幂等重建，不是写坏数据**；
+     而 epoch fencing 防的是"两次业务执行"，属于**更严重的一类**。
+     本项目的做法是**两层都留**：看板缓存用 Redisson 跨实例互斥（可丢，最多重复回源），
+     业务写用 epoch fencing（不可丢，由数据库强约束）。缓存层的丢锁兜底见第 14 题。
+   - **实测证据**：E3 中 worker 被 kill 后由新 epoch 重派，**旧 epoch 的回调一律 409 拒收**，工具重复执行 **0** 次。
+
+6. **LangGraph 的 interrupt / checkpoint 怎么实现人在环？审批期间 worker 重启怎么办？**
+   - **机制**：`interrupt()` 把图**挂起**在某个节点上，把状态写进 checkpoint；
+     审批通过后用 `Command(resume=...)` 从同一 `thread_id` **恢复**，图从挂起点继续，而不是从头再跑。
+     checkpoint 落在 `ai_runtime` schema（`AsyncPostgresSaver`），**进程内存不持有状态**，所以 worker 重启不丢。
+   - **代码位置**：
+     - Python：`ai-collab-ai-worker/src/ai_collab_worker/agent/graph.py:769`（写工具 `PENDING_APPROVAL` → `interrupt()`）、
+       `:784`（`request_user_input` → `interrupt()`）、`:247`（`resume_command` → `Command(resume=pendingResume)`）、
+       `:707`（`builder.compile(checkpointer=checkpointer)`）、`:689`（注释明确 **`thread_id=runId`**）；
+       checkpoint 宿主 `ai-collab-ai-worker/src/ai_collab_worker/agent/runtime_db.py:56`（`AsyncPostgresSaver` 池）与 `:90`（`ensure_checkpoint_tables`）。
+     - Java 审批侧：`ai-collab-backend/src/main/java/com/shitulelv/aicollab/agent/application/AgentApprovalService.java:340`（`approve`）、
+       `:354`（`requireRevision`：客户端必须带 `expectedRevision`，与当前 `revision` 不符就拒）、
+       `:358`（`Idempotency-Key` 幂等去重）、`:484`（`requireRevision` 实现）、
+       `:453`（审批通过后把 `WAITING_FOR_APPROVAL` 的 run 重排队并 `AFTER_COMMIT` XADD）。
+   - **审批期间 worker 重启怎么办**：checkpoint 在 PostgreSQL 里，**重启后从同一 `thread_id` 恢复**；
+     若恢复点已经过期（Stream 过期 / generation 被回收），则由 **epoch fencing + 补偿扫描**按新 attempt 重派，
+     业务副作用仍由**至多一次**的幂等键保证（见第 7 题）。
+   - **实测证据**：P4 审批链路是**真实链路**——Python `interrupt` → Java `WAITING_FOR_APPROVAL` → 人工审批端点
+     （`nonce` + `expectedRevision` + `Idempotency-Key`）→ `claim_version+1` 重派发 → LangGraph checkpoint 恢复 → `SUCCEEDED`，
+     事件序完整（14 条，含 `APPROVAL_APPROVED` / `APPROVAL_REJECTED`）。
+
+7. **同一工具调用为什么不会执行两次？**
+   - **三层保险**：
+     ① **数据库唯一键 + 条件更新**：工具调用在执行前先 `reserve` 一行，`invocation_id` 唯一；
+        `ON CONFLICT (invocation_id) DO UPDATE` 只在"未终态"时抢占成功，**抢占成功的行数必须是 1** 才继续执行。
+     ② **epoch fencing**：抢占成功后记录 `reservation_epoch`；重派后的旧 epoch 回调被 409 拒收。
+     ③ **提案与账本分离**：写工具在提案阶段**永不执行**，先落 `PENDING_APPROVAL` 提案；
+        人工批准后才由 Java 侧按 `proposalId` 精确命中执行一次，账本随之结算。
+   - **代码位置**：`ai-collab-backend/src/main/java/com/shitulelv/aicollab/agent/application/internal/AgentInvocationLedger.java:40`（类）、
+     `:60`（`reserve(runId, invocationId, toolCallId, turnSequence, ...)`）、`:71`（`ON CONFLICT (invocation_id) DO UPDATE`）、
+     `:83`（`inserted == 1` 才算抢占成功）、`:91`（`markDispatched`）、`:104`（`finalize` 落终态）、`:167`（`settleProposal`）；
+     服务层 `ai-collab-backend/src/main/java/com/shitulelv/aicollab/agent/application/internal/AgentToolInvocationService.java`；
+     `reservation_epoch` 列见 `ai-collab-backend/src/main/resources/db/migration/V108__p4_invocation_reservation_epoch.sql:4`。
+   - **实测证据**：E3 20 轮崩溃，**以 `agent_step` 实际执行记录 + 账本结算双口径判定，工具重复执行 0 次，每轮恰好执行 1 次工具**；
+     P4 审批回放中"审批前任务 0 行、批准后 1 行、提案 APPROVED、账本 SUCCEEDED"。
+
+8. **跨实例 SSE 为什么要先订阅再补发？Pub/Sub 和 Stream 各负责什么？**
+   - **为什么先订阅**：如果先补发再订阅，两步之间产生的事件会**两头不靠**（补发时还没产生，订阅时已经错过）——这就是"订阅与补发的交界窗口"。
+     先订阅（把实时通道挂上）再补发（从 Stream 拉历史），交界窗口内的事件**至少被实时通道收到一次**；
+     再按 `entryId` 去重，重复的那条被吃掉，于是**不漏不重**。
+   - **两者分工**：
+     - **Pub/Sub（Redis）**：负责**实时增量**——`convertAndSend` 把新事件即时广播给所有在线订阅者，延迟最低；**不持久化**，订阅者不在就丢。
+     - **Stream（Redis）**：负责**断线补发**——事件先落 `agent_run_event`（DB）并写入 Redis Stream（`MAXLEN 2000` 有界），
+       重连时按 `Last-Event-ID`（最大序）之后的 entry 做**增量 XRANGE**。
+   - **代码位置**：`ai-collab-backend/src/main/java/com/shitulelv/aicollab/agent/application/runtime/AgentEventStreamService.java`
+     （`:57` 注释写明"**Stream entryId 之后增量 XRANGE → 按 entryId 去重（消除订阅与补发交界窗口）**"、
+       `:202` `subscribe(projectId, runId, userId, cursor)`、`:275` 单次投递、`:314` 先订阅后补发）；
+     实时广播 `ai-collab-backend/src/main/java/com/shitulelv/aicollab/agent/application/runtime/AgentRunEventRedisPublisher.java:116`、`:125`、`:127`（`convertAndSend`）。
+   - **实测证据**：E4 100 个 SSE 客户端连 A 实例、事件由 B 写入——**丢失 0、重复 0**，144 次断线重连全部带 `Last-Event-ID` 续读成功；
+     实时增量延迟 **P50 330.83ms / P99 26296.79ms**；断线重放延迟 P50 34592.44ms / P99 38601.71ms。
+
+9. **HNSW 的原理和参数 m、ef_construction、ef_search 是什么？带过滤条件时召回为什么会下降？**
+   - **原理**：HNSW 是**分层可导航小世界图**——上层稀疏、边跨度大，用于快速跳到目标区域；下层稠密、边跨度小，用于精确收敛。
+     查询从入口点贪心下降，每层用 `ef_search` 维护一个候选集，只有候选集里最好的 `m` 个"活着"的点才展开邻居。
+   - **三个参数**：
+     - `m`：**每个节点的最大出边数**（图的分叉度）。越大 → 图更稠密 → 召回更高、建索引更慢、内存更大。
+     - `ef_construction`：**建索引时**的候选集大小（越大 → 图质量越好、建索引越慢）。
+     - `ef_search`：**查询时**的候选集大小（越大 → 召回越高、延迟越大）。
+   - **带过滤条件时召回为什么会下降**：HNSW 的遍历是**先按向量相似度找邻居，再套过滤条件**。
+     如果可见文档只占语料的 10%，图搜索为了凑满 `ef_search` 个候选，会**大量走到不可见文档然后被过滤掉**，
+     有效候选不够 → 召回下降。**`iterative_scan`** 正是为此而生：让扫描在过滤后**继续往下扩**，
+     而不是拿不到足够候选就停。Python 侧默认 `iterative_scan=relaxed_order`。
+   - **代码位置**：
+     - 索引定义：`ai-collab-ai-worker/src/ai_collab_worker/index/sql/0001_ai_index_schema.sql:55-56`
+       （`CREATE INDEX idx_chunk_hnsw ON ai_index.chunk USING hnsw (embedding public.vector_cosine_ops) WITH (m = 16, ef_construction = 64)`）。
+     - 参数开关：`ai-collab-ai-worker/src/ai_collab_worker/eval/e1_duretrieval.py:28`（`DEFAULT_EF_SEARCH_VALUES = (40, 80, 160)`）、
+       `:204`（构造占语料约 10% 的可见集合）、`:257-259`（`SET LOCAL hnsw.ef_search` / `SET LOCAL hnsw.iterative_scan`）。
+     - 契约字段：`ai-collab-ai-worker/src/ai_collab_worker/contract/knowledge_search.py:279`（`iterative_scan: bool`）、`:327`（默认值 `False`）。
+   - **实测证据**：staging 实测 **pgvector 0.8.6**（≥0.8，`iterative_scan` 可用），
+     HNSW 参数 **m=16, ef_construction=64**；E1 基准按 `ef_search ∈ {40, 80, 160}` 与 iterative scan 开/关两档对照
+     （`docs/benchmark/2026-11-28-ai-service-split/`）。
+
+10. **为什么默认 Dense 而不是混合检索？（消融数据）**
+    - **结论**：默认走 **Dense**（纯向量），理由是三条：
+      ① **零静默降级**：Dense 失败（向量化或租借失败）必须显式 503，绝不能悄悄退化成词面检索把低质量结果当答案返回——
+         `ai-collab-ai-worker/src/ai_collab_worker/retrieval/pipeline.py:6`（Dense 失败 → 503 `RETRIEVAL_DENSE_UNAVAILABLE`）、
+         `:122`（`DENSE` 分支）、`:68`（`DENSE_ONLY_TOP_K = 20`）。
+      ② **语料形态匹配**：本项目的知识库是**有明确事实表述的规范/手册类文档**，dense 的语义召回质量足够；
+         混合检索的收益主要出现在"关键词精确匹配 + 语义泛化"并存的语料，而词面层在 `pg_trgm` 上召回噪声大、需要额外调参。
+      ③ **混合检索的成本要落在租借与延迟上**：RRF 融合要同时跑 dense 与 lexical 两路，**两次租借、两次模型调用**，
+         延迟与费用翻倍；而 P3 的问答 TTFT 实测已经只有 P50 330.4ms（P99 760.4ms），没有必要为边际收益翻倍。
+    - **HYBRID 仍然保留在同一管线里**（`ai-collab-ai-worker/src/ai_collab_worker/retrieval/pipeline.py:130`），不是删掉——它作为可选策略存在，融合参数与 Java 基线逐题对齐。
+    - **代码位置**：
+      - 策略枚举与分支：`ai-collab-ai-worker/src/ai_collab_worker/retrieval/pipeline.py:4-5`（`DENSE` / `HYBRID` / `MULTI_QUERY_HYBRID` / `DENSE_WITH_BOUNDED_FALLBACK`）、`:122`、`:130`。
+      - 融合实现：`ai-collab-ai-worker/src/ai_collab_worker/retrieval/fusion.py:24`（`RRF_K = 60`）、`:92`（`_fusion_order`：rrf 降序 → 命中路数降序 → 最好名次升序 → `(documentId, chunkNo)` 升序）。
+    - **实测证据**：
+      - **夹具层 RRF 逐题比对 132/132 equal**（129 严格相等 + 3 例按 R2-5a 截断边界平局组规则解决），
+        端到端层 54 例全部精确相等（`denseMaxAbsDiff=0.0`）——`docs/acceptance-evidence/2026-11-28/p2-switch/README.md`。
+      - **E2 质量门**：QA 口径必要事实保留 **52/54**（门槛 ≥52，压线通过），与 P9 Java 基线逐分一致，**Python 检索引擎无回归**；
+        生产句子级分块轮廓（821 块 / 23 文档）下为 **50/54**，归因是分块轮廓（句子子块挤占候选池）与评测口径不匹配，**不是检索引擎回归**。
+      - **E9 问答 TTFT**：10 轮 **P50 330.4ms / P99 760.4ms**，失败 0。
+
+11. **事务消息的半消息和回查流程？回查查什么？**
+    - **半消息**：Broker 收到消息后先存起来，但**对消费者不可见**（消费者拉不到）；
+      业务方在本地事务提交成功后调 `confirm`，Broker 才把消息转为可消费；提交前崩溃则 `abort` 回滚。
+    - **流程**：
+      ① `stage()` → 发**半消息**（`sendMessageInTransaction`）；
+      ② 本地业务写**加入调用方事务**（不是另开事务）；
+      ③ 事务 `afterCommit` → `confirm()`；回滚 → `abort()`。
+      ④ 若在"业务已提交、消息未确认"窗口 broker 挂了，broker **回查**本地状态。
+    - **回查查什么**：**查业务库里这条事件到底在不在**——`project_event` 表中是否存在该 `eventId`。
+      在 → 提交半消息；不在 → 回滚半消息。**回查本身失败时不能凭空裁决**，
+      交回"未知状态"让 broker 稍后重查（回查是幂等的），比错误地提交/回滚更安全。
+    - **代码位置**：
+      - 发布侧：`ai-collab-backend/src/main/java/com/shitulelv/aicollab/collaboration/infrastructure/mq/RocketMqProjectEventMessenger.java:69`（`sendMessageInTransaction`）、
+        `:103-107`（注释：半消息对消费者不可见，调用方提交事务后必须 `confirm`）、`:139`（`confirm`）、`:169`（`abort`）；
+        编排 `ai-collab-backend/src/main/java/com/shitulelv/aicollab/collaboration/application/service/ProjectEventPublicationService.java:121`、`:130`、`:140`。
+      - 回查侧：`ai-collab-backend/src/main/java/com/shitulelv/aicollab/collaboration/infrastructure/mq/ProjectEventTransactionListener.java:20`（`checkLocalTransaction` 查 `project_event` 中是否存在该 `eventId`）、
+        `:56`（回查入口）、`:65`（事件行已存在 → 提交）、`:68`（不存在 → 回滚）、`:71-72`（回查失败 → 交回未知状态）。
+      - 消费幂等：`ai-collab-backend/src/main/java/com/shitulelv/aicollab/collaboration/infrastructure/mq/ProjectEventDedupStore.java:61`（`setIfAbsent`，即 SET NX）。
+    - **实测证据**：E8 故障注入——Broker 不可用时写返回 **503**，业务写与事件行**均不落库**；恢复后重试 201；
+      注入 `eventId` 的回查 `checkBackConsumed=true`、未读 51 行；**孤儿记录 0 / 孤儿消息 0**。
+
+12. **Feed 推模式和拉模式怎么选？ZSET 游标分页时 score 重复怎么办？**
+    - **选型**：**推 + 拉结合**。RocketMQ 事务消息把事件扇出到成员收件箱（推：写 ZSET、推 SSE 实时帧），
+      客户端翻页时按游标**拉**（ZSET 游标分页）。
+      纯推不行（要补历史、要重连）；纯拉不行（每页都要打 DB，扇出放大）。
+      这样"实时"由 SSE 推、"完整历史"由 ZSET 拉，两者共用同一份收件箱数据，不会出现两份事实源。
+    - **ZSET score 重复怎么办**：ZSET 的 score 是**事件发生时刻的毫秒值**，member 是事件 ID（UUID）。
+      **同一毫秒内的多条事件 score 相同**——只用 score 翻页会在同毫秒边界上漏读或重读。
+      解法是**用 `(score, member)` 二元组做游标**：member 天然唯一且稳定，
+      翻页由 **Lua 脚本原子完成**（`ZRANGEBYSCORE` 无法在同一个 score 桶内按 member 过滤），
+      分两部分取：同 score 桶内 member 严格小于游标 member 的部分（`ZREVRANGEBYSCORE` 对同 score 按 member 逆字典序），
+      以及 score 严格小于游标 score 的部分（`ZREVRANGEBYSCORE key (score -inf)`）。
+      对外把游标编码成**不透明**的 `base64url("{score}|{member}")`，解析失败一律当作首页。
+    - **代码位置**：
+      - 游标定义：`ai-collab-backend/src/main/java/com/shitulelv/aicollab/collaboration/domain/model/FeedCursor.java:8`（`(score, member)` 二元组）、
+        `:16`（record）、`:27`（base64url 编码）、`:54`（member 必须是合法 UUID，避免把畸形 member 带进 Lua 比较）。
+      - Redis 侧：`ai-collab-backend/src/main/java/com/shitulelv/aicollab/collaboration/infrastructure/redis/ProjectFeedRedisStore.java:26-28`
+        （同毫秒 score 相同 → 必须用二元组；翻页由 Lua 原子完成）、`:44`（**同 member 同 score 的重复 ZADD 是覆盖写 → 天然幂等**，重复投递不会产生重复条目）、
+        `:57`、`:65-77`（Lua 脚本）。
+      - 扇出消费者：`ai-collab-backend/src/main/java/com/shitulelv/aicollab/collaboration/infrastructure/mq/FeedFanoutConsumer.java:12`（`feed-fanout` 消费组）、
+        `:14`（ZADD 覆盖写幂等）、`:30`。
+    - **实测证据**：E7 扇出 200 事件，分页 **8 页、200 条，重复 0、遗漏 0**（`expectedEventIds=200`、`missingFromFeed=0`、`unexpectedInFeed=0`）。
+
+13. **未读计数以 Redis 为准，丢了怎么办？**
+    - **结论**：**Redis 是热路径的读缓存，数据库 `project_unread_counter` 才是真相源**。
+      Redis 里每个项目一个 Hash（`ai-collab:unread:{projectId}`），成员 → 计数 + 版本号。
+    - **丢了怎么办（回刷）**：恢复任务把**数据库计数按版本号 CAS 写回 Redis**——
+      之所以要带版本号，是因为回刷期间消费侧可能正在写新值，
+      **CAS 能保证"不会把新值改旧"**（旧版本号的回刷被拒），所以回刷是幂等且无损的。
+    - **代码位置**：
+      - Redis 结构：`ai-collab-backend/src/main/java/com/shitulelv/aicollab/collaboration/infrastructure/redis/UnreadCounterRedisStore.java:13`（Hash 缓存说明）、
+        `:15`（键 `ai-collab:unread:{projectId}`）、`:29`（类）、`:88`（`multiGet`）、`:107`（成员移除时清理）。
+      - 回刷：`ai-collab-backend/src/main/java/com/shitulelv/aicollab/collaboration/application/service/CollaborationRecoveryJob.java:32`
+        （把 `project_unread_counter` 的计数按版本号 CAS 写回 Redis）、`:37`（动态流用 ZADD 覆盖写幂等、未读用版本号 CAS 幂等且不会把新值改旧）、`:132`（回刷方法）。
+      - 写回：`ai-collab-backend/src/main/java/com/shitulelv/aicollab/collaboration/application/service/UnreadCounterService.java:91`（`publishToCache`：把数据库里的计数写回 Redis）。
+    - **实测证据**：E8 注入事件回查后未读计数 **51 行**；P6 页面验收：成员项目未读 1 → 点"标为已读" → 0（数据库计数 0、版本递增）。
+
+14. **Redisson 看门狗原理？主从切换丢锁的后果和兜底？**
+    - **看门狗原理**：Redisson 的分布式锁在 `tryLock(waitTime, leaseTime)` 中若把 `leaseTime` 置为 **-1**，
+      就**不设固定过期时间**，改由 Redisson 的看门狗线程**周期性续期**（默认每 leaseTime/3 续一次），
+      这样业务执行多久锁都不会自然过期；只有持锁进程崩溃、续期停止，锁才在超时后被自动释放。
+    - **主从切换丢锁的后果**：Redis 主从是**异步复制**的。持锁客户端连的是原主，
+      此时主发生故障切换，新主可能**还没复制到这条锁**——锁在新主上根本不存在，
+      于是**两个实例同时认为自己持有锁**。后果是**两个实例同时重建同一个缓存**。
+    - **为什么这个后果可接受**：看板缓存的重建是**幂等**的（同样的输入算出同样的值），
+      最多是**多回源一次**，不会写坏业务数据。所以项目**接受丢锁**，用 epoch fencing 那一层去防更严重的"两次业务执行"。
+      同时显式说明"为什么不用 SETNX + 看门狗"：跨进程互斥的复杂度与故障面不匹配其收益。
+    - **代码位置**：`ai-collab-backend/src/main/java/com/shitulelv/aicollab/project/application/service/DashboardCacheService.java`
+      （`:77`、`:575` 论述"SETNX + 看门狗 + 崩溃释放"的复杂度与故障面不匹配收益、
+        `:109` 类、`:119` 三档互斥强度 `REDISSON`（默认，生产）/ `IN_PROCESS` / `NONE`、
+        `:165` `logicalExpireAtMillis` 逻辑过期、`:473` 过期判定、`:657` 跨实例互斥重建、
+        `:689` 注释说明 `tryLock(waitTime, leaseTime)` 且 `leaseTime = -1` 启用看门狗、
+        `:712` `lock.tryLock(waitMillis, -1L, TimeUnit.MILLISECONDS)`、`:722` 释放失败时等看门狗超时）。
+    - **实测证据**：E6 双实例 200 并发打热 key——回源次数 **none 2 / in-process 2 / redisson 1**，
+      P99 501.83ms / 504.04ms / 574.51ms，三档成功请求均 **200/200**；Redisson 档跨实例只回源 **1** 次。
+
+15. **做减法：为什么删除 shadow 和 mode 开关？删之前怎么确认没有回归？**
+    - **为什么删**：
+      ① **一份能力一个负责方**：§0 的原则是"每个能力只有一个负责方、一条主路径"。
+         `RERANK_MODE=java|shadow|python`、`DECIDE_MODE`、`PLANNING_DRAFT_MODE` 允许多条路径同时存在，
+         于是"线上到底走的哪条"**无法从代码或配置断言**，排障成本极高——历史故障正是"探针用宽松形状判定通过、真实规划却失败"这类。
+      ② **shadow 的双跑成本是实打实的**：每次推理翻倍模型调用与延迟，换来的是一份**没人看**的对比数据。
+      ③ **开关是永久负债**：删了以后要证明"没有人在用"很难，保留着就永远要维护两条路径、两套提示词、两份契约测试。
+      ④ **保留总开关、删除模式开关**：运维紧急关闭只需要 `CHAT_ENABLED` / `AGENT_ENABLED` / `EMBEDDING_ENABLED` /
+         `PLANNING_ENABLED` / `MQ_ENABLED` 五个总闸，不需要"切回旧实现"。
+    - **删之前怎么确认没有回归**——**四道关**，本轮 P7 就是按这个顺序做的：
+      ① **运行期零引用**（`rg`）：先证明被删对象在 `src/main` 与 Python worker 里**没有任何运行时 SQL / bean / 配置引用**，
+         只剩注释和测试；本轮据此判定 `document_chunk`、`embedding_index_generation/document`、
+         `project_embedding_config` 等 19 张表可删。
+      ② **黑名单守卫**：`ai-collab-deploy/scripts/staging-compose-contract.mjs:154`（另有 `ai-collab-deploy/scripts/prod-compose-contract.mjs:74`、`ai-collab-deploy/scripts/local-compose-contract.mjs:85`）
+         的 `removedKey` 正则**禁止**这些变量再出现在 compose 里；`ai-collab-deploy/scripts/generate_staging_env.py:26-28` 生成环境文件时主动剔除它们。
+      ③ **反向断言**：`ai-collab-backend/src/test/java/com/shitulelv/aicollab/deployment/DefaultOffConfigurationContractTest.java:42-47`
+         断言配置里**不得出现** `RERANK_MODE` / `DECIDE_MODE` / `PLANNING_DRAFT_MODE` / `INTERNAL_AI_TOKEN_MODE`。
+         （注意：这些名字在仓库里仍能搜到，但只在**黑名单与反向断言**里——不是"开关还在"。）
+      ④ **迁移演练 + 全量门禁**：在**隔离库**先做"备份 → 恢复 → 迁移演练"，确认 V1→V111 全链可顺序应用、
+         废弃表全部消失、业务表与引用身份完好；再跑全量 `mvnw verify` + Python pytest + 前端 lint/typecheck/test/build。
+    - **P7 本轮实际删了什么**：
+      - 旧 Java 推理入口：`TaskPlanGenerationOrchestrator`（1704 行 Java 侧规划生成/修复/反思）、`TaskPlanModelClient`、
+        `PlanningToolLoop`、`PlanningFallbackConfiguration`、`PlanningModelConfigurationStore`、`PlanningPromptPolicy`、
+        `OpenAiCompatibleChatModelGateway`、`DetailBatchPlanner`、`AgentTracing`、`ProjectEmbeddingController` / `ProjectEmbeddingConfigRepository`；
+        规划 schema 契约迁到 `ai-collab-backend/src/main/java/com/shitulelv/aicollab/planning/domain/PlanningSchemaTemplates.java`，
+        能力探针与规划回调共用同一份。
+      - 废弃表：`ai-collab-backend/src/main/resources/db/migration/V111__p7_drop_deprecated_tables.sql`
+        （`:16` 删 `system_embedding_config.generation_id` 列、`:20` 删 `document_chunk`、`:56` 删 `idempotency_record`，共 **19 张**）。
+      - 守护用例：`ai-collab-backend/src/test/java/com/shitulelv/aicollab/deployment/V111DeprecatedTablesMigrationPostgresTest.java`
+        （同时断言 19 张废弃表已消失、14 张业务表仍在）。
+    - **实测证据**：隔离库演练——19 张废弃表全部消失，14 张业务表保留，`knowledge_citation` 行与引用身份
+      （`document_id` / `chunk_no` / `content_hash`）完好，**V1→V111 全链在全新库可顺序应用**。
 ## 18. 风险与停止条件
 
 - **E2 不达标**：39 题保留率低于 52/54 时，停在 P2 排查，不进入 P3。

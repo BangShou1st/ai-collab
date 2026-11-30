@@ -6,6 +6,7 @@ import com.shitulelv.aicollab.planning.domain.PlanMilestone;
 import com.shitulelv.aicollab.planning.domain.PlanTask;
 import com.shitulelv.aicollab.planning.domain.SkeletonModelOutput;
 import com.shitulelv.aicollab.planning.domain.TaskPlanDraft;
+import com.shitulelv.aicollab.planning.domain.PlanningSchemaTemplates;
 import org.springframework.stereotype.Component;
 
 import java.util.List;
@@ -13,7 +14,7 @@ import java.util.List;
 /**
  * 规划结构化输出的唯一对外契约门面。
  *
- * <p>生产生成链路（{@link TaskPlanGenerationOrchestrator}）与能力探针
+ * <p>生产生成链路（Python worker）与能力探针
  * （{@code AiCapabilityProbeService}）都必须经由这里取 schema 与做解析，
  * 这样"探针通过"才等价于"真实规划该模型可用"。任何一方复制一份 schema 或
  * 放宽解析规则，都会让探针重新失去鉴别力——这正是线上出现过的真实故障：
@@ -33,10 +34,10 @@ public class PlanningJsonContract {
     /**
      * 骨架阶段的生产 schema（与真实规划完全一致，含长度上限与最小/最大条目数）。
      *
-     * @param maxTaskCount 规划允许的最大任务数，与 {@code TaskPlanGenerationOrchestrator} 同口径
+     * @param maxTaskCount 规划允许的最大任务数，与 {@code PlanningSchemaTemplates} 同口径
      */
     public String skeletonSchema(int maxTaskCount) {
-        return TaskPlanGenerationOrchestrator.skeletonSchema(maxTaskCount);
+        return PlanningSchemaTemplates.skeletonSchema(maxTaskCount);
     }
 
     /**
@@ -61,7 +62,7 @@ public class PlanningJsonContract {
     public String detailSchema(List<PlanMilestone> milestones, List<PlanTask> tasks) {
         TaskPlanDraft skeleton = new TaskPlanDraft("探针摘要", List.of(), List.of(),
                 milestones, tasks, List.of());
-        return TaskPlanGenerationOrchestrator.detailSchema(skeleton, milestones, tasks);
+        return PlanningSchemaTemplates.detailSchema(skeleton, milestones, tasks);
     }
 
     /**
@@ -100,8 +101,7 @@ public class PlanningJsonContract {
      * 校验细节输出与骨架的 key 一一对应。
      *
      * <p>这一条是探针曾经最大的盲区：只做 {@code parseDetail} 会放行一个真实规划必然失败的模型。
-     * 真实规划在合并细节时走 {@code TaskPlanGenerationOrchestrator.mergeDetailIntoSkeleton}，
-     * 它会拒绝重复 key、未知 key 与缺失 key（{@code DETAIL_DUPLICATE_MILESTONE_KEY}、
+     * 真实规划在合并细节时会拒绝重复 key、未知 key 与缺失 key（{@code DETAIL_DUPLICATE_MILESTONE_KEY}、
      * {@code DETAIL_UNKNOWN_MILESTONE_KEY}、{@code DETAIL_MISSING_MILESTONE_KEY} 等），
      * 任何一条不满足都会让整个规划在 DETAIL 阶段失败。
      * 探针若不校验这层，就会出现"探针通过、真实规划失败"的假阳性。</p>
@@ -147,8 +147,7 @@ public class PlanningJsonContract {
      * 探针必须用同一种修复方式，否则探针的稳定性会低于真实规划，
      * 表现为"探针偶发失败、真实规划却成功"（误报）。</p>
      *
-     * <p>原始输出以 base64 承载，避免不可信内容破坏提示词结构
-     * （与生产 {@code TaskPlanGenerationOrchestrator.repairPrompt} 一致）。</p>
+     * <p>原始输出以 base64 承载，避免不可信内容破坏提示词结构。</p>
      */
     public String repairPrompt(String raw, String schema, String stage,
                                String category, String jsonPath, List<String> validationCodes) {

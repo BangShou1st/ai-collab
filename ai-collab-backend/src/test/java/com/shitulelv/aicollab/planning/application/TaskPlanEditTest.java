@@ -50,8 +50,8 @@ class TaskPlanEditTest {
 
     @BeforeEach
     void setUp() {
-        service = new TaskPlanCommandService(access, repository, null, validator, jdbc,
-                null, null, null, normalizer, outcomeDecider, commitService, null, null, null, null, null,
+        service = new TaskPlanCommandService(access, repository, validator, jdbc,
+                null, null, null, normalizer, outcomeDecider, commitService, null, null, null, null,
                 new TaskPlanActionPolicy());
         lenient().when(repository.validationContext(any())).thenReturn(validationContext(Set.of()));
         lenient().when(validator.assess(any(), any(),
@@ -223,8 +223,8 @@ class TaskPlanEditTest {
     @Test
     void manualSaveChecksExistingProjectTitles() {
         TaskPlanCommandService realValidatorService = new TaskPlanCommandService(
-                access, repository, null, new TaskPlanDraftValidator(), jdbc,
-                null, null, null, normalizer, outcomeDecider, commitService, null, null, null, null, null,
+                access, repository, new TaskPlanDraftValidator(), jdbc,
+                null, null, null, normalizer, outcomeDecider, commitService, null, null, null, null,
                 new TaskPlanActionPolicy());
         when(repository.require(projectId, planId)).thenReturn(readyPlan());
         when(repository.requireVersion(projectId, planId, versionId)).thenReturn(baseVersion());
@@ -258,8 +258,8 @@ class TaskPlanEditTest {
     @Test
     void restoreChecksExistingProjectTitles() {
         TaskPlanCommandService realValidatorService = new TaskPlanCommandService(
-                access, repository, null, new TaskPlanDraftValidator(), jdbc,
-                null, null, null, normalizer, outcomeDecider, commitService, null, null, null, null, null,
+                access, repository, new TaskPlanDraftValidator(), jdbc,
+                null, null, null, normalizer, outcomeDecider, commitService, null, null, null, null,
                 new TaskPlanActionPolicy());
         when(repository.require(projectId, planId)).thenReturn(readyPlan());
         when(repository.requireVersion(projectId, planId, versionId)).thenReturn(baseVersion());

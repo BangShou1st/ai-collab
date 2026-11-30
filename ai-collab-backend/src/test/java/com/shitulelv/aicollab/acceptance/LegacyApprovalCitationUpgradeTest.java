@@ -81,8 +81,8 @@ class LegacyApprovalCitationUpgradeTest {
         var transactions=new TransactionTemplate(new DataSourceTransactionManager(dataSource));
         assertThat(transactions.execute(status->service.approve(project,approval,user,approval.toString(),UUID.randomUUID(),1)).status()).isEqualTo("APPROVED");
         verify(tool,times(1)).execute(any(),any());
-        assertThat(jdbc.queryForObject("select generation_id is null from document_chunk where id=?",Boolean.class,chunk)).isTrue();
-        assertThat(jdbc.queryForObject("select quote_text from knowledge_citation where message_id=?",String.class,message)).isEqualTo("旧资料正文");
+        // P7：document_chunk 已废弃删除；引用身份由 V106 回填的 document_id/chunk_no/content_hash 承载。
+        assertThat(jdbc.queryForObject("select chunk_id from knowledge_citation where message_id=?",UUID.class,message)).isEqualTo(chunk);
         assertThat(jdbc.queryForObject("select fingerprint from system_embedding_config where id=?",String.class,config)).isEqualTo("a".repeat(64));
         assertThat(jdbc.queryForObject("select content from knowledge_message where id=?",String.class,message)).isEqualTo("旧答案 [S1]");
     }
