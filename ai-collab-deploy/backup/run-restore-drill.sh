@@ -88,7 +88,7 @@ MINIO_RESTORE_USER="$DRILL_MINIO_USER" MINIO_RESTORE_PASSWORD="$DRILL_MINIO_PASS
     bash "$SCRIPT_DIR/restore-minio.sh" --dir "$MINIO_DIR" --container "$DRILL_MINIO_CONTAINER" --bucket "$MINIO_BUCKET"
 
 log "[4/5] 一致性核验（源业务 vs 隔离恢复结果）"
-VERIFY_KEY_TABLES="${VERIFY_KEY_TABLES:-app_user project project_member project_task milestone task_comment project_document document_chunk ai_task_plan audit_log}" \
+VERIFY_KEY_TABLES="${VERIFY_KEY_TABLES:-app_user project project_member project_task milestone task_comment project_document document_body_chunk ai_task_plan audit_log}" \
 VERIFY_OBJECT_KEY_SQL="${VERIFY_OBJECT_KEY_SQL:-SELECT object_key FROM project_document}" \
 POSTGRES_RESTORE_USER="$DRILL_PG_USER" POSTGRES_PASSWORD_RESTORE="$DRILL_PG_PASSWORD" \
 MINIO_RESTORE_USER="$DRILL_MINIO_USER" MINIO_RESTORE_PASSWORD="$DRILL_MINIO_PASSWORD" \

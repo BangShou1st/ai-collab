@@ -48,6 +48,14 @@ public class AgentApprovalService {
     private final AgentEventService events;
     private final AgentHistoryVisibilityService visibility;
     private final AgentApprovalPolicy policy = new AgentApprovalPolicy();
+    /** P4 审批后重排队 + 派发（契约 §5.4）；字段注入保持构造器形状（部分单测直接 new）。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.shitulelv.aicollab.agent.application.internal.AgentRunInternalService runInternal;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private org.springframework.context.ApplicationEventPublisher dispatchPublisher;
+    /** 工具账本收口（与审批同一事务；字段注入保持构造器形状）。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.shitulelv.aicollab.agent.application.internal.AgentInvocationLedger invocationLedger;
 
     public AgentApprovalService(
             AgentApprovalRepository approvals, AgentToolRegistry tools,
@@ -70,7 +78,9 @@ public class AgentApprovalService {
     public AgentProposalOutcome proposeOrRevise(
             AgentRunView run, ModelTurnResult turn, ModelToolCall call,
             AgentToolContext context, ApprovalWriteAgentTool tool) {
-        UUID invocationId = null;
+        // P4：审批账本行由 tool-invocations 端点以 invocationId 预订，提案必须绑定同一行，
+        // 审批执行/拒绝时才能按 proposal_id 收口（否则 PENDING 永久阻塞 SUCCEEDED）。
+        UUID invocationId = context.invocationId();
         if (invocationJdbc != null) {
             com.shitulelv.aicollab.agent.infrastructure.repository.AgentLeaseScope.verify(invocationJdbc, run.projectId(), run.id(), false);
             // 提案受理边界与暂停意图串行化（运行行锁已由租约校验取得）：
@@ -81,7 +91,7 @@ public class AgentApprovalService {
             }
             var invocations = invocationJdbc.queryForList("""
                     SELECT invocation_id,proposal_id,proposal_operation,arguments_json::text AS arguments,tool_name
-                    FROM agent_tool_invocation WHERE run_id=? AND tool_call_id=?
+                    FROM agent_tool_invocation WHERE run_id=? AND tool_call_id=? AND status='PENDING'
                       AND turn_sequence=(SELECT max(sequence_no) FROM agent_step WHERE run_id=? AND type='MODEL_TURN') FOR UPDATE
                     """, run.id(), call.id(), run.id());
             if (!invocations.isEmpty()) {
@@ -90,7 +100,9 @@ public class AgentApprovalService {
                     if (!call.name().equals(invocation.get("tool_name")) || !call.arguments().equals(json.readTree((String)invocation.get("arguments"))))
                         throw new BusinessException(ErrorCode.AGENT_APPROVAL_CONFLICT, "调用身份与参数冲突");
                 } catch (com.fasterxml.jackson.core.JsonProcessingException e) { throw new IllegalStateException(e); }
-                invocationId = (UUID)invocation.get("invocation_id");
+                if (invocation.get("invocation_id") != null) {
+                    invocationId = (UUID) invocation.get("invocation_id");
+                }
                 if (invocation.get("proposal_id") != null) {
                     AgentApprovalView known = approvals.find(run.projectId(), (UUID)invocation.get("proposal_id")).orElseThrow();
                     return new AgentProposalOutcome(known, AgentProposalOutcome.Operation.valueOf((String)invocation.get("proposal_operation")),
@@ -379,9 +391,19 @@ public class AgentApprovalService {
         AgentToolResult result = writeTool.execute(toolCtx, approval.arguments());
         AgentApprovalView resolved = approvals.approve(
                 approval, approverId, idempotencyKey, json.valueToTree(result));
+        // 账本收口与业务写同一事务：恢复重发的同一 invocationId 回放业务结果，
+        // 且终态收口的"无 PENDING 调用"门禁不会被这条已批准的提案永久挡住。
+        if (invocationLedger != null) {
+            invocationLedger.settleProposal(approval.runId(), approvalId, "SUCCEEDED",
+                    json.valueToTree(result));
+        }
         events.append(projectId, approval.runId(), AgentEventType.APPROVAL_APPROVED,
                 json.createObjectNode().put("approvalId", approvalId.toString()));
-        // 审批解耦：不再 requeue Run
+        // P4 契约 §5.4：审批通过 → 写执行完成 → run 重排队（epoch+1）+ 派发，
+        // Python 用 Command(resume=审批结果) 从 checkpoint 续跑。已终态运行不重排队
+        // （状态机不允许，requeueForDispatch 条件更新自然拒绝）。
+        requeueWaitingRun(projectId, approval.runId(), resolved.id(), "APPROVED",
+                json.valueToTree(result), null);
         return resolved;
     }
 
@@ -413,9 +435,45 @@ public class AgentApprovalService {
         requireResolvable(approval, nonce);
         AgentApprovalView resolved = approvals.reject(
                 approval, approverId, idempotencyKey, reason == null ? "" : reason.trim());
+        if (invocationLedger != null) {
+            invocationLedger.settleProposal(approval.runId(), approvalId, "REJECTED",
+                    json.createObjectNode()
+                            .put("status", "REJECTED")
+                            .put("reason", resolved.rejectionReason()));
+        }
         events.append(projectId, approval.runId(), AgentEventType.APPROVAL_REJECTED,
                 json.createObjectNode().put("approvalId", approvalId.toString()));
+        // P4 契约 §5.4：拒绝同样重排队续跑，Python 收到 REJECTED 继续推理。
+        requeueWaitingRun(projectId, approval.runId(), resolved.id(), "REJECTED", null,
+                resolved.rejectionReason());
         return resolved;
+    }
+
+    /**
+     * P4：WAITING_FOR_APPROVAL 运行重排队并派发（AFTER_COMMIT XADD）。
+     * 写入 pending_resume（契约 §3.5 pendingResume）；run 非 WAITING（已取消/终态）时静默跳过。
+     */
+    private void requeueWaitingRun(UUID projectId, UUID runId, UUID approvalId,
+            String proposalStatus, JsonNode proposalResult, String rejectionReason) {
+        if (runInternal == null || dispatchPublisher == null) {
+            return;
+        }
+        var pendingResume = json.createObjectNode();
+        pendingResume.put("kind", "APPROVAL");
+        pendingResume.put("proposalId", approvalId.toString());
+        pendingResume.put("proposalStatus", proposalStatus);
+        if (proposalResult != null) {
+            pendingResume.set("proposalResult", proposalResult);
+        }
+        if (rejectionReason != null) {
+            pendingResume.put("rejectionReason", rejectionReason);
+        }
+        var requeued = runInternal.requeueForDispatch(projectId, runId,
+                com.shitulelv.aicollab.agent.domain.model.AgentRunStatus.WAITING_FOR_APPROVAL,
+                pendingResume);
+        requeued.ifPresent(value -> dispatchPublisher.publishEvent(
+                new com.shitulelv.aicollab.agent.job.AgentRunQueuedEvent(
+                        projectId, runId, value.epoch(), value.requesterId())));
     }
 
     private AgentApprovalView requireLocked(UUID projectId, UUID approvalId) {

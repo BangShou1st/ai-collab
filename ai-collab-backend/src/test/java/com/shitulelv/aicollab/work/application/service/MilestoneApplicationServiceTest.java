@@ -1,5 +1,6 @@
 package com.shitulelv.aicollab.work.application.service;
 
+import com.shitulelv.aicollab.collaboration.ProjectEventPublisherTestSupport;
 import com.shitulelv.aicollab.common.exception.BusinessException;
 import com.shitulelv.aicollab.common.exception.ErrorCode;
 import com.shitulelv.aicollab.project.application.service.AuditService;
@@ -51,7 +52,8 @@ class MilestoneApplicationServiceTest {
         projectDates = mock(ProjectDateRangePolicy.class);
         service = new MilestoneApplicationService(
                 access, permissions, milestones, audit, projectDates,
-                mock(DashboardCacheService.class));
+                mock(DashboardCacheService.class),
+                ProjectEventPublisherTestSupport.publisher());
         when(access.requireMember(projectId, userId)).thenReturn(ProjectRole.ADMIN);
     }
 

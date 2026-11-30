@@ -21,6 +21,20 @@ import static org.assertj.core.api.Assertions.*;
 @Testcontainers
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class AgentObservabilityPostgresTest {
+    /** V67 时 agent_tool_invocation 的全部列（跨迁移无损断言只覆盖这些列）。 */
+    private static final String LEGACY_COLUMNS_MD5 = """
+            SELECT md5(jsonb_agg(jsonb_build_object(
+                'run_id',i.run_id,'turn_sequence',i.turn_sequence,'ordinal',i.ordinal,
+                'invocation_id',i.invocation_id,'tool_call_id',i.tool_call_id,
+                'tool_name',i.tool_name,'arguments_json',i.arguments_json,
+                'status',i.status,'result_json',i.result_json,'proposal_id',i.proposal_id,
+                'proposal_operation',i.proposal_operation,
+                'created_at',i.created_at,'updated_at',i.updated_at,'source_mode',i.source_mode,
+                'dispatch_started_at',i.dispatch_started_at,
+                'dispatch_claim_version',i.dispatch_claim_version,
+                'execution_safety',i.execution_safety) ORDER BY i.ordinal)::text)
+            FROM agent_tool_invocation i
+            """;
     @Container static final PostgreSQLContainer<?> DB=new PostgreSQLContainer<>("pgvector/pgvector:pg17");
     static JdbcTemplate jdbc;
     static TransactionTemplate tx;
@@ -50,7 +64,7 @@ class AgentObservabilityPostgresTest {
                 CASE WHEN n=1 THEN 1 ELSE NULL END,CASE WHEN n=1 THEN 'UNCONFIRMABLE_SIDE_EFFECT' ELSE NULL END,
                 now()-interval '5 minutes' FROM generate_series(1,30000) n
             """,run.id());
-        before=jdbc.queryForObject("SELECT md5(jsonb_agg(to_jsonb(i) ORDER BY ordinal)::text) FROM agent_tool_invocation i",String.class);
+        before=jdbc.queryForObject(LEGACY_COLUMNS_MD5,String.class);
         Flyway.configure().dataSource(ds).load().migrate();
     }
     static AgentRunView run() {
@@ -65,7 +79,9 @@ class AgentObservabilityPostgresTest {
         return repository.findRun(project,run.id()).orElseThrow();
     }
     @Test @Order(1) void i01UpgradePreservesEveryExistingRowAndUsesPartialIndex() throws Exception {
-        assertThat(jdbc.queryForObject("SELECT md5(jsonb_agg(to_jsonb(i) ORDER BY ordinal)::text) FROM agent_tool_invocation i",String.class)).isEqualTo(before);
+        // 只比对 V67 已存在的列：后续迁移新增列（如 V108 reservation_epoch）不应被
+        // 误判为"存量行被改写"，否则每个纯增量迁移都会撞红这条无损断言。
+        assertThat(jdbc.queryForObject(LEGACY_COLUMNS_MD5,String.class)).isEqualTo(before);
         assertThat(jdbc.queryForObject("SELECT indexdef FROM pg_indexes WHERE indexname='idx_agent_tool_invocation_unknown_age'",String.class))
                 .contains("COALESCE(dispatch_started_at, updated_at)","UNKNOWN");
         jdbc.execute("ANALYZE agent_tool_invocation");

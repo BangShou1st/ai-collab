@@ -5,6 +5,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.micrometer.core.instrument.MeterRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.redisson.api.RLock;
+import org.redisson.api.RedissonClient;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -23,6 +25,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
@@ -97,12 +100,46 @@ import java.util.function.Supplier;
  *
  * <p>指标（Micrometer，低基数标签）：{@code dashboard.cache.operations} 的 {@code result}
  * 标签取值 {@code hit|miss}（Redis 层读写）、{@code fill|empty_fill}（回填真值/空标记）、
+ * {@code source_load}（实际回源数据库的次数，E6 的回源次数口径）、
  * {@code empty_hit}（空标记命中，未查库）、{@code stale}（逻辑过期返回旧值）、
  * {@code rebuild}（触发异步重建）、{@code evict|error|open|half_open|skip|recover}（失效与熔断），
  * 不携带 projectId/userId。</p>
  */
 @Service
 public class DashboardCacheService {
+
+    /** 跨实例互斥重建的锁键前缀。 */
+    static final String REBUILD_LOCK_PREFIX = "aicollab:lock:dashboard:rebuild:";
+
+    /**
+     * 跨实例互斥强度。
+     *
+     * <p>三档是<b>同一互斥语义的三档强度</b>，不是功能模式开关：</p>
+     * <ul>
+     *   <li>{@code REDISSON}（默认，生产）：进程内单飞 + Redisson 跨实例互斥；</li>
+     *   <li>{@code IN_PROCESS}：仅进程内单飞（E6 对照组）；</li>
+     *   <li>{@code NONE}：无互斥（E6 对照组）。</li>
+     * </ul>
+     */
+    enum RebuildMutex {
+        REDISSON, IN_PROCESS, NONE;
+
+        static RebuildMutex parse(String value) {
+            if (value == null) {
+                return REDISSON;
+            }
+            return switch (value.trim().toUpperCase(java.util.Locale.ROOT)) {
+                case "NONE" -> NONE;
+                case "IN_PROCESS", "IN-PROCESS", "INPROCESS" -> IN_PROCESS;
+                default -> REDISSON;
+            };
+        }
+    }
+
+    /** 跨实例锁句柄；释放语义与具体实现无关。 */
+    interface CrossInstanceLock {
+        void release();
+    }
 
     private static final Logger log = LoggerFactory.getLogger(DashboardCacheService.class);
 
@@ -166,6 +203,12 @@ public class DashboardCacheService {
             new AtomicReference<>(new BreakerSnapshot(BreakerState.CLOSED, System.nanoTime()));
     /** 同 key 单飞注册表：冷 miss 回源与逻辑过期异步重建共用。 */
     private final ConcurrentHashMap<String, InFlight> inFlightLoads = new ConcurrentHashMap<>();
+    /** 跨实例互斥重建用的 Redisson 客户端；未装配时跨实例互斥自动降级为进程内单飞。 */
+    private final ObjectProvider<RedissonClient> redissonProvider;
+    /** 跨实例互斥强度：REDISSON = 进程内单飞 + Redisson；IN_PROCESS = 仅进程内单飞；NONE = 无互斥。 */
+    private final RebuildMutex mutexMode;
+    /** 冷 miss 路径等待跨实例互斥锁的最长时间（毫秒）。 */
+    private final long mutexWaitMillis;
 
     @org.springframework.beans.factory.annotation.Autowired
     public DashboardCacheService(
@@ -175,11 +218,28 @@ public class DashboardCacheService {
             @Value("${dashboard.cache.enabled:true}") boolean enabled,
             @Value("${dashboard.cache.ttl-seconds:90}") long ttlSeconds,
             @Value("${dashboard.cache.null-ttl-seconds:60}") long nullTtlSeconds,
-            @Value("${dashboard.cache.failure-cooldown:30s}") Duration failureCooldown) {
+            @Value("${dashboard.cache.failure-cooldown:30s}") Duration failureCooldown,
+            ObjectProvider<RedissonClient> redissonProvider,
+            @Value("${dashboard.cache.rebuild-mutex:redisson}") String rebuildMutex,
+            @Value("${dashboard.cache.rebuild-lock-wait-ms:2000}") long rebuildLockWaitMs) {
         this(redisTemplateProvider, objectMapper, meterRegistry, enabled, ttlSeconds, nullTtlSeconds,
-                failureCooldown, Clock.systemUTC(), Executors.newVirtualThreadPerTaskExecutor());
+                failureCooldown, Clock.systemUTC(), Executors.newVirtualThreadPerTaskExecutor(),
+                redissonProvider, rebuildMutex, rebuildLockWaitMs);
     }
 
+    /** 测试与压测专用构造器：不启用跨实例互斥（等价于 {@code in-process} 档）。 */
+    DashboardCacheService(
+            ObjectProvider<StringRedisTemplate> redisTemplateProvider,
+            ObjectMapper objectMapper,
+            MeterRegistry meterRegistry,
+            boolean enabled,
+            long ttlSeconds,
+            long nullTtlSeconds,
+            Duration failureCooldown) {
+        this(redisTemplateProvider, objectMapper, meterRegistry, enabled, ttlSeconds, nullTtlSeconds,
+                failureCooldown, Clock.systemUTC(), Executors.newVirtualThreadPerTaskExecutor(),
+                null, RebuildMutex.IN_PROCESS.name(), 2000L);
+    }
     /** 测试专用构造器：注入可控时钟与重建执行器，便于确定性地验证逻辑过期与异步重建。 */
     DashboardCacheService(
             ObjectProvider<StringRedisTemplate> redisTemplateProvider,
@@ -191,6 +251,24 @@ public class DashboardCacheService {
             Duration failureCooldown,
             Clock clock,
             Executor rebuildExecutor) {
+        this(redisTemplateProvider, objectMapper, meterRegistry, enabled, ttlSeconds, nullTtlSeconds,
+                failureCooldown, clock, rebuildExecutor, null, RebuildMutex.IN_PROCESS.name(), 2000L);
+    }
+
+    /** 测试与压测专用构造器：可显式指定跨实例互斥强度与 Redisson 客户端。 */
+    DashboardCacheService(
+            ObjectProvider<StringRedisTemplate> redisTemplateProvider,
+            ObjectMapper objectMapper,
+            MeterRegistry meterRegistry,
+            boolean enabled,
+            long ttlSeconds,
+            long nullTtlSeconds,
+            Duration failureCooldown,
+            Clock clock,
+            Executor rebuildExecutor,
+            ObjectProvider<RedissonClient> redissonProvider,
+            String rebuildMutex,
+            long rebuildLockWaitMs) {
         this.redisTemplateProvider = redisTemplateProvider;
         this.objectMapper = objectMapper;
         this.meterRegistry = meterRegistry;
@@ -201,6 +279,12 @@ public class DashboardCacheService {
         this.breakerCooldownNanos = Math.max(100_000_000L, failureCooldown.toNanos());
         this.clock = clock;
         this.rebuildExecutor = rebuildExecutor;
+        this.redissonProvider = redissonProvider;
+        this.mutexMode = RebuildMutex.parse(rebuildMutex);
+        this.mutexWaitMillis = Math.max(0L, rebuildLockWaitMs);
+        // 打印生效档位：压测脚本据此确认「重启后档位真的生效」（而不是旧实例残留）
+        log.info("看板缓存互斥档位 rebuild-mutex={}（跨实例锁键前缀 {}）",
+                this.mutexMode, REBUILD_LOCK_PREFIX);
     }
 
     /** 读取任务状态统计，未命中时经同 key 互斥回源。统计查询始终返回一行。 */
@@ -215,7 +299,11 @@ public class DashboardCacheService {
         if (isLogicallyExpired(envelope)) {
             // 防击穿：立即返回旧值，重建交给异步单飞（同 key 只有一个重建在飞）
             record("stale");
-            triggerAsyncRebuild(key, loader, value -> storeStatsValue(key, value));
+            var stale = decodeStats(envelope, key);
+            if (stale != null) {
+                triggerAsyncRebuild(key, loader, value -> storeStatsValue(key, value), stale);
+                return stale;
+            }
         }
         var decoded = decodeStats(envelope, key);
         if (decoded != null) {
@@ -246,7 +334,11 @@ public class DashboardCacheService {
         }
         if (isLogicallyExpired(envelope)) {
             record("stale");
-            triggerAsyncRebuild(key, loader, value -> storeMilestonesValue(key, value));
+            var stale = decodeMilestones(envelope, key);
+            if (stale != null && !stale.isEmpty()) {
+                triggerAsyncRebuild(key, loader, value -> storeMilestonesValue(key, value), stale);
+                return stale;
+            }
         }
         var decoded = decodeMilestones(envelope, key);
         if (decoded != null && !decoded.isEmpty()) {
@@ -259,24 +351,62 @@ public class DashboardCacheService {
     /** 冷 miss / 负载损坏兜底：同 key 互斥回源并回填。 */
     private com.shitulelv.aicollab.project.application.view.DashboardTaskStatsView loadAndStoreStats(
             String key, Supplier<com.shitulelv.aicollab.project.application.view.DashboardTaskStatsView> loader) {
-        return singleFlight(key, () -> {
-            var loaded = loader.get();
-            storeStatsValue(key, loaded);
-            return loaded;
-        });
+        Supplier<com.shitulelv.aicollab.project.application.view.DashboardTaskStatsView> source =
+                () -> withCrossInstanceMutex(key,
+                        () -> probeStats(key),
+                        () -> {
+                            record("source_load");
+                            var loaded = loader.get();
+                            storeStatsValue(key, loaded);
+                            return loaded;
+                        });
+        if (mutexMode == RebuildMutex.NONE) {
+            // 「无互斥」档：既不做进程内单飞，也不做跨实例互斥 —— 每个请求各自回源
+            // （E6 的基线档，用来量化互斥本身省掉了多少次回源）。
+            return source.get();
+        }
+        return singleFlight(key, source);
     }
 
     /** 语义同 {@link #loadAndStoreStats}；loader 返回 null 时对调用方表现为空列表。 */
     private List<com.shitulelv.aicollab.project.application.view.DashboardMilestoneProgressView> loadAndStoreMilestones(
             String key,
             Supplier<List<com.shitulelv.aicollab.project.application.view.DashboardMilestoneProgressView>> loader) {
-        return singleFlight(key, () -> {
-            var loaded = loader.get();
-            storeMilestonesValue(key, loaded);
-            return loaded == null
-                    ? List.<com.shitulelv.aicollab.project.application.view.DashboardMilestoneProgressView>of()
-                    : loaded;
-        });
+        Supplier<List<com.shitulelv.aicollab.project.application.view.DashboardMilestoneProgressView>> source =
+                () -> withCrossInstanceMutex(key,
+                        () -> probeMilestones(key),
+                        () -> {
+                            record("source_load");
+                            var loaded = loader.get();
+                            storeMilestonesValue(key, loaded);
+                            return loaded == null
+                                    ? List.<com.shitulelv.aicollab.project.application.view.DashboardMilestoneProgressView>of()
+                                    : loaded;
+                        });
+        if (mutexMode == RebuildMutex.NONE) {
+            // 同上：「无互斥」档不做进程内单飞。
+            return source.get();
+        }
+        return singleFlight(key, source);
+    }
+
+    /** 读路径探针：命中且未损坏时返回缓存值，否则返回 null（表示需要回源）。 */
+    private com.shitulelv.aicollab.project.application.view.DashboardTaskStatsView probeStats(String key) {
+        CacheEnvelope envelope = readEnvelope(key);
+        if (envelope == null || envelope.nullMarker()) {
+            return null;
+        }
+        return decodeStats(envelope, key);
+    }
+
+    /** 读路径探针：命中且非空时返回缓存值，否则返回 null（表示需要回源）。 */
+    private List<com.shitulelv.aicollab.project.application.view.DashboardMilestoneProgressView> probeMilestones(String key) {
+        CacheEnvelope envelope = readEnvelope(key);
+        if (envelope == null || envelope.nullMarker()) {
+            return null;
+        }
+        var decoded = decodeMilestones(envelope, key);
+        return decoded == null || decoded.isEmpty() ? null : decoded;
     }
 
     /**
@@ -480,7 +610,7 @@ public class DashboardCacheService {
      * <p>异步重建是单飞槽位的拥有者：无论成功、失败还是执行器拒绝，都必须完成
      * {@code future} 并移除槽位，否则随后因写失效进入冷 miss 的线程会永久阻塞。</p>
      */
-    private <T> void triggerAsyncRebuild(String key, Supplier<T> loader, Consumer<T> storer) {
+    private <T> void triggerAsyncRebuild(String key, Supplier<T> loader, Consumer<T> storer, T staleValue) {
         InFlight flight = inFlightLoads.computeIfAbsent(key, k -> new InFlight());
         if (!flight.leaderClaimed.compareAndSet(false, true)) {
             return;
@@ -488,7 +618,18 @@ public class DashboardCacheService {
         record("rebuild");
         try {
             rebuildExecutor.execute(() -> {
+                CrossInstanceLock crossLock = null;
                 try {
+                    // 跨实例互斥：抢不到锁说明别的实例正在重建，本次不回源（避免重复查询）
+                    crossLock = tryAcquireCrossInstanceLock(key, 0L);
+                    if (crossLock == null) {
+                        record("rebuild_skipped");
+                        // 用旧值唤醒同槽位的等待者：读路径不因互斥而阻塞，也不丢结果
+                        flight.future.complete(staleValue);
+                        return;
+                    }
+                    // 重建同样是一次真实的数据库聚合查询，必须计入回源次数（只计一次）
+                    record("source_load");
                     T value = loader.get();
                     storer.accept(value);
                     flight.future.complete(value);
@@ -501,6 +642,7 @@ public class DashboardCacheService {
                     flight.future.completeExceptionally(rebuildError);
                     throw rebuildError;
                 } finally {
+                    releaseCrossInstanceLock(crossLock);
                     inFlightLoads.remove(key, flight);
                 }
             });
@@ -510,6 +652,93 @@ public class DashboardCacheService {
             inFlightLoads.remove(key, flight);
             log.debug("看板缓存异步重建任务提交失败，等待下次重建：key={}", key, rejected);
         }
+    }
+
+    // ---------- 跨实例互斥重建（Redisson） ----------
+
+    /**
+     * 冷 miss 路径的跨实例互斥回源。
+     *
+     * <p>拿到锁后先双检缓存：持锁期间别的实例可能已经回填，避免重复回源。
+     * 拿不到锁（别的实例正在回源且超过等待上限）时直接回源 —— 回源是只读聚合查询，
+     * 重复执行无害，优先保证可用性。</p>
+     */
+    private <T> T withCrossInstanceMutex(String key, Supplier<T> cachedProbe, Supplier<T> source) {
+        if (mutexMode != RebuildMutex.REDISSON) {
+            return source.get();
+        }
+        CrossInstanceLock lock = tryAcquireCrossInstanceLock(key, mutexWaitMillis);
+        if (lock == null) {
+            record("mutex_miss");
+            return source.get();
+        }
+        try {
+            T cached = cachedProbe.get();
+            if (cached != null) {
+                return cached;
+            }
+            return source.get();
+        } finally {
+            releaseCrossInstanceLock(lock);
+        }
+    }
+
+    /**
+     * 尝试获取跨实例重建锁。
+     *
+     * <p>Redisson {@code tryLock(waitTime, leaseTime)}：{@code leaseTime = -1} 启用看门狗续期，
+     * 实例崩溃后锁自动释放，不会留下死锁。Redisson 不可用时返回 null（降级为无跨实例互斥），
+     * 读路径仍然可用。</p>
+     *
+     * @return 锁句柄；null 表示没拿到（或 Redisson 不可用）
+     */
+    private CrossInstanceLock tryAcquireCrossInstanceLock(String key, long waitMillis) {
+        if (mutexMode != RebuildMutex.REDISSON) {
+            return () -> { };
+        }
+        // Redis 已判定不可用（熔断打开/冷却期）时不要再去抢 Redisson 锁：
+        // Redisson 客户端自带重试，会把停机期间的首次请求拖长到秒级，
+        // 与「熔断后请求内全部短路」的降级目标冲突。
+        if (!breakerAllows()) {
+            return null;
+        }
+        RedissonClient client = redissonProvider == null ? null : redissonProvider.getIfAvailable();
+        if (client == null) {
+            record("mutex_unavailable");
+            return null;
+        }
+        RLock lock = client.getLock(REBUILD_LOCK_PREFIX + key);
+        try {
+            boolean acquired = lock.tryLock(waitMillis, -1L, TimeUnit.MILLISECONDS);
+            if (!acquired) {
+                return null;
+            }
+            return () -> {
+                try {
+                    if (lock.isHeldByCurrentThread()) {
+                        lock.unlock();
+                    }
+                } catch (RuntimeException releaseFailure) {
+                    log.debug("看板缓存跨实例锁释放失败，等待看门狗超时：key={}", key, releaseFailure);
+                }
+            };
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return null;
+        } catch (RuntimeException lockFailure) {
+            // Redisson 故障：降级为无跨实例互斥，读路径仍可用
+            record("mutex_unavailable");
+            log.debug("看板缓存跨实例锁获取失败，降级为进程内互斥：key={}", key, lockFailure);
+            return null;
+        }
+    }
+
+    /** 释放跨实例重建锁（null 句柄时无操作）。 */
+    private void releaseCrossInstanceLock(CrossInstanceLock lock) {
+        if (lock == null) {
+            return;
+        }
+        lock.release();
     }
 
     // ---------- Redis 原语与熔断（沿用既有机制） ----------
@@ -631,3 +860,4 @@ public class DashboardCacheService {
         meterRegistry.counter(METRIC_NAME, "result", result).increment();
     }
 }
+

@@ -47,20 +47,8 @@ public final class InternalTokenIssuer {
     /** Java 内部端点要求的 audience。 */
     public static final String AUDIENCE_BACKEND = "backend";
 
-    /** rerank 能力 scope。 */
-    public static final String SCOPE_RERANK = "rerank";
-
-    /** 模型调用 scope。 */
-    public static final String SCOPE_MODEL_CALL = "model-call";
-
-    /** Agent 单轮决策 scope（W4 decide shadow）。 */
-    public static final String SCOPE_DECIDE = "decide";
-
     /** 查询规划 scope（W4 query plan）。 */
     public static final String SCOPE_PLAN = "plan";
-
-    /** Planning 草稿 scope（W5 planning draft）。 */
-    public static final String SCOPE_PLANNING = "planning";
 
     /** MCP Gateway 目录读取 scope。 */
     public static final String SCOPE_MCP_LIST = "mcp:list";
@@ -68,18 +56,50 @@ public final class InternalTokenIssuer {
     /** MCP Gateway 只读工具调用 scope（同时包含目录读取能力）。 */
     public static final String SCOPE_MCP_CALL = "mcp:call";
 
-    /** 模型调用方用户声明（用于 Python 回调 Java 时确定性解析模型归属）。 */
-    public static final String CLAIM_CALLER_USER_ID = "callerUserId";
+    /** P1 契约 §1：凭据租借 scope（{@code POST /internal/ai/credentials/lease}）。 */
+    public static final String SCOPE_CREDENTIALS_LEASE = "credentials:lease";
 
-    /** 模型调用所属项目声明（可选上下文）。 */
-    public static final String CLAIM_PROJECT_ID = "projectId";
+    /** P1 契约 §1：用量回报 scope（{@code POST /internal/ai/usage}）。 */
+    public static final String SCOPE_USAGE_REPORT = "usage:report";
+
+    /** P1 契约 §1：任务 scope 前缀，完整形如 {@code task:{taskId}}。 */
+    public static final String TASK_SCOPE_PREFIX = "task:";
+
+    /** P2 契约 §4.1：检索入站 scope（Java → Python {@code POST /v1/knowledge/search}）。 */
+    public static final String SCOPE_KNOWLEDGE_SEARCH = "knowledge:search";
+
+    /** P2 契约 §4.6：generation 管理 scope（Java → Python {@code /v1/index/generations/**}）。 */
+    public static final String SCOPE_INDEX_ADMIN = "index:admin";
+
+    /** P2 契约 §4.1/§4.3：索引任务读正文 scope 前缀，完整形如 {@code index:document:{docId}}。 */
+    public static final String INDEX_DOCUMENT_SCOPE_PREFIX = "index:document:";
+
+    /** P1 契约 §1：userId（UUID 字符串）。 */
+    public static final String CLAIM_UID = "uid";
+
+    /** P1 契约 §1：projectId（UUID 字符串）。 */
+    public static final String CLAIM_PID = "pid";
+
+    /** P1 契约 §1：允许租借的用途列表（JSON 数组）。 */
+    public static final String CLAIM_PURP = "purp";
+
+    /** P1 契约 §1：任务令牌的 taskId（UUID 字符串）。 */
+    public static final String CLAIM_TID = "tid";
+
+    /** P1 契约 §1：任务令牌的 epoch（整数）。 */
+    public static final String CLAIM_EP = "ep";
+
+    /** P1 契约 §2.1 用途：查询改写。 */
+    public static final String PURPOSE_QUERY_PLAN = "QUERY_PLAN";
+
+    /** P1 契约：令牌 exp 不超过签发后 300s（与服务令牌配置 TTL 取小）。 */
+    public static final long P1_MAX_TTL_SECONDS = 300L;
 
     /** 同步服务令牌的 audience 集合（worker 验 {@code ai-worker}，回传 Java 验 {@code backend}）。 */
     public static final List<String> SERVICE_AUDIENCES = List.of(AUDIENCE_AI_WORKER, AUDIENCE_BACKEND);
 
-    /** 同步服务令牌的 scope 集合。 */
-    public static final List<String> SERVICE_SCOPES =
-            List.of(SCOPE_RERANK, SCOPE_MODEL_CALL, SCOPE_DECIDE, SCOPE_PLAN, SCOPE_PLANNING);
+    /** 同步服务令牌的 scope 集合（P1 §7 起不再包含已删除的 {@code model-call}）。 */
+    public static final List<String> SERVICE_SCOPES = List.of(SCOPE_PLAN);
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final Base64.Encoder URL_ENCODER = Base64.getUrlEncoder().withoutPadding();
@@ -118,24 +138,204 @@ public final class InternalTokenIssuer {
         return ttlSeconds;
     }
 
-    /** 用当前时钟签发同步服务令牌（aud=ai-worker+backend，scope=rerank+model-call+decide+plan）。 */
+    /** 用当前时钟签发同步服务令牌（aud=ai-worker+backend，scope=plan）。 */
     public String issueServiceToken() {
         return issue(SERVICE_AUDIENCES, SERVICE_SCOPES);
     }
 
-    /** 用当前时钟签发带可选调用者与项目上下文声明的同步服务令牌。 */
-    public String issueServiceTokenForCaller(UUID callerUserId, UUID projectId) {
-        if (callerUserId == null && projectId == null) {
-            return issueServiceToken();
+    /** {@code task:{taskId}} scope 值。 */
+    public static String taskScope(UUID taskId) {
+        return TASK_SCOPE_PREFIX + Objects.requireNonNull(taskId, "taskId");
+    }
+
+    /**
+     * Java → Python {@code /v1/rag/plan} 入站令牌（契约 §1、R1 §9.6）：
+     * {@code scope="plan credentials:lease usage:report"}、{@code purp=["QUERY_PLAN"]}、
+     * {@code uid/pid} 为 UUID 字符串；Python 原样转发给 Java 的租借与用量接口。
+     */
+    public String issueQueryPlanToken(UUID userId, UUID projectId) {
+        Objects.requireNonNull(userId, "userId");
+        Objects.requireNonNull(projectId, "projectId");
+        Map<String, Object> extra = new LinkedHashMap<>();
+        extra.put(CLAIM_UID, userId.toString());
+        extra.put(CLAIM_PID, projectId.toString());
+        extra.put(CLAIM_PURP, List.of(PURPOSE_QUERY_PLAN));
+        return issue(SERVICE_AUDIENCES,
+                List.of(SCOPE_PLAN, SCOPE_CREDENTIALS_LEASE, SCOPE_USAGE_REPORT),
+                extra, p1TtlSeconds());
+    }
+
+    /**
+     * 任务令牌（契约 §1、§4.1、R1 §9.3）：{@code scope="task:{taskId} credentials:lease usage:report"}，
+     * 带 {@code uid/pid/tid/ep/purp}；exp ≤ 300s。Stream 消息、claim 与 heartbeat 响应都用它。
+     */
+    public String issueTaskToken(UUID taskId, long epoch, UUID userId, UUID projectId,
+            List<String> purposes) {
+        Objects.requireNonNull(taskId, "taskId");
+        Objects.requireNonNull(userId, "userId");
+        Objects.requireNonNull(projectId, "projectId");
+        if (purposes == null || purposes.isEmpty()) {
+            throw new IllegalArgumentException("任务令牌 purp 不能为空");
         }
         Map<String, Object> extra = new LinkedHashMap<>();
-        if (callerUserId != null) {
-            extra.put(CLAIM_CALLER_USER_ID, callerUserId.toString());
-        }
+        extra.put(CLAIM_UID, userId.toString());
+        extra.put(CLAIM_PID, projectId.toString());
+        extra.put(CLAIM_TID, taskId.toString());
+        extra.put(CLAIM_EP, epoch);
+        extra.put(CLAIM_PURP, List.copyOf(purposes));
+        return issue(SERVICE_AUDIENCES,
+                List.of(taskScope(taskId), SCOPE_CREDENTIALS_LEASE, SCOPE_USAGE_REPORT),
+                extra, p1TtlSeconds());
+    }
+
+    private long p1TtlSeconds() {
+        return Math.min(ttlSeconds, P1_MAX_TTL_SECONDS);
+    }
+
+    /** {@code index:document:{docId}} scope 值（P2 契约 §4.1、§4.3）。 */
+    public static String indexDocumentScope(UUID documentId) {
+        return INDEX_DOCUMENT_SCOPE_PREFIX + Objects.requireNonNull(documentId, "documentId");
+    }
+
+    /** P3 契约 §3.1（Q14=a）：问答生成端点专用 scope（与 {@code knowledge:search} 解耦）。 */
+    public static final String SCOPE_KNOWLEDGE_QA = "knowledge:qa";
+
+    /** P4 契约 §3.1：Agent 运行 scope 前缀，完整形如 {@code agent:run:{runId}}。 */
+    public static final String AGENT_RUN_SCOPE_PREFIX = "agent:run:";
+
+    /** P4 契约 §3.1：Agent 运行令牌的 runId claim（UUID 字符串）。 */
+    public static final String CLAIM_RID = "rid";
+
+    /** P5 契约 §3.1：规划 attempt scope 前缀，完整形如 {@code plan:attempt:{attemptId}}。 */
+    public static final String PLAN_ATTEMPT_SCOPE_PREFIX = "plan:attempt:";
+
+    /** P5 契约 §3.1：规划 attempt 令牌的 planId claim。 */
+    public static final String CLAIM_PLID = "plid";
+
+    /** P5 契约 §3.1：规划 attempt 令牌的 attemptId claim。 */
+    public static final String CLAIM_AID = "aid";
+
+    /** {@code agent:run:{runId}} scope 值（P4 契约 §3.1）。 */
+    public static String agentRunScope(UUID runId) {
+        return AGENT_RUN_SCOPE_PREFIX + Objects.requireNonNull(runId, "runId");
+    }
+
+    /** {@code plan:attempt:{attemptId}} scope 值（P5 契约 §3.1）。 */
+    public static String planAttemptScope(UUID attemptId) {
+        return PLAN_ATTEMPT_SCOPE_PREFIX + Objects.requireNonNull(attemptId, "attemptId");
+    }
+
+    /**
+     * P4 Agent 运行令牌（契约 §3.1）：{@code scope="agent:run:{runId} credentials:lease usage:report"}，
+     * 带 {@code uid/pid/rid/ep/purp=["AGENT","EMBEDDING","RERANK"]}——P3-R1/R2 同款决定：
+     * search_project_knowledge 在 Python 本地检索时必然触发 EMBEDDING（rerank 绑定时还有 RERANK）
+     * 租借，租借 purpose 是资源授权，与端点访问 scope 分离。exp ≤ 300s。
+     */
+    public String issueAgentRunToken(UUID runId, long epoch, UUID userId, UUID projectId) {
+        Objects.requireNonNull(runId, "runId");
+        Objects.requireNonNull(userId, "userId");
+        Objects.requireNonNull(projectId, "projectId");
+        Map<String, Object> extra = new LinkedHashMap<>();
+        extra.put(CLAIM_UID, userId.toString());
+        extra.put(CLAIM_PID, projectId.toString());
+        extra.put(CLAIM_RID, runId.toString());
+        extra.put(CLAIM_EP, epoch);
+        extra.put(CLAIM_PURP, List.of("AGENT", "EMBEDDING", "RERANK"));
+        return issue(SERVICE_AUDIENCES,
+                List.of(agentRunScope(runId), SCOPE_CREDENTIALS_LEASE, SCOPE_USAGE_REPORT),
+                extra, p1TtlSeconds());
+    }
+
+    /**
+     * P5 规划 attempt 令牌（契约 §3.1）：scope
+     * {@code plan:attempt:{attemptId} credentials:lease usage:report}，带
+     * {@code uid/pid/plid/aid/ep/purp=["PLANNING","EMBEDDING","RERANK"]}。
+     *
+     * <p>EMBEDDING/RERANK 是 Python 本地知识检索的租借资源授权；PLANNING 是规划模型调用。</p>
+     */
+    public String issuePlanAttemptToken(UUID planId, UUID attemptId, long epoch,
+            UUID userId, UUID projectId) {
+        Objects.requireNonNull(planId, "planId");
+        Objects.requireNonNull(attemptId, "attemptId");
+        Objects.requireNonNull(userId, "userId");
+        Objects.requireNonNull(projectId, "projectId");
+        Map<String, Object> extra = new LinkedHashMap<>();
+        extra.put(CLAIM_UID, userId.toString());
+        extra.put(CLAIM_PID, projectId.toString());
+        extra.put(CLAIM_PLID, planId.toString());
+        extra.put(CLAIM_AID, attemptId.toString());
+        extra.put(CLAIM_EP, epoch);
+        extra.put(CLAIM_PURP, List.of("PLANNING", "EMBEDDING", "RERANK"));
+        return issue(SERVICE_AUDIENCES,
+                List.of(planAttemptScope(attemptId), SCOPE_CREDENTIALS_LEASE, SCOPE_USAGE_REPORT),
+                extra, p1TtlSeconds());
+    }
+
+
+    /**
+     * Java → Python {@code POST /v1/knowledge/search} 入站令牌（P2 契约 §4.1）：
+     * {@code scope="knowledge:search credentials:lease usage:report"}、{@code purp=["EMBEDDING","RERANK"]}、
+     * {@code uid/pid} 必填；Python 校验其与请求体一致，并原样转发给 Java 的租借与用量接口。
+     */
+    public String issueKnowledgeSearchToken(UUID userId, UUID projectId) {
+        Objects.requireNonNull(userId, "userId");
+        Objects.requireNonNull(projectId, "projectId");
+        Map<String, Object> extra = new LinkedHashMap<>();
+        extra.put(CLAIM_UID, userId.toString());
+        extra.put(CLAIM_PID, projectId.toString());
+        extra.put(CLAIM_PURP, List.of("EMBEDDING", "RERANK"));
+        return issue(SERVICE_AUDIENCES,
+                List.of(SCOPE_KNOWLEDGE_SEARCH, SCOPE_CREDENTIALS_LEASE, SCOPE_USAGE_REPORT),
+                extra, p1TtlSeconds());
+    }
+
+    /** Java → Python generation 管理令牌（P2 契约 §4.6）：{@code scope="index:admin"}，不带 uid/pid/purp。 */
+    public String issueIndexAdminToken() {
+        return issue(SERVICE_AUDIENCES, List.of(SCOPE_INDEX_ADMIN), Map.of(), p1TtlSeconds());
+    }
+
+    /**
+     * Java → Python {@code POST /v1/knowledge/qa:stream} 入站令牌（P3 契约 §3.1，Q14=a+c；
+     * P3-R1 修订 purp）：{@code scope="knowledge:qa credentials:lease usage:report"}
+     * （不带 {@code knowledge:search}——Q14 的"检索与生成解耦"指 HTTP 端点访问权），
+     * {@code purp=["KNOWLEDGE_CHAT","EMBEDDING","RERANK"]}——Q3=a 进程内检索使 QA 管线
+     * 必然触发 EMBEDDING（rerank 绑定时还有 RERANK）租借，租借 purpose 是资源授权，
+     * 与 scope 机制分离；{@code uid/pid} 必填，Python 校验其与请求体一致后原样转发
+     * 给 Java 的租借与用量接口。
+     */
+    public String issueKnowledgeQaToken(UUID userId, UUID projectId) {
+        Objects.requireNonNull(userId, "userId");
+        Objects.requireNonNull(projectId, "projectId");
+        Map<String, Object> extra = new LinkedHashMap<>();
+        extra.put(CLAIM_UID, userId.toString());
+        extra.put(CLAIM_PID, projectId.toString());
+        extra.put(CLAIM_PURP, List.of("KNOWLEDGE_CHAT", "EMBEDDING", "RERANK"));
+        return issue(SERVICE_AUDIENCES,
+                List.of(SCOPE_KNOWLEDGE_QA, SCOPE_CREDENTIALS_LEASE, SCOPE_USAGE_REPORT),
+                extra, p1TtlSeconds());
+    }
+
+    /**
+     * 索引任务令牌（P2 契约 §4.1、§4.2、§12.3 R1-3）：与 {@link #issueTaskToken} 相同的
+     * {@code task:{taskId} credentials:lease usage:report}，{@code purp=["EMBEDDING"]}；
+     * {@code INDEX_DOCUMENT} 额外带 {@code index:document:{docId}}。索引任务是系统任务，
+     * {@code uid} 可缺省、{@code REINDEX_GENERATION} 的 {@code pid} 也可缺省（Java 按 tid 校验租借）。
+     */
+    public String issueIndexTaskToken(UUID taskId, long epoch, UUID projectId, UUID documentId) {
+        Objects.requireNonNull(taskId, "taskId");
+        Map<String, Object> extra = new LinkedHashMap<>();
         if (projectId != null) {
-            extra.put(CLAIM_PROJECT_ID, projectId.toString());
+            extra.put(CLAIM_PID, projectId.toString());
         }
-        return issue(SERVICE_AUDIENCES, SERVICE_SCOPES, extra);
+        extra.put(CLAIM_TID, taskId.toString());
+        extra.put(CLAIM_EP, epoch);
+        extra.put(CLAIM_PURP, List.of("EMBEDDING"));
+        List<String> scopes = new java.util.ArrayList<>(
+                List.of(taskScope(taskId), SCOPE_CREDENTIALS_LEASE, SCOPE_USAGE_REPORT));
+        if (documentId != null) {
+            scopes.add(indexDocumentScope(documentId));
+        }
+        return issue(SERVICE_AUDIENCES, List.copyOf(scopes), extra, p1TtlSeconds());
     }
 
     /** 用当前时钟签发令牌，TTL 取构造参数。 */

@@ -1,10 +1,14 @@
 package com.shitulelv.aicollab.agent.job;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.micrometer.core.instrument.MeterRegistry;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -15,8 +19,8 @@ import java.time.Clock;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.HexFormat;
-import java.util.LinkedHashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -25,21 +29,29 @@ import java.util.Set;
 import java.util.UUID;
 
 /**
- * AI Job 服务（W5 冻结 §3.2）：租约/心跳/结果幂等/重试/过期。
+ * AI 任务服务（P1 契约 §4）：创建 → Stream 派发 → claim/heartbeat/result/fail → 补偿扫描。
  *
- * <p><b>红线</b>：状态机、租约、重试、结果落库全部在 Java；Python 不调 度、不决定重试、
- * 不发布候选。本服务没有任何 {@code agent_memory} 写入路径，也没有 ACCEPTED/REJECTED 的
- * 结果审核路径。</p>
+ * <p><b>红线</b>：状态机、租约、重试、结果落库全部在 Java；Python 只经 {@code /internal/ai/tasks/**}
+ * 回调。本服务没有任何 {@code agent_memory} 写入路径，候选只进 {@code ai_job_result}（PENDING_REVIEW）。</p>
  *
- * <p><b>并发</b>：所有跃迁先 CAS {@code version}，失败重读一次，二次失败抛
- * {@link AiJobException.Kind#STALE_LEASE}。心跳/结果还必须匹配 {@code leaseEpoch}。</p>
+ * <p><b>epoch 语义</b>（契约 §4.3/§4.4）：claim 是 {@code status='QUEUED' AND lease_epoch=:epoch} 的条件更新，
+ * <b>不改变</b> epoch；只有补偿扫描收回任务（租约过期 / 到期重试 / 过期 / 耗尽）时 {@code lease_epoch+1}。
+ * heartbeat/result/fail 必须同时匹配 {@code epoch} 与 {@code leaseToken}，否则 {@link AiJobException.Kind#STALE_LEASE}
+ * （控制器映射 409 {@code TASK_EPOCH_STALE}）。</p>
+ *
+ * <p><b>幂等</b>：同 epoch + 同 leaseToken 对已离开租约的任务（SUCCEEDED/FAILED/FAILED_RETRYABLE/CANCELED/EXPIRED）
+ * 重复 result/fail，返回当前状态且不写任何行。</p>
  *
  * <p><b>快照</b>：只读项目名/描述与活跃 {@code agent_memory}；facts ≤32×500、
- * existingMemories ≤50×{id,type,title,content≤500}，响应 <64 KiB，哈希覆盖除
- * {@code snapshotHash} 外的全部字段。</p>
+ * existingMemories ≤50×{id,type,title,content≤500}，响应 &lt;64 KiB，哈希覆盖除
+ * {@code snapshotHash} 外的全部字段。首次读取时冻结到 {@code ai_job_attempt}。</p>
  */
 @Service
 public class AiJobService {
+
+    public static final String TASK_TYPE_MEMORY_EXTRACTION = "MEMORY_EXTRACTION";
+    public static final String INDEX_DOCUMENT_FAILED_MESSAGE = "文档索引失败，请重试";
+    static final String INDEX_SNAPSHOT_STALE_ERROR_CODE = "INDEX_SNAPSHOT_STALE";
 
     static final String METRIC_TRANSITIONS = "ai_job.transitions";
     static final String METRIC_SUCCESS_TOTAL = "ai_job.success_total";
@@ -48,6 +60,9 @@ public class AiJobService {
     static final String METRIC_RESULT_DUPLICATE_TOTAL = "ai_job.result_duplicate_total";
     static final String METRIC_RESULTS_TOTAL = "ai_job.results_total";
 
+    static final long QUEUED_REDISPATCH_AFTER_SECONDS = 60L;
+    private static final int MAX_ERROR_CODE_CHARS = 64;
+    private static final int MAX_MODEL_NAME_CHARS = 120;
     private static final String RESULT_KIND_MEMORY_CANDIDATE = "MEMORY_CANDIDATE";
     private static final String SNAPSHOT_HASH_PREFIX = "sha256:";
     private static final int MAX_SNAPSHOT_FACTS = 32;
@@ -63,112 +78,117 @@ public class AiJobService {
     private final AiJobProperties properties;
     private final MeterRegistry meterRegistry;
     private final ObjectMapper json;
+    private final ApplicationEventPublisher events;
     private final Clock clock;
+    private final AiIndexJobStore indexJobStore;
 
     @Autowired
     public AiJobService(AiJobRepository repository, AiJobProperties properties,
-            MeterRegistry meterRegistry, ObjectMapper json) {
-        this(repository, properties, meterRegistry, json, Clock.systemUTC());
+            MeterRegistry meterRegistry, ObjectMapper json, ApplicationEventPublisher events,
+            ObjectProvider<AiIndexJobStore> indexJobStoreProvider) {
+        this(repository, properties, meterRegistry, json, events, Clock.systemUTC(),
+                indexJobStoreProvider == null ? null : indexJobStoreProvider.getIfAvailable());
+    }
+
+    public AiJobService(AiJobRepository repository, AiJobProperties properties,
+            MeterRegistry meterRegistry, ObjectMapper json, ApplicationEventPublisher events) {
+        this(repository, properties, meterRegistry, json, events, Clock.systemUTC(), null);
     }
 
     /** 测试可注入固定时钟。 */
+    public AiJobService(AiJobRepository repository, AiJobProperties properties,
+            MeterRegistry meterRegistry, ObjectMapper json, ApplicationEventPublisher events,
+            Clock clock) {
+        this(repository, properties, meterRegistry, json, events, clock, null);
+    }
+
     AiJobService(AiJobRepository repository, AiJobProperties properties,
-            MeterRegistry meterRegistry, ObjectMapper json, Clock clock) {
+            MeterRegistry meterRegistry, ObjectMapper json, ApplicationEventPublisher events,
+            Clock clock, AiIndexJobStore indexJobStore) {
         this.repository = Objects.requireNonNull(repository, "repository");
         this.properties = Objects.requireNonNull(properties, "properties");
         this.meterRegistry = Objects.requireNonNull(meterRegistry, "meterRegistry");
         this.json = Objects.requireNonNull(json, "json");
+        this.events = Objects.requireNonNull(events, "events");
         this.clock = Objects.requireNonNull(clock, "clock");
+        this.indexJobStore = indexJobStore;
     }
 
     // ------------------------------------------------------------------
-    // 创建 / 租约 / 心跳
+    // 创建 / 认领 / 心跳
     // ------------------------------------------------------------------
 
-    public AiJobRecord create(UUID projectId, String payloadJson, UUID createdBy) {
-        return repository.create(projectId, "MEMORY_EXTRACTION", payloadJson,
-                properties.maxAttempts(), null, createdBy);
-    }
-
+    /** 业务事务内写 {@code ai_job(status=QUEUED)}；AFTER_COMMIT 由监听方 XADD（契约 §4.2）。 */
     @Transactional
-    public Lease lease(UUID jobId) {
-        AiJobRecord current = repository.require(jobId);
-        if (current.status() != AiJobStatus.QUEUED) {
-            throw new AiJobException(AiJobException.Kind.INVALID_STATE,
-                    "AI Job 不是 QUEUED，不能租约");
+    public AiJobRecord create(UUID projectId, String payloadJson, UUID createdBy) {
+        AiJobRecord job = repository.create(projectId, TASK_TYPE_MEMORY_EXTRACTION, payloadJson,
+                properties.maxAttempts(), null, createdBy);
+        events.publishEvent(new AiJobQueuedEvent(job));
+        return job;
+    }
+
+    /**
+     * claim（契约 §4.3）：条件更新 {@code QUEUED AND lease_epoch=:epoch} → LEASED，新租约 60s。
+     * 任何不满足（已被认领、epoch 过期、状态不对、类型不符、任务不存在）都抛
+     * {@link AiJobException.Kind#CLAIM_CONFLICT}。
+     */
+    @Transactional
+    public Lease claim(UUID taskId, String taskType, long epoch) {
+        Optional<AiJobRecord> existing = repository.find(taskId);
+        if (existing.isEmpty() || !existing.get().jobType().equals(taskType)) {
+            throw claimConflict();
         }
         OffsetDateTime now = now();
-        if (current.deadlineAt() != null && !now.isBefore(current.deadlineAt())) {
-            expireDeadline(current, now);
-            throw new AiJobException(AiJobException.Kind.INVALID_STATE, "AI Job 已超过 deadline");
-        }
-        OffsetDateTime leaseExpiresAt = now.plusSeconds(properties.leaseSeconds());
         UUID leaseToken = UUID.randomUUID();
-        Optional<AiJobRecord> leased = repository.casLease(current, leaseToken, now, leaseExpiresAt);
-        if (leased.isEmpty()) {
-            AiJobRecord reread = repository.require(jobId);
-            if (reread.status() != AiJobStatus.QUEUED) {
-                throw new AiJobException(AiJobException.Kind.INVALID_STATE,
-                        "AI Job 租约竞争失败");
-            }
-            leased = repository.casLease(reread, leaseToken, now, leaseExpiresAt);
-            if (leased.isEmpty()) {
-                throw new AiJobException(AiJobException.Kind.STALE_LEASE,
-                        "AI Job 租约竞争失败");
-            }
-        }
-        AiJobRecord job = leased.get();
+        AiJobRecord job = repository.casClaim(taskId, epoch, leaseToken, now,
+                        now.plusSeconds(properties.leaseSeconds()))
+                .orElseThrow(AiJobService::claimConflict);
         repository.insertAttempt(job.id(), job.attemptCount(), job.leaseEpoch(), now);
         recordTransition(AiJobStatus.QUEUED, AiJobStatus.LEASED);
         return new Lease(job, job.attemptCount(), job.leaseEpoch(), job.leaseToken());
     }
 
+    /**
+     * heartbeat（契约 §4.3）：续租 60s；首次心跳 LEASED → RUNNING。
+     * 任务已被标记 CANCELED 且租约仍属于调用方时返回 {@code cancelRequested=true}。
+     */
     @Transactional
-    public Heartbeat heartbeat(UUID jobId, int attempt, long leaseEpoch) {
-        AiJobRecord current = requireForLease(jobId, attempt, leaseEpoch);
+    public Heartbeat heartbeat(UUID taskId, long epoch, UUID leaseToken) {
+        AiJobRecord current = requireOwnedLease(taskId, epoch, leaseToken);
+        if (current.status() == AiJobStatus.CANCELED) {
+            return new Heartbeat(current, true);
+        }
         if (!current.status().leased()) {
             throw staleLease();
         }
         OffsetDateTime now = now();
-        if (current.leaseExpiresAt() != null && current.leaseExpiresAt().isBefore(now)) {
-            expireLease(current, now);
-            throw staleLease();
-        }
-        OffsetDateTime newExpiry = now.plusSeconds(properties.leaseSeconds());
-        Optional<AiJobRecord> updated = repository.casHeartbeat(current, leaseEpoch, newExpiry, now);
-        if (updated.isEmpty()) {
-            AiJobRecord reread = repository.require(jobId);
-            if (!reread.status().leased() || reread.leaseEpoch() != leaseEpoch
-                    || reread.attemptCount() != attempt) {
-                throw staleLease();
-            }
-            updated = repository.casHeartbeat(reread, leaseEpoch, newExpiry, now);
-            if (updated.isEmpty()) {
-                throw staleLease();
-            }
-            current = reread;
-        }
-        AiJobRecord job = updated.get();
+        AiJobRecord job = repository.casHeartbeat(taskId, epoch, leaseToken,
+                        now.plusSeconds(properties.leaseSeconds()), now)
+                .orElseThrow(AiJobService::staleLease);
         if (current.status() == AiJobStatus.LEASED && job.status() == AiJobStatus.RUNNING) {
             recordTransition(AiJobStatus.LEASED, AiJobStatus.RUNNING);
         }
-        repository.touchAttemptHeartbeat(jobId, attempt, leaseEpoch, now);
-        return new Heartbeat(job.id(), job.status(), job.leaseExpiresAt());
+        repository.touchAttemptHeartbeat(taskId, job.attemptCount(), epoch, now);
+        return new Heartbeat(job, false);
     }
 
     // ------------------------------------------------------------------
     // 结果 / 失败
     // ------------------------------------------------------------------
 
+    /**
+     * result（契约 §4.3）：沿用快照绑定与候选落库校验，置 SUCCEEDED。
+     * 同 epoch + 同 leaseToken 对已离开租约的任务重复提交：返回当前状态、不写任何行。
+     */
     @Transactional
-    public ResultsOutcome submitResults(UUID jobId, int attempt, long leaseEpoch,
+    public ResultsOutcome submitResult(UUID taskId, long epoch, UUID leaseToken,
             List<AiJobCandidate> candidates) {
-        AiJobRecord current = requireForLease(jobId, attempt, leaseEpoch);
-        if (!current.status().leased() && current.status() != AiJobStatus.SUCCEEDED) {
-            throw staleLease();
+        AiJobRecord current = requireOwnedLease(taskId, epoch, leaseToken);
+        if (finished(current)) {
+            return new ResultsOutcome(taskId, current.status(), 0, 0, true);
         }
-        AiJobRepository.AttemptSnapshot snapshot = requireAttemptSnapshot(
-                jobId, attempt, leaseEpoch);
+        int attempt = current.attemptCount();
+        AiJobRepository.AttemptSnapshot snapshot = requireAttemptSnapshot(taskId, attempt, epoch);
         storedSnapshot(current, snapshot);
         Set<String> snapshotRefs = snapshotRefs(snapshot.snapshotRefsJson());
         List<AiJobCandidate> submitted = candidates == null ? List.of() : candidates;
@@ -179,7 +199,7 @@ public class AiJobService {
         int accepted = 0;
         int duplicates = 0;
         for (AiJobCandidate candidate : submitted) {
-            AiJobRepository.ResultWrite write = repository.appendResult(jobId, attempt,
+            AiJobRepository.ResultWrite write = repository.appendResult(taskId, attempt,
                     RESULT_KIND_MEMORY_CANDIDATE, candidate.dedupeKey(), writePayload(candidate),
                     snapshot.snapshotHash(), snapshot.snapshotRefsJson(), now);
             if (write.inserted()) {
@@ -194,109 +214,208 @@ public class AiJobService {
         if (duplicates > 0) {
             incrementCounter(METRIC_RESULT_DUPLICATE_TOTAL, duplicates, "result", "duplicate");
         }
-        if (current.status() == AiJobStatus.SUCCEEDED) {
-            return new ResultsOutcome(jobId, AiJobStatus.SUCCEEDED, accepted, duplicates);
-        }
         AiJobRecord running = current;
         if (running.status() == AiJobStatus.LEASED) {
-            running = transition(running, AiJobStatus.RUNNING, leaseEpoch, null, null, now);
+            running = transition(running, AiJobStatus.RUNNING, epoch, null, null, now);
         }
-        AiJobRecord succeeded = transition(running, AiJobStatus.SUCCEEDED, leaseEpoch,
-                null, null, now);
-        repository.finishAttempt(jobId, attempt, AiJobAttemptStatus.SUCCEEDED, null, now);
+        AiJobRecord succeeded = transition(running, AiJobStatus.SUCCEEDED, epoch, null, null, now);
+        repository.finishAttempt(taskId, attempt, AiJobAttemptStatus.SUCCEEDED, null, now);
         incrementCounter(METRIC_SUCCESS_TOTAL, 1);
-        return new ResultsOutcome(jobId, succeeded.status(), accepted, duplicates);
+        return new ResultsOutcome(taskId, succeeded.status(), accepted, duplicates, false);
     }
 
+    /**
+     * 仅校验租约归属（epoch + leaseToken）并返回当前 Job；供控制器分派不同任务类型的 result 解析。
+     */
+    public AiJobRecord requireOwnedTaskForResult(UUID taskId, long epoch, UUID leaseToken) {
+        return requireOwnedLease(taskId, epoch, leaseToken);
+    }
+
+    /**
+     * P2 索引类任务结果提交（{@code INDEX_DOCUMENT / DELETE_DOCUMENT_INDEX / REINDEX_GENERATION}）。
+     * {@link AiJobException.IndexSnapshotStaleException} 不触发回滚，以便把旧快照任务置为 {@code FAILED} 后
+     * 仍向 worker 返回 409 {@code INDEX_SNAPSHOT_STALE}。
+     */
+    @Transactional(noRollbackFor = AiJobException.IndexSnapshotStaleException.class)
+    public ResultsOutcome submitIndexResult(UUID taskId, long epoch, UUID leaseToken, JsonNode payload) {
+        AiJobRecord current = requireOwnedLease(taskId, epoch, leaseToken);
+        if (!current.indexTask()) {
+            throw new AiJobException(AiJobException.Kind.INVALID_REQUEST, "非索引任务不能走索引结果提交");
+        }
+        if (finished(current)) {
+            return new ResultsOutcome(taskId, current.status(), 0, 0, true);
+        }
+        return switch (current.jobType()) {
+            case AiJobTypes.INDEX_DOCUMENT -> handleIndexDocumentResult(current, epoch, payload);
+            case AiJobTypes.DELETE_DOCUMENT_INDEX -> handleDeleteDocumentIndexResult(current, epoch, payload);
+            case AiJobTypes.REINDEX_GENERATION -> handleReindexGenerationResult(current, epoch, payload);
+            default -> throw new AiJobException(AiJobException.Kind.INVALID_REQUEST, "未知索引任务类型");
+        };
+    }
+
+    /**
+     * fail（契约 §4.3）：retryable 且仍有剩余次数 → FAILED_RETRYABLE（补偿扫描到期后重排），否则 FAILED。
+     * 同 epoch + 同 leaseToken 重复提交：返回当前状态、不写任何行。
+     */
     @Transactional
-    public AiJobRecord fail(UUID jobId, int attempt, long leaseEpoch, boolean retryable,
+    public AiJobRecord fail(UUID taskId, long epoch, UUID leaseToken, boolean retryable,
             String errorCode) {
-        AiJobRecord current = requireForLease(jobId, attempt, leaseEpoch);
-        if (!current.status().leased()) {
-            throw staleLease();
+        AiJobRecord current = requireOwnedLease(taskId, epoch, leaseToken);
+        if (finished(current)) {
+            return current;
         }
         OffsetDateTime now = now();
+        String code = bound(errorCode == null || errorCode.isBlank() ? "UNKNOWN" : errorCode,
+                MAX_ERROR_CODE_CHARS);
         if (current.status() == AiJobStatus.LEASED) {
-            current = transition(current, AiJobStatus.RUNNING, leaseEpoch, null, null, now);
+            current = transition(current, AiJobStatus.RUNNING, epoch, null, null, now);
         }
         boolean canRetry = retryable && current.attemptCount() < current.maxAttempts();
         AiJobStatus target = canRetry ? AiJobStatus.FAILED_RETRYABLE : AiJobStatus.FAILED;
         OffsetDateTime nextAttemptAt = canRetry
                 ? now.plusSeconds(backoffSeconds(current.attemptCount())) : null;
-        AiJobRecord failed = transition(current, target, leaseEpoch, errorCode, nextAttemptAt, now);
-        repository.finishAttempt(jobId, attempt,
+        AiJobRecord failed = transition(current, target, epoch, code, nextAttemptAt, now);
+        repository.finishAttempt(taskId, current.attemptCount(),
                 canRetry ? AiJobAttemptStatus.FAILED_RETRYABLE : AiJobAttemptStatus.FAILED,
-                errorCode, now);
+                code, now);
         incrementCounter(METRIC_FAILURE_TOTAL, 1, "retryable", canRetry ? "true" : "false");
+        if (!canRetry && !INDEX_SNAPSHOT_STALE_ERROR_CODE.equals(code)) {
+            handleIndexDocumentTerminalFailure(failed, now);
+        }
         return failed;
     }
 
     // ------------------------------------------------------------------
-    // 过期 / 恢复
+    // 补偿扫描（契约 §4.4）
     // ------------------------------------------------------------------
 
-    /** 租约过期回收：attempt<max → FAILED_RETRYABLE，否则 FAILED；不依赖 Python。 */
-    @Transactional
-    public RecoverySummary recoverExpired(OffsetDateTime now, int limit) {
-        int leaseExpired = 0;
-        int deadlineExpired = 0;
+    /**
+     * 一轮补偿扫描。每条推进都是单条 CAS（version + status），两个扫描器并发时同一任务只有一个能推进；
+     * 只有 CAS 赢家才发布 {@link AiJobQueuedEvent}（重新 XADD）。不加方法级事务：每条推进独立提交，
+     * XADD 在提交后立即执行。
+     *
+     * <ol>
+     *   <li>超过 deadline → EXPIRED（epoch+1）；</li>
+     *   <li>LEASED/RUNNING 且租约过期 → epoch+1 回到 QUEUED 并重新 XADD；attempt 已耗尽则 FAILED；</li>
+     *   <li>FAILED_RETRYABLE 且到期 → 同第 2 条；</li>
+     *   <li>QUEUED 且 {@code updated_at} 早于 60s → 用原 epoch 重新 XADD。</li>
+     * </ol>
+     */
+    public CompensationSummary compensate(OffsetDateTime now, int limit) {
+        int expired = 0;
         int requeued = 0;
-        for (AiJobRecord job : repository.findLeaseExpired(now, limit)) {
-            try {
-                expireLease(job, now);
-                leaseExpired++;
-            } catch (RuntimeException ignored) {
-                // 已被其它实例回收/推进：跳过，下一轮扫描对账。
-            }
-        }
+        int exhausted = 0;
+        int redispatched = 0;
         for (AiJobRecord job : repository.findDeadlineExceeded(now, limit)) {
-            try {
-                expireDeadline(job, now);
-                deadlineExpired++;
-            } catch (RuntimeException ignored) {
-                // 同上。
+            Optional<AiJobRecord> moved = fence(job, AiJobStatus.EXPIRED, "DEADLINE_EXCEEDED", now);
+            if (moved.isPresent()) {
+                expired++;
+                handleIndexDocumentTerminalFailure(moved.get(), now);
             }
         }
-        for (AiJobRecord job : repository.findRetryDue(now, limit)) {
-            try {
-                transition(job, AiJobStatus.QUEUED, job.leaseEpoch(), null, null, now);
+        List<AiJobRecord> reclaimable = new ArrayList<>(repository.findLeaseExpired(now, limit));
+        reclaimable.addAll(repository.findRetryDue(now, limit));
+        for (AiJobRecord job : reclaimable) {
+            boolean leaseExpired = job.status().leased();
+            boolean exhaustedAttempts = job.attemptCount() >= job.maxAttempts();
+            AiJobStatus target = exhaustedAttempts ? AiJobStatus.FAILED : AiJobStatus.QUEUED;
+            String code = leaseExpired ? "LEASE_EXPIRED" : null;
+            Optional<AiJobRecord> moved = fence(job, target, code, now);
+            if (moved.isEmpty()) {
+                continue;
+            }
+            if (leaseExpired) {
+                incrementCounter(METRIC_LEASE_EXPIRED_TOTAL, 1);
+            }
+            if (exhaustedAttempts) {
+                exhausted++;
+                handleIndexDocumentTerminalFailure(moved.get(), now);
+            } else {
                 requeued++;
-            } catch (RuntimeException ignored) {
-                // 同上。
+                events.publishEvent(new AiJobQueuedEvent(moved.get()));
             }
         }
-        return new RecoverySummary(leaseExpired, deadlineExpired, requeued);
-    }
-
-    private void expireLease(AiJobRecord current, OffsetDateTime now) {
-        boolean canRetry = current.attemptCount() < current.maxAttempts();
-        AiJobStatus target = canRetry ? AiJobStatus.FAILED_RETRYABLE : AiJobStatus.FAILED;
-        OffsetDateTime nextAttemptAt = canRetry
-                ? now.plusSeconds(backoffSeconds(current.attemptCount())) : null;
-        AiJobRecord expired = transition(current, target, current.leaseEpoch(),
-                "LEASE_EXPIRED", nextAttemptAt, now);
-        repository.finishAttempt(current.id(), expired.attemptCount(),
-                canRetry ? AiJobAttemptStatus.FAILED_RETRYABLE : AiJobAttemptStatus.FAILED,
-                "LEASE_EXPIRED", now);
-        incrementCounter(METRIC_LEASE_EXPIRED_TOTAL, 1);
-    }
-
-    private void expireDeadline(AiJobRecord current, OffsetDateTime now) {
-        AiJobRecord expired = transition(current, AiJobStatus.EXPIRED, current.leaseEpoch(),
-                "DEADLINE_EXCEEDED", null, now);
-        if (current.status().leased()) {
-            repository.finishAttempt(current.id(), expired.attemptCount(),
-                    AiJobAttemptStatus.EXPIRED, "DEADLINE_EXCEEDED", now);
+        OffsetDateTime staleBefore = now.minusSeconds(QUEUED_REDISPATCH_AFTER_SECONDS);
+        for (AiJobRecord job : repository.findStaleQueued(staleBefore, now, limit)) {
+            Optional<AiJobRecord> touched = repository.casTouchQueued(job, now);
+            if (touched.isPresent()) {
+                redispatched++;
+                events.publishEvent(new AiJobQueuedEvent(touched.get()));
+            }
         }
+        return new CompensationSummary(redispatched, requeued, exhausted, expired);
+    }
+
+    /** 围栏跃迁：epoch+1、清空租约；离开租约的 attempt 同步收尾。CAS 失败（已被他人推进）返回空。 */
+    private Optional<AiJobRecord> fence(AiJobRecord current, AiJobStatus target, String errorCode,
+            OffsetDateTime now) {
+        if (!AiJobStateMachine.canTransition(current.status(), target)) {
+            return Optional.empty();
+        }
+        Optional<AiJobRecord> moved = repository.casFence(current, target, errorCode, now);
+        if (moved.isEmpty()) {
+            return moved;
+        }
+        recordTransition(current.status(), target);
+        if (current.status().leased() && current.attemptCount() > 0) {
+            AiJobAttemptStatus attemptStatus = switch (target) {
+                case EXPIRED -> AiJobAttemptStatus.EXPIRED;
+                case FAILED -> AiJobAttemptStatus.FAILED;
+                default -> AiJobAttemptStatus.FAILED_RETRYABLE;
+            };
+            repository.finishAttempt(current.id(), current.attemptCount(), attemptStatus,
+                    errorCode, now);
+        }
+        return moved;
     }
 
     // ------------------------------------------------------------------
     // 有界快照
     // ------------------------------------------------------------------
 
+    /** {@code GET /internal/ai/tasks/{taskId}/snapshot}：令牌 {@code ep} 必须等于当前租约 epoch。 */
+    public Snapshot snapshotForTask(UUID taskId, long epoch) {
+        AiJobRecord current = repository.find(taskId).orElseThrow(AiJobService::staleLease);
+        if (!current.status().leased() || current.leaseEpoch() != epoch) {
+            throw staleLease();
+        }
+        return snapshot(taskId, current.attemptCount(), epoch);
+    }
+
+    /**
+     * P2 多任务类型快照分发：记忆任务沿用有界事实/记忆快照，三类索引任务返回契约 §4.2 形状。
+     */
+    public TaskSnapshot taskSnapshot(UUID taskId, long epoch) {
+        AiJobRecord current = repository.find(taskId).orElseThrow(AiJobService::staleLease);
+        if (!current.status().leased() || current.leaseEpoch() != epoch) {
+            throw staleLease();
+        }
+        return switch (current.jobType()) {
+            case TASK_TYPE_MEMORY_EXTRACTION ->
+                    new MemoryTaskSnapshot(snapshot(taskId, current.attemptCount(), epoch));
+            case AiJobTypes.INDEX_DOCUMENT -> {
+                AiIndexJobStore store = requireIndexJobStore();
+                AiIndexJobStore.IndexDocumentBodyInfo body = store
+                        .findIndexDocumentSnapshot(current.projectId(), current.documentId())
+                        .orElseThrow(() -> new AiJobException(
+                                AiJobException.Kind.BODY_NOT_FOUND, "文档正文不存在或不可读"));
+                yield new IndexDocumentTaskSnapshot(1, current.id(), AiJobTypes.INDEX_DOCUMENT,
+                        current.projectId(), current.documentId(), current.generationId(),
+                        body.bodySnapshotId(), body.parseVersion(), body.bodyChunkCount(), body.bodyVersion());
+            }
+            case AiJobTypes.DELETE_DOCUMENT_INDEX -> new DeleteDocumentIndexTaskSnapshot(
+                    1, current.id(), AiJobTypes.DELETE_DOCUMENT_INDEX,
+                    current.projectId(), current.documentId());
+            case AiJobTypes.REINDEX_GENERATION -> new ReindexGenerationTaskSnapshot(
+                    1, current.id(), AiJobTypes.REINDEX_GENERATION);
+            default -> throw new AiJobException(AiJobException.Kind.INVALID_REQUEST, "未知任务类型");
+        };
+    }
+
     public Snapshot snapshot(UUID jobId, int attempt, long leaseEpoch) {
-        AiJobRecord current = requireForLease(jobId, attempt, leaseEpoch);
-        if (!current.status().leased()) {
+        AiJobRecord current = repository.require(jobId);
+        if (current.attemptCount() != attempt || current.leaseEpoch() != leaseEpoch
+                || !current.status().leased()) {
             throw staleLease();
         }
         Optional<AiJobRepository.AttemptSnapshot> frozen =
@@ -478,19 +597,232 @@ public class AiJobService {
     }
 
     // ------------------------------------------------------------------
+    // P2 索引任务结果处理
+    // ------------------------------------------------------------------
+
+    private ResultsOutcome handleIndexDocumentResult(AiJobRecord current, long epoch, JsonNode payload) {
+        AiIndexJobStore store = requireIndexJobStore();
+        IndexDocumentPayload parsed = parseIndexDocumentPayload(current, payload);
+        AiIndexJobStore.DocumentBodyState state = store.findDocumentBodyState(current.documentId()).orElse(null);
+        OffsetDateTime now = now();
+        if (state == null || state.accessBlocked()
+                || (!"INDEXING".equals(state.status()) && !"READY".equals(state.status()))
+                || !current.projectId().equals(state.projectId())
+                || !parsed.bodySnapshotId().equals(state.snapshotId())) {
+            failJobOnStaleSnapshot(current, epoch, now);
+            throw new AiJobException.IndexSnapshotStaleException("正文快照已变化");
+        }
+        for (GenerationWrite gen : parsed.generations()) {
+            if (gen.indexedRows() != state.bodyChunkCount()) {
+                throw new AiJobException(AiJobException.Kind.INVALID_REQUEST,
+                        "indexedRows 与 document_body_chunk 行数不一致");
+            }
+        }
+        AiJobRecord running = current.status() == AiJobStatus.LEASED
+                ? transition(current, AiJobStatus.RUNNING, epoch, null, null, now) : current;
+        AiJobRecord succeeded = transition(running, AiJobStatus.SUCCEEDED, epoch, null, null, now);
+        repository.finishAttempt(current.id(), current.attemptCount(), AiJobAttemptStatus.SUCCEEDED, null, now);
+        incrementCounter(METRIC_SUCCESS_TOTAL, 1);
+        if (current.parentJobId() == null && current.generationId() == null) {
+            store.markDocumentReadyFromIndex(current.projectId(), current.documentId(),
+                    parsed.embeddingModel(), parsed.dimension(), state.bodyChunkCount(), now);
+        }
+        return new ResultsOutcome(current.id(), succeeded.status(), 0, 0, false);
+    }
+
+    private void failJobOnStaleSnapshot(AiJobRecord current, long epoch, OffsetDateTime now) {
+        AiJobRecord running = current.status() == AiJobStatus.LEASED
+                ? transition(current, AiJobStatus.RUNNING, epoch, null, null, now) : current;
+        transition(running, AiJobStatus.FAILED, epoch, INDEX_SNAPSHOT_STALE_ERROR_CODE, null, now);
+        repository.finishAttempt(current.id(), current.attemptCount(),
+                AiJobAttemptStatus.FAILED, INDEX_SNAPSHOT_STALE_ERROR_CODE, now);
+        incrementCounter(METRIC_FAILURE_TOTAL, 1, "retryable", "false");
+    }
+
+    private ResultsOutcome handleDeleteDocumentIndexResult(AiJobRecord current, long epoch, JsonNode payload) {
+        if (payload == null || !payload.isObject()) {
+            throw new AiJobException(AiJobException.Kind.INVALID_REQUEST, "DELETE_DOCUMENT_INDEX result payload 缺失");
+        }
+        UUID documentId = requireUuidField(payload, "documentId");
+        if (!documentId.equals(current.documentId())) {
+            throw new AiJobException(AiJobException.Kind.INVALID_REQUEST, "documentId 与任务不匹配");
+        }
+        int deletedRows = requireNonNegativeInt(payload, "deletedRows");
+        if (deletedRows < 0) {
+            throw new AiJobException(AiJobException.Kind.INVALID_REQUEST, "deletedRows 不能为负数");
+        }
+        OffsetDateTime now = now();
+        AiJobRecord running = current.status() == AiJobStatus.LEASED
+                ? transition(current, AiJobStatus.RUNNING, epoch, null, null, now) : current;
+        AiJobRecord succeeded = transition(running, AiJobStatus.SUCCEEDED, epoch, null, null, now);
+        repository.finishAttempt(current.id(), current.attemptCount(), AiJobAttemptStatus.SUCCEEDED, null, now);
+        incrementCounter(METRIC_SUCCESS_TOTAL, 1);
+        return new ResultsOutcome(current.id(), succeeded.status(), 0, 0, false);
+    }
+
+    private ResultsOutcome handleReindexGenerationResult(AiJobRecord current, long epoch, JsonNode payload) {
+        AiIndexJobStore store = requireIndexJobStore();
+        if (payload == null || !payload.isObject()) {
+            throw new AiJobException(AiJobException.Kind.INVALID_REQUEST, "REINDEX_GENERATION result payload 缺失");
+        }
+        UUID generationId = requireUuidField(payload, "generationId");
+        String embeddingModel = requireTextField(payload, "embeddingModel", MAX_MODEL_NAME_CHARS);
+        int dimension = requirePositiveInt(payload, "dimension");
+        if (embeddingModel.isBlank() || dimension <= 0) {
+            throw new AiJobException(AiJobException.Kind.INVALID_REQUEST, "REINDEX_GENERATION 结果参数无效");
+        }
+        OffsetDateTime now = now();
+        AiJobRecord running = current.status() == AiJobStatus.LEASED
+                ? transition(current, AiJobStatus.RUNNING, epoch, null, null, now) : current;
+        AiJobRecord completed = repository.casCompleteReindex(
+                        running, epoch, generationId, AiJobTypes.INDEX_PHASE_FANNED_OUT, now)
+                .orElseThrow(AiJobService::staleLease);
+        recordTransition(AiJobStatus.RUNNING, AiJobStatus.SUCCEEDED);
+        repository.finishAttempt(current.id(), current.attemptCount(), AiJobAttemptStatus.SUCCEEDED, null, now);
+        incrementCounter(METRIC_SUCCESS_TOTAL, 1);
+
+        UUID afterId = null;
+        while (true) {
+            List<AiIndexJobStore.DocumentRef> batch = store.listReadyDocuments(
+                    afterId, AiIndexJobStore.PRUNE_BATCH_SIZE);
+            if (batch.isEmpty()) {
+                break;
+            }
+            for (AiIndexJobStore.DocumentRef doc : batch) {
+                AiJobRecord child = repository.createIndexJob(
+                        AiJobTypes.INDEX_DOCUMENT, doc.projectId(), doc.documentId(),
+                        generationId, current.id(), properties.maxAttempts());
+                events.publishEvent(new AiJobQueuedEvent(child));
+            }
+            if (batch.size() < AiIndexJobStore.PRUNE_BATCH_SIZE) {
+                break;
+            }
+            afterId = batch.getLast().documentId();
+        }
+        return new ResultsOutcome(current.id(), completed.status(), 0, 0, false);
+    }
+
+    private void handleIndexDocumentTerminalFailure(AiJobRecord job, OffsetDateTime now) {
+        if (AiJobTypes.INDEX_DOCUMENT.equals(job.jobType())
+                && job.parentJobId() == null && job.generationId() == null
+                && !INDEX_SNAPSHOT_STALE_ERROR_CODE.equals(job.lastErrorCode())
+                && indexJobStore != null) {
+            indexJobStore.markDocumentFailedFromIndex(
+                    job.projectId(), job.documentId(), INDEX_DOCUMENT_FAILED_MESSAGE, now);
+        }
+    }
+
+    private AiIndexJobStore requireIndexJobStore() {
+        if (indexJobStore == null) {
+            throw new AiJobException(AiJobException.Kind.INVALID_STATE, "索引任务仓储未装配");
+        }
+        return indexJobStore;
+    }
+
+    private static IndexDocumentPayload parseIndexDocumentPayload(AiJobRecord current, JsonNode payload) {
+        if (payload == null || !payload.isObject()) {
+            throw new AiJobException(AiJobException.Kind.INVALID_REQUEST, "INDEX_DOCUMENT result payload 缺失");
+        }
+        UUID documentId = requireUuidField(payload, "documentId");
+        if (!documentId.equals(current.documentId())) {
+            throw new AiJobException(AiJobException.Kind.INVALID_REQUEST, "documentId 与任务不匹配");
+        }
+        UUID bodySnapshotId = requireUuidField(payload, "bodySnapshotId");
+        String embeddingModel = requireTextField(payload, "embeddingModel", MAX_MODEL_NAME_CHARS);
+        int dimension = requirePositiveInt(payload, "dimension");
+        JsonNode gensNode = payload.get("generations");
+        if (gensNode == null || !gensNode.isArray() || gensNode.isEmpty()) {
+            throw new AiJobException(AiJobException.Kind.INVALID_REQUEST, "generations 不能为空");
+        }
+        List<GenerationWrite> generations = new ArrayList<>(gensNode.size());
+        Set<UUID> seenGenerations = new LinkedHashSet<>();
+        for (JsonNode genNode : gensNode) {
+            if (genNode == null || !genNode.isObject()) {
+                throw new AiJobException(AiJobException.Kind.INVALID_REQUEST, "generation 条目必须为对象");
+            }
+            UUID generationId = requireUuidField(genNode, "generationId");
+            if (!seenGenerations.add(generationId)) {
+                throw new AiJobException(AiJobException.Kind.INVALID_REQUEST, "generations 包含重复 generationId");
+            }
+            int indexedRows = requireNonNegativeInt(genNode, "indexedRows");
+            if (genNode.hasNonNull("embeddedRows")) {
+                int embeddedRows = requireNonNegativeInt(genNode, "embeddedRows");
+                if (embeddedRows > indexedRows) {
+                    throw new AiJobException(AiJobException.Kind.INVALID_REQUEST, "embeddedRows 不能大于 indexedRows");
+                }
+            }
+            generations.add(new GenerationWrite(generationId, indexedRows));
+        }
+        if (current.generationId() != null) {
+            if (generations.size() != 1 || !current.generationId().equals(generations.getFirst().generationId())) {
+                throw new AiJobException(AiJobException.Kind.INVALID_REQUEST, "重建子任务 generationId 不匹配");
+            }
+        }
+        return new IndexDocumentPayload(documentId, bodySnapshotId, generations, embeddingModel, dimension);
+    }
+
+    private static UUID requireUuidField(JsonNode node, String field) {
+        if (!node.hasNonNull(field) || !node.get(field).isTextual()) {
+            throw new AiJobException(AiJobException.Kind.INVALID_REQUEST, field + " 必须为 UUID");
+        }
+        try {
+            return UUID.fromString(node.get(field).asText().trim());
+        } catch (IllegalArgumentException invalid) {
+            throw new AiJobException(AiJobException.Kind.INVALID_REQUEST, field + " 不是合法 UUID");
+        }
+    }
+
+    private static String requireTextField(JsonNode node, String field, int maxChars) {
+        if (!node.hasNonNull(field) || !node.get(field).isTextual()) {
+            throw new AiJobException(AiJobException.Kind.INVALID_REQUEST, field + " 不能为空");
+        }
+        String text = node.get(field).asText().trim();
+        if (text.isEmpty() || text.length() > maxChars) {
+            throw new AiJobException(AiJobException.Kind.INVALID_REQUEST, field + " 长度不合法");
+        }
+        return text;
+    }
+
+    private static int requireNonNegativeInt(JsonNode node, String field) {
+        if (!node.hasNonNull(field) || !node.get(field).isIntegralNumber()) {
+            throw new AiJobException(AiJobException.Kind.INVALID_REQUEST, field + " 必须为非负整数");
+        }
+        int value = node.get(field).asInt();
+        if (value < 0) {
+            throw new AiJobException(AiJobException.Kind.INVALID_REQUEST, field + " 不能为负数");
+        }
+        return value;
+    }
+
+    private static int requirePositiveInt(JsonNode node, String field) {
+        int value = requireNonNegativeInt(node, field);
+        if (value <= 0) {
+            throw new AiJobException(AiJobException.Kind.INVALID_REQUEST, field + " 必须大于 0");
+        }
+        return value;
+    }
+
+    // ------------------------------------------------------------------
     // 内部工具
     // ------------------------------------------------------------------
 
-    private AiJobRecord requireForLease(UUID jobId, int attempt, long leaseEpoch) {
-        AiJobRecord current = repository.require(jobId);
-        if (current.attemptCount() != attempt || current.leaseEpoch() != leaseEpoch) {
+    /** epoch 与 leaseToken 都必须属于调用方；任务不存在同样视为租约失效（409）。 */
+    private AiJobRecord requireOwnedLease(UUID taskId, long epoch, UUID leaseToken) {
+        AiJobRecord current = repository.find(taskId).orElseThrow(AiJobService::staleLease);
+        if (current.leaseEpoch() != epoch || leaseToken == null
+                || !leaseToken.equals(current.leaseToken())) {
             throw staleLease();
         }
         return current;
     }
 
+    /** 本 epoch 的租约已经结束（成功/失败/取消/过期）；QUEUED 不可能出现在同一 epoch + leaseToken 下。 */
+    private static boolean finished(AiJobRecord job) {
+        return !job.status().leased() && job.status() != AiJobStatus.QUEUED;
+    }
+
     /**
-     * 执行一次合法跃迁：CAS 失败重读一次；二次失败或重读后跃迁非法 → 409 STALE_LEASE。
+     * 执行一次合法跃迁：CAS 失败重读一次；二次失败或重读后跃迁非法 → STALE_LEASE。
      */
     private AiJobRecord transition(AiJobRecord current, AiJobStatus target, long leaseEpoch,
             String errorCode, OffsetDateTime nextAttemptAt, OffsetDateTime now) {
@@ -520,7 +852,11 @@ public class AiJobService {
     }
 
     private static AiJobException staleLease() {
-        return new AiJobException(AiJobException.Kind.STALE_LEASE, "AI Job 租约已失效");
+        return new AiJobException(AiJobException.Kind.STALE_LEASE, "AI 任务租约已失效");
+    }
+
+    private static AiJobException claimConflict() {
+        return new AiJobException(AiJobException.Kind.CLAIM_CONFLICT, "AI 任务认领冲突");
     }
 
     private String writePayload(AiJobCandidate candidate) {
@@ -532,7 +868,7 @@ public class AiJobService {
         }
     }
 
-    /** 指数退避：30/120/480/…，上限 600 秒（与冻结 §3.2 一致）。 */
+    /** 指数退避：30/120/480/…，上限 600 秒。 */
     static long backoffSeconds(int attempt) {
         int boundedAttempt = Math.max(1, attempt);
         long seconds = RETRY_BASE_SECONDS;
@@ -577,13 +913,18 @@ public class AiJobService {
     public record Lease(AiJobRecord job, int attempt, long leaseEpoch, UUID leaseToken) {
     }
 
-    public record Heartbeat(UUID jobId, AiJobStatus status, OffsetDateTime leaseExpiresAt) {
+    public record Heartbeat(AiJobRecord job, boolean cancelRequested) {
     }
 
-    public record ResultsOutcome(UUID jobId, AiJobStatus status, int accepted, int duplicates) {
+    /** {@code replayed=true}：同 epoch + 同 leaseToken 的重复提交，未写任何行。 */
+    public record ResultsOutcome(UUID jobId, AiJobStatus status, int accepted, int duplicates,
+            boolean replayed) {
     }
 
-    public record RecoverySummary(int leaseExpired, int deadlineExpired, int requeued) {
+    public record CompensationSummary(int redispatched, int requeued, int exhausted, int expired) {
+        public boolean idle() {
+            return redispatched == 0 && requeued == 0 && exhausted == 0 && expired == 0;
+        }
     }
 
     public record Snapshot(UUID jobId, UUID projectId, int attempt, long leaseEpoch,
@@ -598,6 +939,48 @@ public class AiJobService {
     }
 
     public record ExistingMemory(UUID id, String type, String title, String content) {
+    }
+
+    public sealed interface TaskSnapshot permits MemoryTaskSnapshot, IndexDocumentTaskSnapshot,
+            DeleteDocumentIndexTaskSnapshot, ReindexGenerationTaskSnapshot {
+    }
+
+    public record MemoryTaskSnapshot(Snapshot snapshot) implements TaskSnapshot {
+    }
+
+    @JsonInclude(JsonInclude.Include.ALWAYS)
+    public record IndexDocumentTaskSnapshot(
+            int schemaVersion,
+            UUID taskId,
+            String taskType,
+            UUID projectId,
+            UUID documentId,
+            UUID generationId,
+            UUID bodySnapshotId,
+            String parseVersion,
+            int bodyChunkCount,
+            int bodyVersion) implements TaskSnapshot {
+    }
+
+    public record DeleteDocumentIndexTaskSnapshot(
+            int schemaVersion,
+            UUID taskId,
+            String taskType,
+            UUID projectId,
+            UUID documentId) implements TaskSnapshot {
+    }
+
+    public record ReindexGenerationTaskSnapshot(
+            int schemaVersion,
+            UUID taskId,
+            String taskType) implements TaskSnapshot {
+    }
+
+    private record GenerationWrite(UUID generationId, int indexedRows) {
+    }
+
+    private record IndexDocumentPayload(UUID documentId, UUID bodySnapshotId,
+            List<GenerationWrite> generations, String embeddingModel, int dimension) {
     }
 
     private record StoredSnapshotPayload(UUID jobId, UUID projectId, int attempt, long leaseEpoch,

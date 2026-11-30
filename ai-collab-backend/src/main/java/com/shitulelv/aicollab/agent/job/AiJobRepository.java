@@ -8,6 +8,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.OffsetDateTime;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -56,62 +57,202 @@ public class AiJobRepository {
         return jdbc.query("SELECT * FROM ai_job WHERE id=?", jobMapper(), id).stream().findFirst();
     }
 
+    /**
+     * 三类索引任务（P2 契约 §4.2）。{@code projectId} 只有 {@code REINDEX_GENERATION} 可为空，由 V105
+     * {@code ck_ai_job_project_bound} 兜底；系统任务 {@code created_by} 为空。
+     */
+    public AiJobRecord createIndexJob(String jobType, UUID projectId, UUID documentId, UUID generationId,
+            UUID parentJobId, int maxAttempts) {
+        if (!AiJobTypes.INDEX_DOCUMENT.equals(jobType) && !AiJobTypes.DELETE_DOCUMENT_INDEX.equals(jobType)
+                && !AiJobTypes.REINDEX_GENERATION.equals(jobType)) {
+            throw new IllegalArgumentException("不是索引任务类型: " + jobType);
+        }
+        return jdbc.queryForObject("""
+                INSERT INTO ai_job (project_id, job_type, status, schema_version, payload,
+                                    max_attempts, document_id, generation_id, parent_job_id)
+                VALUES (?, ?, 'QUEUED', 1, '{}'::jsonb, ?, ?, ?, ?)
+                RETURNING *
+                """, jobMapper(), projectId, jobType, maxAttempts, documentId, generationId, parentJobId);
+    }
+
+    public AiJobRecord createReindexJob(UUID embeddingConfigId, int maxAttempts) {
+        return jdbc.queryForObject("""
+                INSERT INTO ai_job (job_type, status, schema_version, payload, max_attempts)
+                VALUES ('REINDEX_GENERATION', 'QUEUED', 1,
+                        jsonb_build_object('embeddingConfigId', CAST(? AS uuid)), ?)
+                RETURNING *
+                """, jobMapper(), embeddingConfigId, maxAttempts);
+    }
+
+    public Optional<UUID> findReindexEmbeddingConfig(UUID jobId) {
+        return jdbc.query("""
+                SELECT (payload->>'embeddingConfigId')::uuid FROM ai_job
+                WHERE id=? AND job_type='REINDEX_GENERATION' AND payload->>'embeddingConfigId' IS NOT NULL
+                """,
+                (rs, row) -> rs.getObject(1, UUID.class), jobId).stream().findFirst();
+    }
+
+    public Optional<UUID> findEmbeddingConfigForGeneration(UUID generationId) {
+        return jdbc.query("""
+                SELECT (payload->>'embeddingConfigId')::uuid FROM ai_job
+                WHERE job_type='REINDEX_GENERATION' AND payload->>'embeddingConfigId' IS NOT NULL
+                  AND ((generation_id=? AND index_phase IN ('FANNED_OUT', 'ACTIVATED'))
+                       OR (id=? AND status IN ('QUEUED', 'LEASED', 'RUNNING', 'FAILED_RETRYABLE')))
+                """, (rs, row) -> rs.getObject(1, UUID.class), generationId, generationId).stream().findFirst();
+    }
+
+    /** 重建父任务下的子任务按状态计数（契约 §4.2 第 4、5 步）。 */
+    public Map<AiJobStatus, Integer> childStatusCounts(UUID parentJobId) {
+        Map<AiJobStatus, Integer> counts = new java.util.EnumMap<>(AiJobStatus.class);
+        jdbc.query("SELECT status, count(*) AS n FROM ai_job WHERE parent_job_id=? GROUP BY status",
+                rs -> {
+                    counts.put(AiJobStatus.from(rs.getString("status")), rs.getInt("n"));
+                }, parentJobId);
+        return counts;
+    }
+
+    /** 找出某个类型、某个状态的任务（例如 RUNNING 的 REINDEX_GENERATION 父任务）。 */
+    public List<AiJobRecord> findByTypeAndStatus(String jobType, AiJobStatus status, int limit) {
+        return jdbc.query("SELECT * FROM ai_job WHERE job_type=? AND status=? ORDER BY created_at LIMIT ?",
+                jobMapper(), jobType, status.name(), limit);
+    }
+
+    /**
+     * P2-R5 R5-2：找出已完成创建 generation 并扇出子任务、尚待推进激活或放弃的重建父任务。
+     * 命中 V105 部分索引 {@code idx_ai_job_reindex_phase}。
+     */
+    public List<AiJobRecord> findReindexFannedOut(int limit) {
+        int bounded = Math.max(1, Math.min(limit, 200));
+        return jdbc.query("""
+                SELECT * FROM ai_job
+                 WHERE job_type='REINDEX_GENERATION' AND status='SUCCEEDED' AND index_phase='FANNED_OUT'
+                 ORDER BY updated_at, id LIMIT ?
+                """, jobMapper(), bounded);
+    }
+
+    /**
+     * P2-R5 R5-2：{@code REINDEX_GENERATION} 收到 result（generationId）时同事务置 {@code SUCCEEDED}、
+     * {@code generation_id} 与 {@code index_phase='FANNED_OUT'}。
+     */
+    public Optional<AiJobRecord> casCompleteReindex(AiJobRecord current, long leaseEpoch,
+            UUID generationId, String indexPhase, OffsetDateTime now) {
+        return jdbc.query("""
+                UPDATE ai_job
+                   SET status='SUCCEEDED', last_error_code=NULL,
+                       lease_expires_at=NULL, next_attempt_at=NULL,
+                       generation_id=?, index_phase=?,
+                       version=version+1, updated_at=?
+                 WHERE id=? AND version=? AND status=? AND lease_epoch=?
+                   AND job_type='REINDEX_GENERATION'
+                 RETURNING *
+                """, jobMapper(), generationId, indexPhase, now,
+                current.id(), current.version(), current.status().name(), leaseEpoch)
+                .stream().findFirst();
+    }
+
+    /**
+     * P2-R5 R5-2：补偿扫描推进 {@code REINDEX_GENERATION} 的阶段（{@code FANNED_OUT -> ACTIVATED/ABANDONED}），
+     * 带 {@code version + index_phase} CAS 防止并发重复推进。
+     */
+    public Optional<AiJobRecord> casUpdateIndexPhase(UUID jobId, int expectedVersion,
+            String expectedPhase, String targetPhase, OffsetDateTime now) {
+        return jdbc.query("""
+                UPDATE ai_job
+                   SET index_phase=?, version=version+1, updated_at=?
+                 WHERE id=? AND job_type='REINDEX_GENERATION' AND status='SUCCEEDED'
+                   AND version=? AND index_phase=?
+                 RETURNING *
+                """, jobMapper(), targetPhase, now, jobId, expectedVersion, expectedPhase)
+                .stream().findFirst();
+    }
+
     public AiJobRecord require(UUID id) {
         return find(id).orElseThrow(() -> new AiJobException(
                 AiJobException.Kind.NOT_FOUND, "AI Job 不存在"));
     }
 
     /**
-     * QUEUED → LEASED：attempt_count+1、lease_epoch+1、写租约 token/到期时间；
-     * 只有队列条件满足时才成功（CAS version + status + next_attempt_at/deadline）。
+     * P1 认领（契约 §4.3）：条件更新 {@code status='QUEUED' AND lease_epoch=:epoch} → LEASED。
+     * {@code attempt_count+1}（快照的 attempt 从 1 起），{@code lease_epoch} 不变——epoch 只在
+     * 补偿扫描收回租约时 +1，Stream 消息里的 epoch 因此在整个 attempt 内保持有效。
+     * 单条 UPDATE 即原子；并发认领只有一个能拿到行。
      */
-    public Optional<AiJobRecord> casLease(AiJobRecord current, UUID leaseToken,
+    public Optional<AiJobRecord> casClaim(UUID jobId, long epoch, UUID leaseToken,
             OffsetDateTime now, OffsetDateTime leaseExpiresAt) {
         return jdbc.query("""
                 UPDATE ai_job
                    SET status='LEASED', attempt_count=attempt_count+1,
-                       lease_epoch=lease_epoch+1, lease_token=?, lease_expires_at=?,
+                       lease_token=?, lease_expires_at=?,
                        next_attempt_at=NULL, last_error_code=NULL,
                        version=version+1, updated_at=?
-                 WHERE id=? AND version=? AND status='QUEUED'
+                 WHERE id=? AND status='QUEUED' AND lease_epoch=?
                    AND (next_attempt_at IS NULL OR next_attempt_at<=?)
                    AND (deadline_at IS NULL OR deadline_at>?)
                  RETURNING *
                 """, jobMapper(), leaseToken, leaseExpiresAt, now,
-                current.id(), current.version(), now, now).stream().findFirst();
+                jobId, epoch, now, now).stream().findFirst();
     }
 
     /**
-     * 任意合法跃迁（CAS version + status + lease_epoch）。租约 token 在离开租约时清空；
-     * {@code next_attempt_at} 由调用方给出（仅 FAILED_RETRYABLE 有意义）。
+     * 租约内的合法跃迁（CAS version + status + lease_epoch）。{@code lease_token} 保留，
+     * 用于 result/fail 在终态上的幂等判定（同 epoch + 同 leaseToken → 200 不变）；
+     * 离开 LEASED/RUNNING 时清空 {@code lease_expires_at}。
      */
     public Optional<AiJobRecord> casTransition(AiJobRecord current, AiJobStatus target,
             long leaseEpoch, String lastErrorCode, OffsetDateTime nextAttemptAt,
             OffsetDateTime now) {
         return jdbc.query("""
                 UPDATE ai_job
-                   SET status=?, last_error_code=?, lease_token=NULL, lease_expires_at=NULL,
+                   SET status=?, last_error_code=?,
+                       lease_expires_at=CASE WHEN ? THEN lease_expires_at ELSE NULL END,
                        next_attempt_at=?, version=version+1, updated_at=?
                  WHERE id=? AND version=? AND status=? AND lease_epoch=?
                  RETURNING *
-                """, jobMapper(), target.name(), lastErrorCode, nextAttemptAt, now,
+                """, jobMapper(), target.name(), lastErrorCode, target.leased(), nextAttemptAt, now,
                 current.id(), current.version(), current.status().name(), leaseEpoch)
                 .stream().findFirst();
     }
 
     /**
-     * 心跳：CAS version + lease_epoch，只允许 LEASED/RUNNING；LEASED 首次心跳顺带进入 RUNNING。
+     * 心跳：条件 {@code lease_epoch + lease_token}，只允许 LEASED/RUNNING；LEASED 首次心跳进入 RUNNING。
      */
-    public Optional<AiJobRecord> casHeartbeat(AiJobRecord current, long leaseEpoch,
+    public Optional<AiJobRecord> casHeartbeat(UUID jobId, long leaseEpoch, UUID leaseToken,
             OffsetDateTime leaseExpiresAt, OffsetDateTime now) {
         return jdbc.query("""
                 UPDATE ai_job
                    SET status=CASE WHEN status='LEASED' THEN 'RUNNING' ELSE status END,
                        lease_expires_at=?, version=version+1, updated_at=?
-                 WHERE id=? AND version=? AND status IN ('LEASED','RUNNING') AND lease_epoch=?
+                 WHERE id=? AND status IN ('LEASED','RUNNING') AND lease_epoch=? AND lease_token=?
                  RETURNING *
                 """, jobMapper(), leaseExpiresAt, now,
-                current.id(), current.version(), leaseEpoch).stream().findFirst();
+                jobId, leaseEpoch, leaseToken).stream().findFirst();
+    }
+
+    /**
+     * 补偿扫描的"围栏"跃迁（契约 §4.4 规则 2/3/4）：{@code lease_epoch+1} 并清空租约，
+     * 让旧 epoch 的所有回调都变成 409。CAS version + status，两个扫描器并发时只有一个成功。
+     */
+    public Optional<AiJobRecord> casFence(AiJobRecord current, AiJobStatus target,
+            String lastErrorCode, OffsetDateTime now) {
+        return jdbc.query("""
+                UPDATE ai_job
+                   SET status=?, lease_epoch=lease_epoch+1, lease_token=NULL, lease_expires_at=NULL,
+                       next_attempt_at=NULL, last_error_code=COALESCE(?, last_error_code),
+                       version=version+1, updated_at=?
+                 WHERE id=? AND version=? AND status=?
+                 RETURNING *
+                """, jobMapper(), target.name(), lastErrorCode, now,
+                current.id(), current.version(), current.status().name()).stream().findFirst();
+    }
+
+    /** 规则 1：QUEUED 长时间未被认领时触碰 {@code updated_at}（CAS），赢家负责用原 epoch 重新 XADD。 */
+    public Optional<AiJobRecord> casTouchQueued(AiJobRecord current, OffsetDateTime now) {
+        return jdbc.query("""
+                UPDATE ai_job SET version=version+1, updated_at=?
+                 WHERE id=? AND version=? AND status='QUEUED' AND lease_epoch=?
+                 RETURNING *
+                """, jobMapper(), now, current.id(), current.version(), current.leaseEpoch())
+                .stream().findFirst();
     }
 
     // ------------------------------------------------------------------
@@ -296,15 +437,15 @@ public class AiJobRepository {
     // 恢复/重试扫描（只读；写仍走上面的 CAS）
     // ------------------------------------------------------------------
 
-    /** 到期的 QUEUED Job；调度器逐条交给 dispatcher，具体租约仍由 CAS 决定。 */
-    public List<AiJobRecord> findQueued(OffsetDateTime now, int limit) {
+    /** 规则 1：{@code updated_at} 早于 {@code before} 仍未被认领的 QUEUED 任务（未过 deadline）。 */
+    public List<AiJobRecord> findStaleQueued(OffsetDateTime before, OffsetDateTime now, int limit) {
         return jdbc.query("""
                 SELECT * FROM ai_job
-                 WHERE status='QUEUED'
+                 WHERE status='QUEUED' AND updated_at < ?
                    AND (next_attempt_at IS NULL OR next_attempt_at<=?)
                    AND (deadline_at IS NULL OR deadline_at>?)
-                 ORDER BY created_at, id LIMIT ?
-                """, jobMapper(), now, now, Math.max(1, Math.min(limit, 200)));
+                 ORDER BY updated_at, id LIMIT ?
+                """, jobMapper(), before, now, now, Math.max(1, Math.min(limit, 200)));
     }
 
     public List<AiJobRecord> findLeaseExpired(OffsetDateTime now, int limit) {
@@ -390,7 +531,32 @@ public class AiJobRepository {
                 rs.getObject("created_by", UUID.class),
                 rs.getObject("created_at", OffsetDateTime.class),
                 rs.getObject("updated_at", OffsetDateTime.class),
-                rs.getInt("version"));
+                rs.getInt("version"),
+                optionalUuid(rs, "document_id"),
+                optionalUuid(rs, "generation_id"),
+                optionalUuid(rs, "parent_job_id"),
+                optionalString(rs, "index_phase"));
+    }
+
+    /** V105 之前的库（部分集成测试只迁到 V104）没有这几列，读不到时取 {@code null}。 */
+    private static UUID optionalUuid(ResultSet rs, String column) throws SQLException {
+        int index = findColumn(rs, column);
+        return index > 0 ? rs.getObject(index, UUID.class) : null;
+    }
+
+    private static String optionalString(ResultSet rs, String column) throws SQLException {
+        int index = findColumn(rs, column);
+        return index > 0 ? rs.getString(index) : null;
+    }
+
+    private static int findColumn(ResultSet rs, String column) throws SQLException {
+        java.sql.ResultSetMetaData meta = rs.getMetaData();
+        for (int i = 1; i <= meta.getColumnCount(); i++) {
+            if (column.equalsIgnoreCase(meta.getColumnLabel(i))) {
+                return i;
+            }
+        }
+        return -1;
     }
 
     private static RowMapper<AiJobResultRecord> resultMapper() {

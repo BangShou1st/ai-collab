@@ -51,8 +51,9 @@ public class TaskPlanRepository {
                 write(request.seedEvidence() == null ? List.of() : request.seedEvidence()), actor);
         // Step 2: Insert attempt — plan already exists, so attempt.plan_id FK is satisfied.
         jdbc.update("""
-                INSERT INTO ai_task_plan_attempt(id,plan_id,attempt_no,generation_seq,stage,status,created_by)
-                VALUES (?,?,1,1,'SKELETON','QUEUED',?)
+                INSERT INTO ai_task_plan_attempt(id,plan_id,attempt_no,generation_seq,stage,status,
+                  execution_mode,created_by)
+                VALUES (?,?,1,1,'SKELETON','QUEUED','PYTHON',?)
                 """, attemptId, planId, actor);
         // Step 3: Bind attempt as active — attempt now exists, so active_attempt_id FK is satisfied.
         int updated = jdbc.update("""
@@ -220,8 +221,9 @@ public class TaskPlanRepository {
         Integer no = jdbc.queryForObject("SELECT coalesce(max(attempt_no),0)+1 FROM ai_task_plan_attempt WHERE plan_id=?",
                 Integer.class, planId);
         jdbc.update("""
-                INSERT INTO ai_task_plan_attempt(id,plan_id,attempt_no,generation_seq,stage,status,created_by)
-                VALUES (?,?,?,?,?,'QUEUED',?)
+                INSERT INTO ai_task_plan_attempt(id,plan_id,attempt_no,generation_seq,stage,status,
+                  execution_mode,created_by)
+                VALUES (?,?,?,?,?,'QUEUED','PYTHON',?)
                 """, attempt, planId, no, sequence, detailOnly ? "DETAIL" : "SKELETON", actor);
         jdbc.update("""
                 UPDATE ai_task_plan SET status=?,generation_seq=?,active_attempt_id=?,canceled_at=NULL,
@@ -247,8 +249,9 @@ public class TaskPlanRepository {
         Integer no = jdbc.queryForObject("SELECT coalesce(max(attempt_no),0)+1 FROM ai_task_plan_attempt WHERE plan_id=?",
                 Integer.class, planId);
         jdbc.update("""
-                INSERT INTO ai_task_plan_attempt(id,plan_id,attempt_no,generation_seq,stage,status,created_by)
-                VALUES (?,?,?,?, 'DETAIL','QUEUED',?)
+                INSERT INTO ai_task_plan_attempt(id,plan_id,attempt_no,generation_seq,stage,status,
+                  execution_mode,created_by)
+                VALUES (?,?,?,?, 'DETAIL','QUEUED','PYTHON',?)
                 """, attempt, planId, no, plan.generationSeq(), actor);
         jdbc.update("UPDATE ai_task_plan SET active_attempt_id=?,updated_at=now() WHERE id=?", attempt, planId);
         return attempt;
@@ -381,8 +384,9 @@ public class TaskPlanRepository {
                 "SELECT coalesce(max(attempt_no),0)+1 FROM ai_task_plan_attempt WHERE plan_id=?",
                 Integer.class, planId);
         jdbc.update("""
-                INSERT INTO ai_task_plan_attempt(id,plan_id,attempt_no,generation_seq,stage,status,created_by)
-                VALUES (?,?,?,?, 'REPAIR','QUEUED',?)
+                INSERT INTO ai_task_plan_attempt(id,plan_id,attempt_no,generation_seq,stage,status,
+                  execution_mode,created_by)
+                VALUES (?,?,?,?, 'REPAIR','QUEUED','PYTHON',?)
                 """, attempt, planId, no, plan.generationSeq(), actor);
         int updated = jdbc.update("""
                 UPDATE ai_task_plan SET status='REPAIRING',active_attempt_id=?,updated_at=now()
@@ -391,6 +395,40 @@ public class TaskPlanRepository {
                 """, attempt, planId, projectId, baseVersionId, expectedVersionNo);
         if (updated != 1) throw new BusinessException(ErrorCode.PLAN_VERSION_CONFLICT);
         return new PartialRepairStart(require(projectId, planId), attempt, plan.status());
+    }
+
+    /**
+     * P5 progress 的 plan 阶段推进：只允许当前 active attempt/generation 的生成态前移。
+     * 不触碰 attempt 身份或版本。
+     */
+    @Transactional
+    public boolean advancePlanStatus(UUID planId, long generationSeq, UUID attemptId,
+                                     java.util.Collection<TaskPlanStatus> expected,
+                                     TaskPlanStatus target) {
+        if (expected == null || expected.isEmpty()) return false;
+        String placeholders = String.join(",",
+                java.util.Collections.nCopies(expected.size(), "?"));
+        java.util.List<Object> args = new java.util.ArrayList<>();
+        args.add(target.name());
+        args.add(planId);
+        args.add(generationSeq);
+        args.add(attemptId);
+        args.addAll(expected.stream().map(Enum::name).toList());
+        int updated = jdbc.update("""
+                UPDATE ai_task_plan SET status=?,updated_at=now()
+                WHERE id=? AND generation_seq=? AND active_attempt_id=?
+                  AND status IN (%s)
+                """.formatted(placeholders), args.toArray());
+        return updated == 1;
+    }
+
+    public boolean latestVersionIsSkeleton(UUID planId, UUID versionId) {
+        if (versionId == null) return false;
+        Integer count = jdbc.queryForObject("""
+                SELECT count(*) FROM ai_task_plan_version
+                WHERE id=? AND plan_id=? AND source_type='AI_SKELETON'
+                """, Integer.class, versionId, planId);
+        return count != null && count == 1;
     }
 
     @Transactional

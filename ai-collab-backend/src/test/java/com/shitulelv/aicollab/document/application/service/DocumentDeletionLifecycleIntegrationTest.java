@@ -106,13 +106,13 @@ class DocumentDeletionLifecycleIntegrationTest {
                     12, ?, 'READY', 1, ?)
                 """, documentId, projectId, objectKey, ownerId);
         jdbc.update("""
-                INSERT INTO document_chunk(
-                    id, project_id, document_id, chunk_no, content, content_hash,
-                    token_estimate, embedding_provider, embedding_model, embedding_dimension,
-                    embedding_fingerprint, embedding)
-                VALUES (?, ?, ?, 0, '待删除正文', ?, 4, 'test-provider', 'test-model', 1, ?, '[0.1]'::vector)
-                """, UUID.randomUUID(), projectId, documentId,
-                "a".repeat(64), "b".repeat(64));
+                INSERT INTO document_body(document_id,snapshot_id,original_content_hash,parse_version)
+                VALUES (?,?,?,'synthetic')
+                """, documentId, UUID.randomUUID(), "a".repeat(64));
+        jdbc.update("""
+                INSERT INTO document_body_chunk(id, document_id, chunk_no, content, content_hash)
+                VALUES (?, ?, 0, '待删除正文', ?)
+                """, UUID.randomUUID(), documentId, "a".repeat(64));
     }
 
     @Test
@@ -134,7 +134,7 @@ class DocumentDeletionLifecycleIntegrationTest {
         assertThat(jdbc.queryForObject(
                 "SELECT count(*) FROM project_document WHERE id=?", Integer.class, documentId)).isZero();
         assertThat(jdbc.queryForObject(
-                "SELECT count(*) FROM document_chunk WHERE document_id=?", Integer.class, documentId)).isZero();
+                "SELECT count(*) FROM document_body_chunk WHERE document_id=?", Integer.class, documentId)).isZero();
         assertThat(jobStatus()).isEqualTo("DONE");
         assertThat(jdbc.queryForObject(
                 "SELECT count(*) FROM audit_log WHERE project_id=? AND entity_id=? AND action='DOCUMENT_DELETED'",
@@ -155,7 +155,7 @@ class DocumentDeletionLifecycleIntegrationTest {
         assertThat(failed.lastError()).isEqualTo("ERROR:DOCUMENT_STORAGE_UNAVAILABLE");
         assertThat(status()).isEqualTo("DELETING");
         assertThat(jdbc.queryForObject(
-                "SELECT count(*) FROM document_chunk WHERE document_id=?", Integer.class, documentId)).isEqualTo(1);
+                "SELECT count(*) FROM document_body_chunk WHERE document_id=?", Integer.class, documentId)).isEqualTo(1);
 
         doNothing().when(storage).delete(objectKey);
         makeDue();

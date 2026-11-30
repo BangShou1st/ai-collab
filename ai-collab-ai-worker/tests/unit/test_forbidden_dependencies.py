@@ -1,6 +1,7 @@
 """禁入依赖守卫（设计 §6.2）。
 
-P0 的边界是"零数据库、零对象存储、零任务队列、零模型 SDK、零本地推理"：
+P0 的边界是"零数据库、零对象存储、零任务队列、零模型 SDK、零本地推理"；P1 契约 §5 起按包名精确放行
+LangChain 适配器、三家厂商 SDK 与 redis（见 ``P1_ALLOWED``），其余仍禁入：
 这些依赖既不能出现在 ``uv.lock`` 里，也不能被传递依赖带进运行环境。
 本模块只用标准库（``importlib.metadata`` + ``tomllib``）自检，不联网、
 不导入第三方包，也不读取锁文件内容以外的任何数据。
@@ -83,6 +84,44 @@ RULES: tuple[ForbiddenRule, ...] = (
     ),
 )
 
+# P1 契约 §5 明确引入的依赖（以及它们必然带入的 LangChain 协议包）：按包名精确放行，
+# 不放宽前缀——``langchain``（全家桶）、``langchain-community``、``langgraph``、其它厂商 SDK
+# 与 ``redis-*`` 扩展仍然命中。
+P1_ALLOWED: frozenset[str] = frozenset(
+    {
+        "langchain-core",
+        "langchain-openai",
+        "langchain-anthropic",
+        "langchain-google-genai",
+        "langchain-protocol",
+        "openai",
+        "anthropic",
+        "google-genai",
+        "redis",
+    }
+)
+
+# P2 契约 Q13 + P2-R1 第 1 条：只放行 PostgreSQL 驱动 psycopg 3（含二进制实现与连接池），
+# 不放行 Alembic / SQLAlchemy / asyncpg / psycopg2 / pgvector 包；"数据库客户端"前缀保持不变。
+P2_ALLOWED: frozenset[str] = frozenset({"psycopg", "psycopg-binary", "psycopg-pool"})
+
+# P4 契约（docs/design/p4-agent-contract-2026-11-28.md §0/§4.2/§8.3）：Agent 推理循环迁
+# LangGraph。仍按包名**精确**放行（不放宽 "langgraph" 前缀）：langgraph 及其 checkpoint
+# postgres saver 与必然带入的 checkpoint 内核、prebuilt、SDK 与 ormsgpack 序列化层；
+# 其余 langgraph-* 分发（api/cli/dev 等）与 alembic/sqlalchemy/pgvector/numpy 仍然命中。
+P4_ALLOWED: frozenset[str] = frozenset(
+    {
+        "langgraph",
+        "langgraph-checkpoint",
+        "langgraph-checkpoint-postgres",
+        "langgraph-prebuilt",
+        "langgraph-sdk",
+        "ormsgpack",
+    }
+)
+
+ALLOWED: frozenset[str] = P1_ALLOWED | P2_ALLOWED | P4_ALLOWED
+
 
 def find_violations(names: Iterable[str]) -> list[tuple[str, str]]:
     """返回 ``(归一化包名, 所属家族)`` 命中列表，按包名排序去重。"""
@@ -90,7 +129,7 @@ def find_violations(names: Iterable[str]) -> list[tuple[str, str]]:
     hits: set[tuple[str, str]] = set()
     for raw in names:
         normalized = normalize(raw)
-        if not normalized:
+        if not normalized or normalized in ALLOWED:
             continue
         for rule in RULES:
             if normalized in rule.exact or normalized.startswith(rule.prefixes):
@@ -197,17 +236,73 @@ def test_guard_itself_detects_representative_forbidden_packages() -> None:
     """守卫可证伪：代表性禁入包必须命中，当前合法依赖必须放行。"""
 
     forbidden = [
-        "langchain-core",
+        "langchain",
+        "langchain-community",
+        "langgraph-api",
+        "langgraph-cli",
         "llama-index-core",
         "psycopg2-binary",
         "botocore",
         "celery",
         "rq",
-        "openai",
-        "google-genai",
+        "redis-om",
+        "openai-agents",
+        "google-generativeai",
         "torch",
     ]
     hits = find_violations(forbidden)
     assert {name for name, _family in hits} == set(forbidden)
-    allowed = ["fastapi", "pydantic", "pydantic_core", "httpx", "structlog", "uvicorn"]
+    allowed = [
+        "fastapi",
+        "pydantic",
+        "pydantic_core",
+        "httpx",
+        "httpx2",
+        "structlog",
+        "uvicorn",
+        *sorted(ALLOWED),
+    ]
     assert find_violations(allowed) == []
+
+
+def test_p2_allowlist_is_exactly_psycopg3() -> None:
+    """P2-R1 第 1 条：白名单只多出 psycopg 3 三件套，同族其它驱动与 ORM 仍命中。"""
+
+    assert {"psycopg", "psycopg-binary", "psycopg-pool"} == P2_ALLOWED
+    still_forbidden = ["psycopg2", "psycopg2-binary", "asyncpg", "sqlalchemy", "psycopg-c"]
+    assert {name for name, _family in find_violations(still_forbidden)} == set(still_forbidden)
+
+
+def test_p4_allowlist_is_exactly_langgraph_packages() -> None:
+    """P4：白名单只多出 LangGraph 推理栈的精确包名；同族其它分发与禁用四件套仍命中。"""
+
+    in_lock = {normalize(name) for name in lock_package_names()} & P4_ALLOWED
+    assert in_lock == P4_ALLOWED, f"锁文件里的 langgraph 栈与白名单不一致：{sorted(in_lock)}"
+    still_forbidden = [
+        "langchain",
+        "langchain-community",
+        "langgraph-api",
+        "langgraph-cli",
+        "llamaindex",
+        "crewai",
+    ]
+    assert {name for name, _family in find_violations(still_forbidden)} == set(still_forbidden)
+    # P4 契约 §8.3：langgraph 及其 postgres saver 不得带进 alembic/sqlalchemy/pgvector/numpy。
+    rejected_in_lock = {normalize(name) for name in lock_package_names()} & P2_REJECTED
+    assert not rejected_in_lock, f"P4 不得引入：{'、'.join(sorted(rejected_in_lock))}"
+
+
+#: P2-R1 第 1 条点名不引入的包（不在 §6.2 前缀里，单独断言不出现在锁文件中）。
+P2_REJECTED: frozenset[str] = frozenset({"alembic", "sqlalchemy", "pgvector", "numpy"})
+
+
+def test_uv_lock_has_no_p2_rejected_packages() -> None:
+    present = {normalize(name) for name in lock_package_names()} & P2_REJECTED
+    assert not present, f"P2-R1 第 1 条禁止引入：{'、'.join(sorted(present))}"
+
+
+def test_direct_http_dependencies_explicitly_declared() -> None:
+    """代码直接导入的 httpx 与 httpx2 必须显式声明于 [project].dependencies，禁靠传递依赖。"""
+
+    declared = {normalize(name) for name in declared_dependencies(pyproject_data().get("project"))}
+    assert {"httpx", "httpx2"} <= declared

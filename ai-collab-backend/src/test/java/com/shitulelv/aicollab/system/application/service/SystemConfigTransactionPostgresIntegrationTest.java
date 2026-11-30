@@ -1,6 +1,5 @@
 package com.shitulelv.aicollab.system.application.service;
 
-import com.shitulelv.aicollab.agent.application.AgentDynamicScheduleRegistrar;
 import com.shitulelv.aicollab.common.testing.MinioTestImage;
 import com.shitulelv.aicollab.system.api.dto.UpdateSystemConfigRequest;
 import com.shitulelv.aicollab.system.application.view.SystemConfigView;
@@ -109,8 +108,6 @@ class SystemConfigTransactionPostgresIntegrationTest {
     @Autowired StreamMessageListenerContainer<String, MapRecord<String, String, String>> streamContainer;
     @Autowired JdbcTemplate jdbc;
     @Autowired PlatformTransactionManager transactionManager;
-    @MockitoBean AgentDynamicScheduleRegistrar dynamicScheduleRegistrar;
-    @MockitoBean com.shitulelv.aicollab.agent.application.AgentWorkerConcurrencyManager concurrencyManager;
 
     private final CopyOnWriteArrayList<Long> recordedStreamLengths = new CopyOnWriteArrayList<>();
 
@@ -283,24 +280,6 @@ class SystemConfigTransactionPostgresIntegrationTest {
         } finally {
             executor.shutdownNow();
         }
-    }
-
-    @Test
-    @Order(7)
-    void a1_t10_runtimeApplyFailureDoesNotFakeRollbackAndRecoversViaSync() {
-        doThrow(new IllegalStateException("模拟应用失败")).when(concurrencyManager).setConcurrency(anyInt());
-
-        service.updateConfig(ADMIN, request(1L, true, 4, 1600L, 21000L), "admin");
-
-        assertThat(dbVersion()).isEqualTo(2L);
-        assertThat(auditCount()).isEqualTo(1);
-        assertThat(service.getActiveConfig().version()).isEqualTo(1L);
-
-        doNothing().when(concurrencyManager).setConcurrency(anyInt());
-        service.scheduledSync();
-
-        assertThat(service.getActiveConfig().version()).isEqualTo(2L);
-        assertThat(service.getWorkerDelayMs()).isEqualTo(1600L);
     }
 
     @Test

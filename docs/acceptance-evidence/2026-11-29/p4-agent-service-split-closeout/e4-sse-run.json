@@ -1,0 +1,26 @@
+{
+  "clients": 100,
+  "expectedEvents": 101,
+  "terminalObserved": true,
+  "lostCount": 0,
+  "lostEvents": [],
+  "duplicateDeliveries": 0,
+  "reconnectsTotal": 144,
+  "clientsWithReconnect": 100,
+  "clientsCompleted": 100,
+  "clientErrors": [],
+  "liveSamples": 1443,
+  "liveLatencyP50Ms": 330.83,
+  "liveLatencyP99Ms": 26296.79,
+  "replaySamples": 8657,
+  "replayLatencyP50Ms": 34592.44,
+  "replayLatencyP99Ms": 38601.71,
+  "durationSeconds": 66.59,
+  "assertions": {
+    "allClientsReconnected": true,
+    "zeroLost": true,
+    "zeroDuplicate": true,
+    "allClientsCompleted": true
+  },
+  "timestamp": "2026-11-29T09:10:55.763203"
+}

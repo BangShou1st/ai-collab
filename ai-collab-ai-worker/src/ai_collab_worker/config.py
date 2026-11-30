@@ -1,15 +1,22 @@
-"""服务配置（``AI_WORKER_*``）与进程环境 allowlist。
+"""服务配置与进程环境 allowlist。
 
-设计依据：``docs/design/python-ai-capability-plane-2026-11-11.md`` §6.1（模块）、§10.1
-（上线前安全门禁）与 README §8。认知面只读 allowlist 内的 ``AI_WORKER_*`` 变量；进程环境
-一旦出现 ``JWT_SECRET``、``POSTGRES_*``、``*_API_KEY``，或出现未知的 ``AI_WORKER_*``，
-立即失败，避免密钥与数据库凭据被误挂载进 Python 进程。
+设计依据：``docs/design/python-ai-capability-plane-2026-11-11.md`` §6.1 / §10.1、README §8，以及
+P1 契约 ``docs/design/p1-ai-kernel-contract-2026-11-26.md`` §8。认知面只读 allowlist 内的变量；
+进程环境一旦出现 ``JWT_SECRET``、``POSTGRES_*``、``*_API_KEY``，或出现未知的 ``AI_WORKER_*``，
+立即失败，避免密钥与数据库凭据被误挂载进 Python 进程。**Provider 密钥只经凭据租借按次下发**
+（契约 §2），永远不来自环境变量。
 
-P1 的 rerank 配置（服务令牌、Java 网关地址、模型别名、幂等 TTL、候选上限）也走同一
-allowlist；W3.2 的令牌模式与 Ed25519 公钥同样走 allowlist（**私钥只在 Java**）。
-**不新增任何 Provider 密钥字段**，配置里永远不会出现 ``*_API_KEY``。
+变量名：大多数字段是 ``AI_WORKER_<FIELD>``；契约 §8 指定的四个变量按原名读取：
 
-错误信息只包含变量名，绝不包含变量值：值可能是密钥，异常会进日志与错误信封。
+- ``REDIS_URL``（含密码，敏感值：``repr`` 不出，密码登记进日志脱敏）；
+- ``AI_WORKER_ID``（可选，缺省 ``{hostname}-{pid}``）；
+- ``AI_TASK_CONCURRENCY``（Stream 消费并发上限，默认 4）；
+- ``JAVA_INTERNAL_BASE_URL``（Java 内部接口地址；没有任何旧名别名，未知的 ``AI_WORKER_*``
+  一律拒绝启动）。
+
+内部令牌只有 Ed25519 一种：``AI_WORKER_ED25519_PUBLIC_KEYS`` 必填，缺失或非法时
+:func:`ai_collab_worker.main.create_app` 抛 ``AuthConfigurationError``。错误信息只包含变量名，
+绝不包含变量值。
 """
 
 from __future__ import annotations
@@ -18,8 +25,9 @@ import os
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Final, Literal
+from urllib.parse import unquote, urlsplit
 
-from pydantic import Field
+from pydantic import AliasChoices, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 #: 配置变量统一前缀。
@@ -31,31 +39,42 @@ _DEFAULT_PROMPTS_DIR: Final[Path] = Path(__file__).resolve().parents[2] / "promp
 #: 禁入前缀（比对前统一大写，因此天然大小写不敏感）。
 _FORBIDDEN_PREFIXES: Final[tuple[str, ...]] = ("JWT_SECRET", "POSTGRES_")
 
-#: 禁入后缀（比对前统一大写）。Provider 密钥一律留在 Java 控制面。
+#: 禁入后缀（比对前统一大写）。Provider 密钥一律经凭据租借下发。
 _FORBIDDEN_SUFFIXES: Final[tuple[str, ...]] = ("_API_KEY",)
+
+#: 不走 ``AI_WORKER_<FIELD>`` 规则的字段 → 变量名（契约 §8）。
+_ENV_NAME_OVERRIDES: Final[Mapping[str, str]] = {
+    "redis_url": "REDIS_URL",
+    "worker_id": "AI_WORKER_ID",
+    "task_concurrency": "AI_TASK_CONCURRENCY",
+    "java_internal_base_url": "JAVA_INTERNAL_BASE_URL",
+    # P2 契约 §5.2：ai_index 连接串（敏感值），只能是 ai_worker 角色。
+    "index_database_url": "AI_INDEX_DATABASE_URL",
+}
+
+
+def env_name(field: str) -> str:
+    """字段对应的主变量名。"""
+
+    return _ENV_NAME_OVERRIDES.get(field, f"{ENV_PREFIX}{field.upper()}")
 
 
 class UnsafeEnvironmentError(RuntimeError):
-    """进程环境里出现 P0 禁入变量。
-
-    只携带变量名，不携带变量值：值可能是密钥，会随异常进入日志与错误响应。
-    """
+    """进程环境里出现禁入变量。只携带变量名，不携带变量值。"""
 
 
 class Settings(BaseSettings):
-    """``AI_WORKER_*`` 配置（大小写不敏感，未知同前缀变量一律失败）。
-
-    ``extra="forbid"`` 拒绝直接构造时多传字段；环境侧未知的 ``AI_WORKER_*`` 由
-    :func:`assert_env_allowlist` 拦截，因为 pydantic-settings 只按字段读取环境，
-    不会把无关变量当成校验输入。
-    """
+    """worker 配置（大小写不敏感，未知 ``AI_WORKER_*`` 一律失败）。"""
 
     model_config = SettingsConfigDict(
         env_prefix=ENV_PREFIX,
         case_sensitive=False,
         extra="forbid",
+        populate_by_name=True,
         # 不读 .env：配置只来自进程环境，避免把仓库里的开发密钥带进进程。
         env_file=None,
+        # 校验错误不回显输入值：REDIS_URL 里有密码（契约 §8），错误进日志也不能带出来。
+        hide_input_in_errors=True,
     )
 
     host: str = "0.0.0.0"
@@ -66,53 +85,62 @@ class Settings(BaseSettings):
         default_factory=lambda: _DEFAULT_PROMPTS_DIR,
         description="PromptPack 目录；容器里通常只读挂载到 /app/prompts。",
     )
-    service_token: str = Field(
-        default="",
-        repr=False,
-        description="内部服务令牌（只经环境变量传入）；未配置时 rerank 按 fail-closed 拒绝。",
-    )
-    token_mode: Literal["static", "ed25519", "dual"] = Field(
-        default="static",
-        description=(
-            "内部令牌模式：static=静态令牌（默认，行为不变）；ed25519=只验 Java 签发的短令牌；"
-            "dual=轮换过渡（先验 JWT，失败再比较静态令牌）。"
-        ),
-    )
     ed25519_public_keys: str = Field(
         default="",
         repr=False,
         description=(
-            "Ed25519 公钥集合（kid=SPKI DER base64，逗号分隔，支持多 kid 轮换）；"
-            "Python 只持公钥，私钥只在 Java。"
+            "必填：Ed25519 公钥集合（kid=SPKI DER base64，逗号分隔，支持多 kid 轮换）；"
+            "Python 只持公钥，私钥只在 Java。缺失或非法时启动失败。"
         ),
     )
-    allow_insecure_internal: bool = Field(
-        default=False,
-        description="仅测试用：令牌未配置时仍放行 rerank；生产必须保持 false。",
-    )
-    java_gateway_url: str = Field(
+    java_internal_base_url: str = Field(
         default="http://app:8080",
         min_length=1,
-        description="Java 控制面地址；Python 只经此调用内部模型网关。",
-    )
-    model_alias: str = Field(
-        default="rerank-default",
-        min_length=1,
-        max_length=128,
-        description="响应 modelAlias 字段的取值（来自 worker 配置，不取上游响应）。",
-    )
-    idempotency_ttl_seconds: int = Field(
-        default=600,
-        ge=1,
+        validation_alias=AliasChoices("JAVA_INTERNAL_BASE_URL"),
         description=(
-            "rerank/decide 进程内已完成成功响应缓存 TTL（秒），默认 10 分钟；不合并在途请求。"
+            "Java 内部接口地址（凭据租借、用量回报、任务回调）；必须能同时到达所有 Java 实例。"
         ),
     )
-    max_candidates: int = Field(
-        default=50,
+    redis_url: SecretStr | None = Field(
+        default=None,
+        repr=False,
+        validation_alias=AliasChoices("REDIS_URL"),
+        description="Redis 地址（含密码）；配置后启动 Stream 消费，未配置则不消费任务。",
+    )
+    worker_id: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=128,
+        validation_alias=AliasChoices("AI_WORKER_ID"),
+        description="Stream 消费者名；缺省 {hostname}-{pid}。",
+    )
+    index_database_url: SecretStr | None = Field(
+        default=None,
+        repr=False,
+        validation_alias=AliasChoices("AI_INDEX_DATABASE_URL"),
+        description=(
+            "ai_index 连接串（含密码，敏感值）；必须以 ai_worker 角色连接。"
+            "配置后启动检查 + 迁移，并注册 ai_index 就绪检查；未配置则不提供索引与检索。"
+        ),
+    )
+    task_concurrency: int = Field(
+        default=4,
         ge=1,
-        le=50,
-        description="服务端候选上限；不得高于契约的 50。",
+        le=64,
+        validation_alias=AliasChoices("AI_TASK_CONCURRENCY"),
+        description="同时执行的任务上限。",
+    )
+    model_timeout_seconds: float = Field(
+        default=60.0,
+        gt=0,
+        le=600,
+        description="单次模型 HTTP 请求超时（秒），由内核统一设置，不用 SDK 默认值。",
+    )
+    model_max_retries: int = Field(
+        default=2,
+        ge=0,
+        le=5,
+        description="模型请求的重试次数（不含首次），由内核统一设置。",
     )
     query_plan_model_alias: str = Field(
         default="query-plan",
@@ -120,80 +148,109 @@ class Settings(BaseSettings):
         max_length=128,
         description="query plan 响应 modelAlias 的安全口径来源；不在本波响应里返回。",
     )
-    decide_model_alias: str = Field(
-        default="agent-main",
-        min_length=1,
-        max_length=128,
-        description="decide 响应 modelAlias 的取值（来自 worker 配置，不取上游响应）。",
-    )
     query_plan_deadline_ms: int = Field(
         default=8000,
         ge=1,
         le=30_000,
         description="query plan 服务端 deadline 上限；实际取 min(请求 deadlineMs, 本值)。",
     )
-    decide_deadline_ms: int = Field(
-        default=30_000,
-        ge=1,
-        le=30_000,
+    qa_plan_enabled: bool = Field(
+        default=True,
         description=(
-            "decide 服务端 deadline 上限；实际取 min(budget.deadlineMs, 本值)。"
-            "上限与 Java 内部模型网关的 MAX_DEADLINE_MS=30000 对齐。"
-        ),
-    )
-    planning_model_alias: str = Field(
-        default="planning-main",
-        min_length=1,
-        max_length=128,
-        description=(
-            "planning 草稿的模型别名；W5 响应不含 modelAlias 字段，本值保留给后续网关选路"
-            "与日志关联（与 query_plan_model_alias 同口径）。"
-        ),
-    )
-    planning_deadline_ms: int = Field(
-        default=30_000,
-        ge=1,
-        le=120_000,
-        description=(
-            "planning 服务端 deadline 上限；实际取 min(请求 deadlineMs, 本值)。"
-            "请求契约上限为 30000（与 Java 网关 MAX_DEADLINE_MS 对齐），"
-            "本值即使配大也不会放大预算。"
+            "问答 COMPLEX 路由的进程内 query plan 增强（P3 契约 §2.4：Java 侧 "
+            "query.plan.enabled 语义随进程内化迁移到此处；staging 部署前置检查 "
+            "§6.3 要求其生效）。关闭时 COMPLEX 直接使用本地规则结果。"
         ),
     )
     memory_job_deadline_ms: int = Field(
         default=60_000,
         ge=1,
         le=120_000,
-        description="Memory Job 服务端 deadline 上限；实际取 min(请求 deadlineMs, 本值)。",
+        description="记忆抽取任务的执行 deadline（毫秒）。",
     )
     memory_max_candidates: int = Field(
         default=50,
         ge=1,
         le=50,
-        description="每次 Memory Job 提交给 Java 的候选上限；不得高于契约的 50。",
+        description="每次记忆抽取提交给 Java 的候选上限；不得高于契约的 50。",
     )
+    agent_event_flush_interval_ms: int = Field(
+        default=500,
+        ge=50,
+        le=10_000,
+        description="Agent run 事件/增量攒批上报的兜底间隔（毫秒）；节点边界与批满立即刷。",
+    )
+    agent_subgraph_max_concurrency: int = Field(
+        default=3,
+        ge=1,
+        le=16,
+        description="Agent 图内并行（含调研子 Agent Send）的并发上限。",
+    )
+    agent_search_top_k: int = Field(
+        default=8,
+        ge=1,
+        le=20,
+        description="Agent 本地 search_project_knowledge 的检索条数（topK）。",
+    )
+    planning_job_deadline_ms: int = Field(
+        default=300_000,
+        ge=10_000,
+        le=900_000,
+        description="单个规划 attempt 的总 deadline（毫秒）；超时上报可重试失败。",
+    )
+    planning_reflect_enabled: bool = Field(
+        default=True,
+        description="规划细节完成后是否执行反思与受限补丁修复。",
+    )
+
+    @field_validator("redis_url")
+    @classmethod
+    def _check_redis_url(cls, value: SecretStr | None) -> SecretStr | None:
+        if value is None or not value.get_secret_value().strip():
+            return None
+        if urlsplit(value.get_secret_value()).scheme not in {"redis", "rediss"}:
+            # 消息不含值：值里有密码。
+            msg = "REDIS_URL 必须是 redis:// 或 rediss:// URL"
+            raise ValueError(msg)
+        return value
+
+    @field_validator("index_database_url")
+    @classmethod
+    def _check_index_database_url(cls, value: SecretStr | None) -> SecretStr | None:
+        if value is None or not value.get_secret_value().strip():
+            return None
+        if urlsplit(value.get_secret_value()).scheme not in {"postgresql", "postgres"}:
+            # 消息不含值：值里有密码。
+            msg = "AI_INDEX_DATABASE_URL 必须是 postgresql:// URL"
+            raise ValueError(msg)
+        return value
+
+    @classmethod
+    def env_names(cls) -> dict[str, str]:
+        """字段 → 主变量名。"""
+
+        return {name: env_name(name) for name in cls.model_fields}
 
     @classmethod
     def allowed_env_names(cls) -> frozenset[str]:
-        """按模型字段推导允许出现在进程环境里的完整变量名。
+        """允许出现在进程环境里的完整变量名。"""
 
-        新增字段即自动放宽 allowlist，避免"字段加了但变量名忘了登记"。
-        """
+        return frozenset(cls.env_names().values())
 
-        return frozenset(f"{ENV_PREFIX}{name.upper()}" for name in cls.model_fields)
+    def redis_password(self) -> str | None:
+        """``REDIS_URL`` 里的密码（用于登记日志脱敏）；没有则 ``None``。"""
+
+        if self.redis_url is None:
+            return None
+        parts = urlsplit(self.redis_url.get_secret_value())
+        return unquote(parts.password) if parts.password else None
 
 
 def assert_env_allowlist(environ: Mapping[str, str]) -> None:
     """拒绝把密钥/数据库凭据带进认知面进程，命中即抛 :class:`UnsafeEnvironmentError`。
 
-    纯函数：只读入参，不读进程环境、不写任何状态。判定规则均大小写不敏感：
-
-    1. 变量名为 ``JWT_SECRET`` 或以 ``JWT_SECRET`` 开头（如 ``JWT_SECRET_OLD``）；
-    2. 变量名以 ``POSTGRES_`` 开头；
-    3. 变量名以 ``_API_KEY`` 结尾；
-    4. 变量名以 ``AI_WORKER_`` 开头，但不在 :meth:`Settings.allowed_env_names` 里。
-
-    错误信息只写变量名，绝不写变量值。
+    规则均大小写不敏感：``JWT_SECRET*``、``POSTGRES_*``、``*_API_KEY``、以及不在
+    :meth:`Settings.allowed_env_names` 里的 ``AI_WORKER_*``。错误信息只写变量名。
     """
 
     allowed = Settings.allowed_env_names()
@@ -204,7 +261,8 @@ def assert_env_allowlist(environ: Mapping[str, str]) -> None:
         elif name.endswith(_FORBIDDEN_SUFFIXES):
             msg = f"环境变量 {key} 命中 P0 禁入后缀 _API_KEY（Provider 密钥不得进入 Python 进程）"
         elif name.startswith(ENV_PREFIX) and name not in allowed:
-            msg = f"未知环境变量 {key}；只允许 {', '.join(sorted(allowed))}"
+            listed = sorted(n for n in allowed if n.startswith(ENV_PREFIX))
+            msg = f"未知环境变量 {key}；只允许 {', '.join(listed)}"
         else:
             continue
         raise UnsafeEnvironmentError(msg)
@@ -213,9 +271,7 @@ def assert_env_allowlist(environ: Mapping[str, str]) -> None:
 def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
     """校验 allowlist 后构造 :class:`Settings`。
 
-    ``environ`` 缺省读 ``os.environ``（服务启动路径）；显式传入映射时只使用该映射，
-    缺失字段取模型默认值，因此显式映射的调用不依赖进程环境，便于测试与容器入口。
-    非法取值（如 ``AI_WORKER_PORT=abc``）抛 ``pydantic.ValidationError``。
+    ``environ`` 缺省读 ``os.environ``；显式传入映射时只使用该映射，缺失字段取模型默认值。
     """
 
     effective = os.environ if environ is None else environ
@@ -224,21 +280,14 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
 
 
 def _settings_values(environ: Mapping[str, str]) -> dict[str, Any]:
-    """把环境映射投影成 ``Settings`` 的初始化参数（缺失字段补模型默认值）。
-
-    显式补齐默认值是为了隔离进程环境：既然传了映射就只认映射，避免宿主环境里的
-    ``AI_WORKER_*`` 串进调用方的确定输入。
-    """
+    """把环境映射投影成 ``Settings`` 的初始化参数（缺失字段补模型默认值）。"""
 
     provided = {key.upper(): value for key, value in environ.items()}
     values: dict[str, Any] = {}
     for name, field in Settings.model_fields.items():
-        env_name = f"{ENV_PREFIX}{name.upper()}"
-        values[name] = (
-            provided[env_name]
-            if env_name in provided
-            else field.get_default(call_default_factory=True)
-        )
+        key = env_name(name)
+        found = provided.get(key)
+        values[name] = found if found is not None else field.get_default(call_default_factory=True)
     return values
 
 
@@ -247,5 +296,6 @@ __all__ = [
     "Settings",
     "UnsafeEnvironmentError",
     "assert_env_allowlist",
+    "env_name",
     "load_settings",
 ]

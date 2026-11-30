@@ -46,6 +46,18 @@ public class AuditService {
     }
 
     /**
+     * 用调用方指定的 ID 写审计行（P6 项目事件用）。
+     *
+     * <p>项目事件的 {@code eventId} 必须与 {@code audit_log.id} 同值：RocketMQ 事务回查
+     * 按 {@code eventId} 查 {@code audit_log} 裁决半消息提交还是回滚，ID 必须由发布方
+     * 在发消息之前生成。</p>
+     */
+    public void writeWithId(UUID auditId, UUID projectId, UUID userId, String action, String entityType,
+                            UUID entityId, Map<String, ?> detail) {
+        mapper.insertWithDetail(auditId, projectId, userId, action, entityType, entityId,
+                serializeDetail(detail), UUID.randomUUID());
+    }
+    /**
      * 安全序列化 detail。逐字段限制文本值长度，保证输出始终是合法 JSON。
      */
     private String serializeDetail(Map<String, ?> detail) {
@@ -75,3 +87,4 @@ public class AuditService {
         }
     }
 }
+

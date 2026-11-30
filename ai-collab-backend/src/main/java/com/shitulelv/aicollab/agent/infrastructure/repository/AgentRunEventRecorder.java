@@ -57,22 +57,11 @@ public class AgentRunEventRecorder {
      * 共享的低层助手仍由本类以包内可见性提供，避免两份实现漂移。
      */
     private final AgentDelegationRecorder delegation;
-    /** 委派唤醒事件发布器（V82 §3.4）：事务提交后发布 AgentDelegationWakeEvent。 */
-    @org.springframework.beans.factory.annotation.Autowired(required = false)
-    private org.springframework.context.ApplicationEventPublisher wakePublisher;
-    /**
-     * run 入队通知发送器（M2 §3.1 双轨制）：MQ 装配时注入，各"进入 QUEUED"落点经
-     * {@link #notifyRunQueued} 在事务提交后发消息；未装配时为 null，落点静默跳过。
-     */
-    @org.springframework.beans.factory.annotation.Autowired(required = false)
-    private com.shitulelv.aicollab.agent.application.runtime.AgentRunQueuedNotifier queuedNotifier;
     @org.springframework.beans.factory.annotation.Autowired
     @org.springframework.context.annotation.Lazy
     private com.shitulelv.aicollab.agent.application.runtime.AgentEventService events;
     public boolean atomicEventsEnabled() { return events != null; }
     public void setEvents(com.shitulelv.aicollab.agent.application.runtime.AgentEventService events) { this.events = events; }
-    /** 测试装配入口：注入事件发布器（生产由 Spring 完成字段的 @Autowired 注入）。 */
-    public void setWakePublisher(org.springframework.context.ApplicationEventPublisher wakePublisher) { this.wakePublisher = wakePublisher; }
     public static boolean ownsEvent(com.shitulelv.aicollab.agent.domain.model.AgentEventType type) {
         return java.util.Set.of("MODEL_COMPLETED","TOOL_CALL_COMPLETED","TOOL_CALL_FAILED","RUN_SUCCEEDED","RUN_FAILED","RUN_CANCELED","RUN_BUDGET_EXCEEDED","WAITING_FOR_USER_INPUT","APPROVAL_REQUESTED","APPROVAL_UPDATED","RUN_PAUSE_REQUESTED","RUN_PAUSED","RUN_RESUMED").contains(type.name());
     }
@@ -109,35 +98,12 @@ public class AgentRunEventRecorder {
     }
 
     /**
-     * 子终态事务提交后发布委派唤醒事件（设计文档 §3.4）：事务活跃时注册 afterCommit
-     * 同步（项目惯例，与 AgentEventService 同款），无事务时直接发布（测试路径）。
-     * 发布器缺失（单测手工构造）时静默跳过——唤醒是优化非正确性依赖，tick 兜底。
+     * 子终态事务提交后发布委派唤醒事件：P4 起委派在 Python 图内 Send 展开、委派账本停用
+     * （契约 §2 行 11），本通道随之移除；保留空实现以兼容既有调用点（父运行无子运行，
+     * 调用即 no-op）。P7 随账本表一起删除。
      */
     void publishDelegationWake(java.util.UUID parentRunId) {
-        if (wakePublisher == null) return;
-        var wakeEvent = new com.shitulelv.aicollab.agent.application.runtime.AgentDelegationWakeEvent(parentRunId);
-        if (TransactionSynchronizationManager.isActualTransactionActive()
-                && TransactionSynchronizationManager.isSynchronizationActive()) {
-            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-                @Override
-                public void afterCommit() {
-                    wakePublisher.publishEvent(wakeEvent);
-                }
-            });
-        } else {
-            wakePublisher.publishEvent(wakeEvent);
-        }
-    }
-
-    /**
-     * run "进入 QUEUED" 的入队通知（M2 §3.1 双轨制）：事务提交后经
-     * {@code AgentRunQueuedNotifier} 发 MQ 消息触发消费侧 claim 尝试。
-     * 发送器缺失（MQ 总闸关闭/单测手工构造）时静默跳过——通知是优化非正确性依赖，
-     * 调度 tick 轮询兜底永不删。委派子运行创建与父运行回收经本方法复用同一落点。
-     */
-    void notifyRunQueued(java.util.UUID runId, String source) {
-        if (queuedNotifier == null) return;
-        queuedNotifier.notifyQueuedAfterCommit(runId, source);
+        // no-op：P4 无 child run
     }
 
     /**
@@ -1073,13 +1039,12 @@ public class AgentRunEventRecorder {
         if (status == AgentRunStatus.PAUSED) {
             requireRunUpdate(jdbc.update("""
                     UPDATE agent_run SET status='QUEUED',pause_requested_at=NULL,finished_at=NULL,
+                      claim_version=COALESCE(claim_version,0)+1,
                       updated_at=now(),version=version+1
                     WHERE project_id=? AND id=? AND status='PAUSED'
                     """, projectId, runId));
             event(projectId, runId, "RUN_RESUMED",
                     json.createObjectNode().put("status", AgentRunStatus.QUEUED.name()));
-            // M2 双轨制：暂停恢复转回 QUEUED，事务提交后发入队通知（tick 兜底）
-            notifyRunQueued(runId, "RUN_RESUMED");
             return findRun(projectId, runId).orElseThrow(() -> new BusinessException(ErrorCode.AGENT_RUN_NOT_FOUND));
         }
         if ((status == AgentRunStatus.QUEUED || status == AgentRunStatus.RUNNING) && !requested) {
@@ -1157,8 +1122,6 @@ public class AgentRunEventRecorder {
                 tokens(completion.completionTokens(), completion.content()),
                 completion.promptTokens() == null || completion.completionTokens() == null,
                 retry, run.projectId(), run.id(), run.version()));
-        // M2 双轨制：无效决策的自动重试转回 QUEUED（finalFailure 时为 FAILED，不发通知）
-        if (retry) notifyRunQueued(run.id(), "RUN_RETRY_INVALID_DECISION");
     }
 
     @Transactional
@@ -1237,8 +1200,6 @@ public class AgentRunEventRecorder {
                 completion.promptTokens() == null || completion.completionTokens() == null,
                 truncate(completion.provider(), 80), truncate(completion.model(), 120),
                 run.projectId(), run.id(), run.version()));
-        // M2 双轨制：工具结果落库后运行转回 QUEUED，事务提交后发入队通知
-        notifyRunQueued(run.id(), "TOOL_RESULT_REQUEUED");
     }
     /** 旧路径委派受理（V22 时代 DELEGATE 决策协议）：已拆出到 {@link AgentDelegationRecorder}。 */
     @Transactional
@@ -1297,8 +1258,6 @@ public class AgentRunEventRecorder {
                   updated_at=now(),version=version+1
                 WHERE project_id=? AND id=? AND version=? AND status='RUNNING'
                 """, run.projectId(), run.id(), run.version()));
-        // M2 双轨制：显式重新排队转回 QUEUED，事务提交后发入队通知
-        notifyRunQueued(run.id(), "RUN_REQUEUED");
     }
 
     /**
@@ -1657,12 +1616,11 @@ public class AgentRunEventRecorder {
         int updated = jdbc.update("""
                 UPDATE agent_run SET status='QUEUED',
                   finished_at=NULL,lease_owner=NULL,lease_expires_at=NULL,
+                  claim_version=COALESCE(claim_version,0)+1,
                   updated_at=now(),version=version+1
                 WHERE project_id=? AND id=? AND version=? AND status='WAITING_FOR_USER_INPUT'
                 """, run.projectId(), run.id(), run.version());
         requireRunUpdate(updated);
-        // M2 双轨制：用户补充输入后运行转回 QUEUED，事务提交后发入队通知
-        notifyRunQueued(run.id(), "USER_INPUT_CONTINUED");
 
         // 记录用户回复并取得真实消息 ID，同事务内关联到工作状态
         UUID messageId = jdbc.queryForObject("""
@@ -2003,12 +1961,16 @@ public class AgentRunEventRecorder {
                 WHERE s.run_id=? AND s.type='TOOL_CALL_COMPLETED' AND s.reason='TOOL_SUCCESS'
                   AND coalesce(s.output_json->>'status','SUCCEEDED')='SUCCEEDED'
                   AND EXISTS (
-                    SELECT b.id FROM document_body_chunk b JOIN project_document d ON d.id=b.document_id
-                    WHERE b.id::text=c.value->>'chunkId' AND d.id::text=c.value->>'documentId' AND d.project_id=? AND d.status<>'DELETING' AND NOT d.access_blocked
-                    UNION ALL SELECT b.id FROM document_chunk b JOIN project_document d ON d.id=b.document_id
-                    WHERE b.id::text=c.value->>'chunkId' AND d.id::text=c.value->>'documentId' AND d.project_id=? AND d.status='READY' AND NOT d.access_blocked)
+                    SELECT 1 FROM document_body_chunk b
+                    JOIN document_body body ON body.document_id=b.document_id
+                    JOIN project_document d ON d.id=b.document_id
+                    JOIN connector_document_visibility v ON v.project_id=d.project_id AND v.id=d.id
+                    WHERE b.id::text=c.value->>'chunkId' AND d.id::text=c.value->>'documentId'
+                      AND b.chunk_no::text=c.value->>'chunkNo' AND b.content_hash=c.value->>'contentHash'
+                      AND body.snapshot_id::text=c.value->>'bodySnapshotId'
+                      AND d.project_id=? AND v.readable)
                 ORDER BY s.sequence_no
-                """, String.class, runId, projectId, projectId)) {
+                """, String.class, runId, projectId)) {
             try { var citation = json.readValue(value, AgentCitation.class); evidence.putIfAbsent(citation.chunkId(), citation); }
             catch (JsonProcessingException malformed) { /* Only persisted, structured source identities are exposed. */ }
         }
@@ -2031,15 +1993,17 @@ public class AgentRunEventRecorder {
                 WHERE s.run_id=? AND s.type='DELEGATION_COMPLETED'
                   AND c.value->>'chunkId'=ANY(?::text[])
                   AND EXISTS (
-                    SELECT b.id FROM document_body_chunk b JOIN project_document d ON d.id=b.document_id
-                    WHERE b.id=ANY(?::uuid[]) AND b.id::text=c.value->>'chunkId' AND d.id::text=c.value->>'documentId'
-                      AND d.project_id=? AND d.status<>'DELETING' AND NOT d.access_blocked
-                    UNION ALL SELECT b.id FROM document_chunk b JOIN project_document d ON d.id=b.document_id
-                    WHERE b.id=ANY(?::uuid[]) AND b.id::text=c.value->>'chunkId' AND d.id::text=c.value->>'documentId'
-                      AND d.project_id=? AND d.status='READY' AND NOT d.access_blocked)
+                    SELECT 1 FROM document_body_chunk b
+                    JOIN document_body body ON body.document_id=b.document_id
+                    JOIN project_document d ON d.id=b.document_id
+                    JOIN connector_document_visibility v ON v.project_id=d.project_id AND v.id=d.id
+                    WHERE b.id::text=c.value->>'chunkId' AND d.id::text=c.value->>'documentId'
+                      AND b.chunk_no::text=c.value->>'chunkNo' AND b.content_hash=c.value->>'contentHash'
+                      AND body.snapshot_id::text=c.value->>'bodySnapshotId'
+                      AND d.project_id=? AND v.readable)
                 ORDER BY c.value->>'chunkId', s.sequence_no
                 LIMIT 50
-                """, String.class, runId, requestedIds, requestedIds, projectId, requestedIds, projectId)) {
+                """, String.class, runId, requestedIds, projectId)) {
             try {
                 var citation = json.readValue(value, AgentCitation.class);
                 evidence.putIfAbsent(citation.chunkId(), citation);

@@ -1,0 +1,596 @@
+{
+  "environment": {
+    "java": "http://127.0.0.1:18080",
+    "javaB": "http://127.0.0.1:18081",
+    "postgresContainer": "p4-postgres",
+    "leaseDuration": "PT20S",
+    "compensationInterval": "5s",
+    "workerConcurrency": "2"
+  },
+  "approvals": [
+    {
+      "runId": "ec216f42-ca45-49a1-957e-ae889314a563",
+      "action": "approve",
+      "title": "E3 审批创建任务 085608",
+      "statusBeforeApproval": "WAITING_FOR_APPROVAL",
+      "tasksBeforeApproval": 0,
+      "proposal": {
+        "id": "9f9fa2de-4c57-425c-85f7-d241c5893bcb",
+        "status": "PENDING",
+        "revision": 1,
+        "toolName": "create_task_after_approval"
+      },
+      "approvalHttpStatus": 200,
+      "statusAfterApproval": "RUNNING",
+      "tasksAfterApproval": 1,
+      "terminalStatus": "SUCCEEDED",
+      "ledger": {
+        "total": 1,
+        "distinctInvocations": 1,
+        "succeeded": 1,
+        "pending": 0,
+        "unknown": 0,
+        "duplicateLedgerRows": 0
+      },
+      "execution": {
+        "toolExecutionSteps": 1,
+        "settledInvocations": 1,
+        "duplicateExecutions": 0,
+        "ledgerMismatch": 0
+      },
+      "finalProposal": {
+        "id": "9f9fa2de-4c57-425c-85f7-d241c5893bcb",
+        "status": "APPROVED",
+        "revision": 1,
+        "toolName": "create_task_after_approval"
+      }
+    },
+    {
+      "runId": "b4b3c94c-6ea3-435a-bec5-78f996627537",
+      "action": "reject",
+      "title": "E3 拒绝任务 085608",
+      "statusBeforeApproval": "WAITING_FOR_APPROVAL",
+      "tasksBeforeApproval": 0,
+      "proposal": {
+        "id": "c112aa48-9bb0-4332-81d7-0384f48cf1a9",
+        "status": "PENDING",
+        "revision": 1,
+        "toolName": "create_task_after_approval"
+      },
+      "approvalHttpStatus": 200,
+      "statusAfterApproval": "RUNNING",
+      "tasksAfterApproval": 0,
+      "terminalStatus": "SUCCEEDED",
+      "ledger": {
+        "total": 1,
+        "distinctInvocations": 1,
+        "succeeded": 0,
+        "pending": 0,
+        "unknown": 0,
+        "duplicateLedgerRows": 0
+      },
+      "execution": {
+        "toolExecutionSteps": 1,
+        "settledInvocations": 1,
+        "duplicateExecutions": 0,
+        "ledgerMismatch": 0
+      },
+      "finalProposal": {
+        "id": "c112aa48-9bb0-4332-81d7-0384f48cf1a9",
+        "status": "REJECTED",
+        "revision": 1,
+        "toolName": "create_task_after_approval"
+      }
+    }
+  ],
+  "runs": [
+    {
+      "run": 0,
+      "phase": "before_tool",
+      "runId": "b8578709-1559-420d-8d81-01f53d093ecb",
+      "observedPhase": "after_tool",
+      "crashedWhileActive": true,
+      "killAt": 1795913782.5708835,
+      "recoveryAt": 1795913804.654692,
+      "recoverySeconds": 22.084,
+      "terminalStatus": "SUCCEEDED",
+      "ledger": {
+        "total": 1,
+        "distinctInvocations": 1,
+        "succeeded": 1,
+        "pending": 0,
+        "unknown": 0,
+        "duplicateLedgerRows": 0
+      },
+      "execution": {
+        "toolExecutionSteps": 1,
+        "settledInvocations": 1,
+        "duplicateExecutions": 0,
+        "ledgerMismatch": 0
+      }
+    },
+    {
+      "run": 1,
+      "phase": "before_tool",
+      "runId": "0ca5020b-67cc-4a2a-bfb9-1e7233742c99",
+      "observedPhase": "after_tool",
+      "crashedWhileActive": true,
+      "killAt": 1795913809.6214473,
+      "recoveryAt": 1795913829.745928,
+      "recoverySeconds": 20.124,
+      "terminalStatus": "SUCCEEDED",
+      "ledger": {
+        "total": 1,
+        "distinctInvocations": 1,
+        "succeeded": 1,
+        "pending": 0,
+        "unknown": 0,
+        "duplicateLedgerRows": 0
+      },
+      "execution": {
+        "toolExecutionSteps": 1,
+        "settledInvocations": 1,
+        "duplicateExecutions": 0,
+        "ledgerMismatch": 0
+      }
+    },
+    {
+      "run": 2,
+      "phase": "before_tool",
+      "runId": "d338c997-3593-41f8-b6d7-e7c95aca0c9b",
+      "observedPhase": "after_tool",
+      "crashedWhileActive": true,
+      "killAt": 1795913834.8594797,
+      "recoveryAt": 1795913854.812592,
+      "recoverySeconds": 19.953,
+      "terminalStatus": "SUCCEEDED",
+      "ledger": {
+        "total": 1,
+        "distinctInvocations": 1,
+        "succeeded": 1,
+        "pending": 0,
+        "unknown": 0,
+        "duplicateLedgerRows": 0
+      },
+      "execution": {
+        "toolExecutionSteps": 1,
+        "settledInvocations": 1,
+        "duplicateExecutions": 0,
+        "ledgerMismatch": 0
+      }
+    },
+    {
+      "run": 3,
+      "phase": "before_tool",
+      "runId": "dff76207-81b5-428b-907b-11c61c1bbd0f",
+      "observedPhase": "after_tool",
+      "crashedWhileActive": true,
+      "killAt": 1795913859.7146528,
+      "recoveryAt": 1795913879.879548,
+      "recoverySeconds": 20.165,
+      "terminalStatus": "SUCCEEDED",
+      "ledger": {
+        "total": 1,
+        "distinctInvocations": 1,
+        "succeeded": 1,
+        "pending": 0,
+        "unknown": 0,
+        "duplicateLedgerRows": 0
+      },
+      "execution": {
+        "toolExecutionSteps": 1,
+        "settledInvocations": 1,
+        "duplicateExecutions": 0,
+        "ledgerMismatch": 0
+      }
+    },
+    {
+      "run": 4,
+      "phase": "before_tool",
+      "runId": "f6947d09-1c6a-405f-abf4-19fddca551e8",
+      "observedPhase": "after_tool",
+      "crashedWhileActive": true,
+      "killAt": 1795913884.990312,
+      "recoveryAt": 1795913904.957695,
+      "recoverySeconds": 19.967,
+      "terminalStatus": "SUCCEEDED",
+      "ledger": {
+        "total": 1,
+        "distinctInvocations": 1,
+        "succeeded": 1,
+        "pending": 0,
+        "unknown": 0,
+        "duplicateLedgerRows": 0
+      },
+      "execution": {
+        "toolExecutionSteps": 1,
+        "settledInvocations": 1,
+        "duplicateExecutions": 0,
+        "ledgerMismatch": 0
+      }
+    },
+    {
+      "run": 5,
+      "phase": "before_tool",
+      "runId": "dbe7e94b-629e-4cf2-b122-9738f8cf3550",
+      "observedPhase": "after_tool",
+      "crashedWhileActive": true,
+      "killAt": 1795913909.881225,
+      "recoveryAt": 1795913930.043696,
+      "recoverySeconds": 20.162,
+      "terminalStatus": "SUCCEEDED",
+      "ledger": {
+        "total": 1,
+        "distinctInvocations": 1,
+        "succeeded": 1,
+        "pending": 0,
+        "unknown": 0,
+        "duplicateLedgerRows": 0
+      },
+      "execution": {
+        "toolExecutionSteps": 1,
+        "settledInvocations": 1,
+        "duplicateExecutions": 0,
+        "ledgerMismatch": 0
+      }
+    },
+    {
+      "run": 6,
+      "phase": "before_tool",
+      "runId": "8346207d-f040-4249-a485-b52744cd6488",
+      "observedPhase": "after_tool",
+      "crashedWhileActive": true,
+      "killAt": 1795913935.1647434,
+      "recoveryAt": 1795913955.102008,
+      "recoverySeconds": 19.937,
+      "terminalStatus": "SUCCEEDED",
+      "ledger": {
+        "total": 1,
+        "distinctInvocations": 1,
+        "succeeded": 1,
+        "pending": 0,
+        "unknown": 0,
+        "duplicateLedgerRows": 0
+      },
+      "execution": {
+        "toolExecutionSteps": 1,
+        "settledInvocations": 1,
+        "duplicateExecutions": 0,
+        "ledgerMismatch": 0
+      }
+    },
+    {
+      "run": 7,
+      "phase": "during_tool",
+      "runId": "b23ff7f2-9a56-47f9-863d-81a09b29d13c",
+      "observedPhase": "after_tool",
+      "crashedWhileActive": true,
+      "killAt": 1795913960.589018,
+      "recoveryAt": 1795913980.17274,
+      "recoverySeconds": 19.584,
+      "terminalStatus": "SUCCEEDED",
+      "ledger": {
+        "total": 1,
+        "distinctInvocations": 1,
+        "succeeded": 1,
+        "pending": 0,
+        "unknown": 0,
+        "duplicateLedgerRows": 0
+      },
+      "execution": {
+        "toolExecutionSteps": 1,
+        "settledInvocations": 1,
+        "duplicateExecutions": 0,
+        "ledgerMismatch": 0
+      }
+    },
+    {
+      "run": 8,
+      "phase": "during_tool",
+      "runId": "330048f9-8bdc-4d76-8bf0-e897b4d8bb1e",
+      "observedPhase": "after_tool",
+      "crashedWhileActive": true,
+      "killAt": 1795913985.6428428,
+      "recoveryAt": 1795914005.252322,
+      "recoverySeconds": 19.609,
+      "terminalStatus": "SUCCEEDED",
+      "ledger": {
+        "total": 1,
+        "distinctInvocations": 1,
+        "succeeded": 1,
+        "pending": 0,
+        "unknown": 0,
+        "duplicateLedgerRows": 0
+      },
+      "execution": {
+        "toolExecutionSteps": 1,
+        "settledInvocations": 1,
+        "duplicateExecutions": 0,
+        "ledgerMismatch": 0
+      }
+    },
+    {
+      "run": 9,
+      "phase": "during_tool",
+      "runId": "d2262eff-a263-4792-a4ca-302ec3160387",
+      "observedPhase": "after_tool",
+      "crashedWhileActive": true,
+      "killAt": 1795914010.7075026,
+      "recoveryAt": 1795914030.317588,
+      "recoverySeconds": 19.61,
+      "terminalStatus": "SUCCEEDED",
+      "ledger": {
+        "total": 1,
+        "distinctInvocations": 1,
+        "succeeded": 1,
+        "pending": 0,
+        "unknown": 0,
+        "duplicateLedgerRows": 0
+      },
+      "execution": {
+        "toolExecutionSteps": 1,
+        "settledInvocations": 1,
+        "duplicateExecutions": 0,
+        "ledgerMismatch": 0
+      }
+    },
+    {
+      "run": 10,
+      "phase": "during_tool",
+      "runId": "21e95ca1-0f19-4a40-8102-bb2285e6416a",
+      "observedPhase": "after_tool",
+      "crashedWhileActive": true,
+      "killAt": 1795914035.787439,
+      "recoveryAt": 1795914055.414392,
+      "recoverySeconds": 19.627,
+      "terminalStatus": "SUCCEEDED",
+      "ledger": {
+        "total": 1,
+        "distinctInvocations": 1,
+        "succeeded": 1,
+        "pending": 0,
+        "unknown": 0,
+        "duplicateLedgerRows": 0
+      },
+      "execution": {
+        "toolExecutionSteps": 1,
+        "settledInvocations": 1,
+        "duplicateExecutions": 0,
+        "ledgerMismatch": 0
+      }
+    },
+    {
+      "run": 11,
+      "phase": "during_tool",
+      "runId": "aea4d8bf-cbd7-469b-bbfe-10903fa67594",
+      "observedPhase": "after_tool",
+      "crashedWhileActive": true,
+      "killAt": 1795914060.8919325,
+      "recoveryAt": 1795914080.480556,
+      "recoverySeconds": 19.589,
+      "terminalStatus": "SUCCEEDED",
+      "ledger": {
+        "total": 1,
+        "distinctInvocations": 1,
+        "succeeded": 1,
+        "pending": 0,
+        "unknown": 0,
+        "duplicateLedgerRows": 0
+      },
+      "execution": {
+        "toolExecutionSteps": 1,
+        "settledInvocations": 1,
+        "duplicateExecutions": 0,
+        "ledgerMismatch": 0
+      }
+    },
+    {
+      "run": 12,
+      "phase": "during_tool",
+      "runId": "98452084-0d78-42fe-8c20-333ecde5329b",
+      "observedPhase": "after_tool",
+      "crashedWhileActive": true,
+      "killAt": 1795914086.2891672,
+      "recoveryAt": 1795914105.580627,
+      "recoverySeconds": 19.291,
+      "terminalStatus": "SUCCEEDED",
+      "ledger": {
+        "total": 1,
+        "distinctInvocations": 1,
+        "succeeded": 1,
+        "pending": 0,
+        "unknown": 0,
+        "duplicateLedgerRows": 0
+      },
+      "execution": {
+        "toolExecutionSteps": 1,
+        "settledInvocations": 1,
+        "duplicateExecutions": 0,
+        "ledgerMismatch": 0
+      }
+    },
+    {
+      "run": 13,
+      "phase": "during_tool",
+      "runId": "35881170-2bf9-490d-abc3-b0757fb0abcf",
+      "observedPhase": "after_tool",
+      "crashedWhileActive": true,
+      "killAt": 1795914111.0267134,
+      "recoveryAt": 1795914130.667485,
+      "recoverySeconds": 19.641,
+      "terminalStatus": "SUCCEEDED",
+      "ledger": {
+        "total": 1,
+        "distinctInvocations": 1,
+        "succeeded": 1,
+        "pending": 0,
+        "unknown": 0,
+        "duplicateLedgerRows": 0
+      },
+      "execution": {
+        "toolExecutionSteps": 1,
+        "settledInvocations": 1,
+        "duplicateExecutions": 0,
+        "ledgerMismatch": 0
+      }
+    },
+    {
+      "run": 14,
+      "phase": "after_tool",
+      "runId": "5e4f9c97-a673-47dd-b214-e797ea9a0ea4",
+      "observedPhase": "after_tool",
+      "crashedWhileActive": true,
+      "killAt": 1795914135.583635,
+      "recoveryAt": 1795914155.731232,
+      "recoverySeconds": 20.148,
+      "terminalStatus": "SUCCEEDED",
+      "ledger": {
+        "total": 1,
+        "distinctInvocations": 1,
+        "succeeded": 1,
+        "pending": 0,
+        "unknown": 0,
+        "duplicateLedgerRows": 0
+      },
+      "execution": {
+        "toolExecutionSteps": 1,
+        "settledInvocations": 1,
+        "duplicateExecutions": 0,
+        "ledgerMismatch": 0
+      }
+    },
+    {
+      "run": 15,
+      "phase": "after_tool",
+      "runId": "f69210d6-9c7c-465b-b125-73b290923aba",
+      "observedPhase": "after_tool",
+      "crashedWhileActive": true,
+      "killAt": 1795914160.84169,
+      "recoveryAt": 1795914180.812551,
+      "recoverySeconds": 19.971,
+      "terminalStatus": "SUCCEEDED",
+      "ledger": {
+        "total": 1,
+        "distinctInvocations": 1,
+        "succeeded": 1,
+        "pending": 0,
+        "unknown": 0,
+        "duplicateLedgerRows": 0
+      },
+      "execution": {
+        "toolExecutionSteps": 1,
+        "settledInvocations": 1,
+        "duplicateExecutions": 0,
+        "ledgerMismatch": 0
+      }
+    },
+    {
+      "run": 16,
+      "phase": "after_tool",
+      "runId": "6abec6a9-4dba-4402-b4b1-5d429fe16aa4",
+      "observedPhase": "after_tool",
+      "crashedWhileActive": true,
+      "killAt": 1795914185.751568,
+      "recoveryAt": 1795914205.892718,
+      "recoverySeconds": 20.141,
+      "terminalStatus": "SUCCEEDED",
+      "ledger": {
+        "total": 1,
+        "distinctInvocations": 1,
+        "succeeded": 1,
+        "pending": 0,
+        "unknown": 0,
+        "duplicateLedgerRows": 0
+      },
+      "execution": {
+        "toolExecutionSteps": 1,
+        "settledInvocations": 1,
+        "duplicateExecutions": 0,
+        "ledgerMismatch": 0
+      }
+    },
+    {
+      "run": 17,
+      "phase": "after_tool",
+      "runId": "637ef123-b576-43ed-919c-3d6795a84f5f",
+      "observedPhase": "after_tool",
+      "crashedWhileActive": true,
+      "killAt": 1795914210.9588468,
+      "recoveryAt": 1795914230.962482,
+      "recoverySeconds": 20.004,
+      "terminalStatus": "SUCCEEDED",
+      "ledger": {
+        "total": 1,
+        "distinctInvocations": 1,
+        "succeeded": 1,
+        "pending": 0,
+        "unknown": 0,
+        "duplicateLedgerRows": 0
+      },
+      "execution": {
+        "toolExecutionSteps": 1,
+        "settledInvocations": 1,
+        "duplicateExecutions": 0,
+        "ledgerMismatch": 0
+      }
+    },
+    {
+      "run": 18,
+      "phase": "after_tool",
+      "runId": "183167a7-9a1c-44fd-b17d-67a36a9bcfe8",
+      "observedPhase": "after_tool",
+      "crashedWhileActive": true,
+      "killAt": 1795914235.9012375,
+      "recoveryAt": 1795914256.027949,
+      "recoverySeconds": 20.127,
+      "terminalStatus": "SUCCEEDED",
+      "ledger": {
+        "total": 1,
+        "distinctInvocations": 1,
+        "succeeded": 1,
+        "pending": 0,
+        "unknown": 0,
+        "duplicateLedgerRows": 0
+      },
+      "execution": {
+        "toolExecutionSteps": 1,
+        "settledInvocations": 1,
+        "duplicateExecutions": 0,
+        "ledgerMismatch": 0
+      }
+    },
+    {
+      "run": 19,
+      "phase": "after_tool",
+      "runId": "9a65d479-81c1-4547-bbf6-1d50241ce961",
+      "observedPhase": "after_tool",
+      "crashedWhileActive": true,
+      "killAt": 1795914261.1473482,
+      "recoveryAt": 1795914281.111653,
+      "recoverySeconds": 19.964,
+      "terminalStatus": "SUCCEEDED",
+      "ledger": {
+        "total": 1,
+        "distinctInvocations": 1,
+        "succeeded": 1,
+        "pending": 0,
+        "unknown": 0,
+        "duplicateLedgerRows": 0
+      },
+      "execution": {
+        "toolExecutionSteps": 1,
+        "settledInvocations": 1,
+        "duplicateExecutions": 0,
+        "ledgerMismatch": 0
+      }
+    }
+  ],
+  "ledger": {
+    "total": 22,
+    "distinctInvocations": 22,
+    "succeeded": 21,
+    "pending": 0,
+    "unknown": 0,
+    "duplicateLedgerRows": 0
+  }
+}

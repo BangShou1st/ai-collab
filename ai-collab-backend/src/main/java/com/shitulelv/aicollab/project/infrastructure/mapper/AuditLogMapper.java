@@ -48,6 +48,14 @@ public interface AuditLogMapper {
             @Param("requestId") UUID requestId);
 
     /**
+     * 事务回查的事实源：按事件 ID 判断审计行是否已提交。
+     *
+     * <p>P6 的 {@code project-events} 事务消息用它裁决半消息提交还是回滚 ——
+     * 审计行存在即代表本地事务已提交。</p>
+     */
+    @Select("SELECT count(*) FROM audit_log WHERE id = #{id}")
+    long existsById(@Param("id") UUID id);
+    /**
      * 查询列：detail 使用 ::text 显式转为文本，避免 jsonb 无默认 TypeHandler。
      * 注意：AUDIT_COLUMNS 前有一个空格，确保与 SELECT 拼接时不会出现语法错误。
      */
@@ -113,3 +121,4 @@ public interface AuditLogMapper {
             @Param("projectId") UUID projectId,
             @Param("limit") int limit);
 }
+

@@ -26,7 +26,7 @@ import java.time.Duration;
 
 /**
  * 系统级向量嵌入网关（V2 运行时）。
- * 只读取系统 Embedding 配置；旧 project_embedding_config 表保留为 deprecated 数据，不再参与路由。
+ * 只读取系统 Embedding 配置；旧 project_embedding_config 表已在 P7 由 V111 删除，不再参与路由。
  * projectId 参数仅保留为业务上下文（日志/调用链），不决定配置归属。
  */
 @Component

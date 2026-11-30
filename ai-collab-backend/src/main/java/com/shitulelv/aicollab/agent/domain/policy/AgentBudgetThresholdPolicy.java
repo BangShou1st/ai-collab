@@ -16,7 +16,7 @@ package com.shitulelv.aicollab.agent.domain.policy;
  *
  * <p>纯函数、无状态。分级依据是单调增长的持久化累计列，每个模型轮重算天然幂等，
  * 不需要额外的"已提示"标记；软顶是<b>引导性软顶，非硬准入</b>——只做"提示 + 指标"，
- * 不改变准入与收敛判定（{@code AgentConvergencePolicy.needsFinalRequest} 语义不变）。</p>
+ * 不改变准入与收敛判定（收敛判定语义不变）。</p>
  */
 public final class AgentBudgetThresholdPolicy {
 

@@ -1,0 +1,17 @@
+{
+  "documentCount": 50,
+  "uploadSeconds": 5.415,
+  "allIndexedSeconds": 849.406,
+  "allReady": true,
+  "pendingCount": 0,
+  "idleSamples": 61,
+  "idleP99Ms": 27.9,
+  "idleP50Ms": 20.3,
+  "loadSamples": 10517,
+  "loadP99Ms": 38.83,
+  "loadP50Ms": 29.97,
+  "loadMaxMs": 65.83,
+  "idleMeanMs": 21.03,
+  "loadMeanMs": 30.22,
+  "finishedAt": 1795981163.1347635
+}

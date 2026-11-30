@@ -1,0 +1,152 @@
+{
+  "taskId": "p5-planning-python",
+  "startedAt": "2026-11-29T13:21:27+0800",
+  "environment": {
+    "java": "http://127.0.0.1:18082",
+    "mock": "http://127.0.0.1:19092",
+    "projectId": "063fbd88-d083-4a84-84ef-77bb3d80732b",
+    "jdbcTarget": "127.0.0.1:26432/ai_collab",
+    "redis": "127.0.0.1:26439"
+  },
+  "cases": [
+    {
+      "name": "full_generation_and_duplicate_dispatch",
+      "status": "PASS",
+      "planStatus": "READY",
+      "versions": [
+        [
+          "AI_COMPLETE",
+          2
+        ],
+        [
+          "AI_SKELETON",
+          1
+        ]
+      ],
+      "tasks": {
+        "t1": {
+          "title": "任务一",
+          "objective": "目标一",
+          "description": "任务一的细节描述",
+          "priority": "HIGH",
+          "startDate": "2026-12-01",
+          "dueDate": "2026-12-03"
+        },
+        "t2": {
+          "title": "任务二",
+          "objective": "目标二",
+          "description": "任务二的细节描述",
+          "priority": "MEDIUM",
+          "startDate": "2026-12-04",
+          "dueDate": "2026-12-06"
+        }
+      },
+      "successfulAttempts": "1"
+    },
+    {
+      "name": "detail_retry_and_stale_callback",
+      "status": "PASS",
+      "failedStatus": "DETAIL_GENERATION_FAILED",
+      "finalStatus": "READY",
+      "versionsAfterFailure": [
+        [
+          "AI_SKELETON",
+          1
+        ]
+      ],
+      "staleCallbackStatus": 409
+    },
+    {
+      "name": "partial_regeneration_scope",
+      "status": "PASS",
+      "before": {
+        "t1": {
+          "title": "任务一",
+          "objective": "目标一",
+          "description": "任务一的细节描述",
+          "priority": "HIGH",
+          "startDate": "2026-12-01",
+          "dueDate": "2026-12-03"
+        },
+        "t2": {
+          "title": "任务二",
+          "objective": "目标二",
+          "description": "任务二的细节描述",
+          "priority": "MEDIUM",
+          "startDate": "2026-12-04",
+          "dueDate": "2026-12-06"
+        }
+      },
+      "after": {
+        "t1": {
+          "title": "任务一",
+          "objective": "目标一",
+          "description": "P5 局部重生成描述",
+          "priority": "HIGH",
+          "startDate": "2026-12-01",
+          "dueDate": "2026-12-03"
+        },
+        "t2": {
+          "title": "任务二",
+          "objective": "目标二",
+          "description": "任务二的细节描述",
+          "priority": "MEDIUM",
+          "startDate": "2026-12-04",
+          "dueDate": "2026-12-06"
+        }
+      }
+    },
+    {
+      "name": "manual_edit_and_idempotent_confirm",
+      "status": "PASS",
+      "manualVersionId": "ac6c7b6e-5c91-4000-bc7c-b1a3c83a0393",
+      "confirmation": {
+        "status": "SUCCESS",
+        "dependencyCount": 1,
+        "taskIds": [
+          "3036a62e-3b19-4859-9e80-f308dbf60a41",
+          "df31d890-6006-44f6-aca8-985573d0d388"
+        ],
+        "confirmationId": "9cd3a33e-86f1-41c0-80f5-b15ef73534ce",
+        "milestoneIds": [
+          "fa40fb2a-c180-44ce-8fb7-d492fa3a1954"
+        ]
+      },
+      "taskCount": 2,
+      "milestoneCount": 1,
+      "dependencyCount": 1
+    },
+    {
+      "name": "cancel_running_attempt",
+      "status": "PASS",
+      "finalStatus": "CANCELED",
+      "versions": 0
+    },
+    {
+      "name": "worker_restart_lease_recovery",
+      "status": "PASS",
+      "oldEpoch": 0,
+      "newEpoch": 1,
+      "finalStatus": "READY"
+    },
+    {
+      "name": "cross_project_isolation",
+      "status": "PASS",
+      "httpStatus": 404
+    },
+    {
+      "name": "agent_seed_evidence",
+      "status": "PASS",
+      "runId": "c75ef7b0-3c99-45a5-a1a8-fc7ea684294e",
+      "operationId": "9f5b25e0-7ed9-43a0-a1f5-5fcf63f5b186",
+      "planId": "74e90e79-1c50-4f14-aaaf-be7ea722d241",
+      "planStatus": "READY",
+      "sourceDocumentIds": [
+        "5ac4145e-4634-4731-8ab4-51172b77f927"
+      ]
+    }
+  ],
+  "finishedAt": "2026-11-29T13:22:58+0800",
+  "durationSeconds": 91.0,
+  "result": "PASS"
+}

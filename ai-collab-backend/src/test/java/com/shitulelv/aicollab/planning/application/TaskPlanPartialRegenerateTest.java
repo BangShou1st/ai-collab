@@ -32,7 +32,6 @@ class TaskPlanPartialRegenerateTest {
 
     @Mock ProjectAccessGuard access;
     @Mock TaskPlanRepository repository;
-    @Mock TaskPlanGenerationOrchestrator orchestrator;
     @Mock TaskPlanIssueRepository issueRepo;
     @Mock TaskPlanEventRepository eventRepo;
     @Mock TaskPlanPartialRepairService partialRepairService;
@@ -48,10 +47,10 @@ class TaskPlanPartialRegenerateTest {
     @BeforeEach
     void setUp() {
         commitService = new TaskPlanVersionCommitService(repository, issueRepo, eventRepo);
-        service = new TaskPlanCommandService(access, repository, orchestrator, null, null,
+        service = new TaskPlanCommandService(access, repository, null, null,
                 null, null, null, new TaskPlanDraftNormalizer(), new GenerationOutcomeDecider(),
                 commitService, new TaskPlanRepairPatchParser(new com.fasterxml.jackson.databind.ObjectMapper().findAndRegisterModules()),
-                new TaskPlanRepairPatchApplier(), null, null, partialRepairService, new TaskPlanActionPolicy());
+                new TaskPlanRepairPatchApplier(), null, partialRepairService, new TaskPlanActionPolicy());
     }
 
     private TaskPlanRecord readyPlan() {

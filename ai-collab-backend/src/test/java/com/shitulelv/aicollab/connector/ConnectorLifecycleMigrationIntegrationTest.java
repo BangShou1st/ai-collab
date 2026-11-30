@@ -106,7 +106,7 @@ class ConnectorLifecycleMigrationIntegrationTest {
         jdbc.update("INSERT INTO external_document(id,source_id,external_key,doc_type,document_id) VALUES (?,?,'item','docx',?)", external,source,doc);
         jdbc.update("UPDATE external_document SET title='synthetic confidential title',source_url='https://example.invalid/old',content_hash=?,latest_modify_time=123 WHERE id=?","2".repeat(64),external);
         jdbc.update("INSERT INTO external_document_revision(id,external_document_id,revision_no,latest_modify_time,content_hash,document_id,status) VALUES (?,?,1,123,?,?,'ACTIVE')",UUID.randomUUID(),external,"2".repeat(64),doc);
-        jdbc.update("INSERT INTO document_chunk(id,project_id,document_id,chunk_no,content,content_hash,embedding_provider,embedding_model,embedding_dimension,embedding,embedding_fingerprint) VALUES (?,?,?,0,'synthetic text',?,'test','test',2,'[1,0]',?)",UUID.randomUUID(),project,doc,"0".repeat(64),"1".repeat(64));
+
         jdbc.update("INSERT INTO document_body(document_id,snapshot_id,original_content_hash,parse_version) VALUES (?,?,?,'synthetic')",doc,UUID.randomUUID(),"0".repeat(64));
         jdbc.update("INSERT INTO document_body_chunk(id,document_id,chunk_no,content,content_hash) VALUES (?,?,0,'synthetic body',?)",UUID.randomUUID(),doc,"0".repeat(64));
         jdbc.update("INSERT INTO knowledge_session(id,project_id,user_id) VALUES (?,?,?)",session,project,user);
@@ -296,7 +296,7 @@ class ConnectorLifecycleMigrationIntegrationTest {
             worker.processDue();
             assertThat(jdbc.queryForObject("SELECT status FROM connector_cleanup_job",String.class)).isEqualTo("COMPLETE");
             assertThat(jdbc.queryForObject("SELECT count(*) FROM project_document WHERE id=?",Integer.class,doc)).isZero();
-            assertThat(jdbc.queryForObject("SELECT count(*) FROM document_chunk WHERE document_id=?",Integer.class,doc)).isZero();
+
             assertThat(jdbc.queryForObject("SELECT count(*) FROM document_body WHERE document_id=?",Integer.class,doc)).isZero();
             assertThat(jdbc.queryForObject("SELECT count(*) FROM document_body_chunk WHERE document_id=?",Integer.class,doc)).isZero();
             var removedMetadata = jdbc.queryForMap("SELECT title,source_url,content_hash,latest_modify_time,external_key FROM external_document WHERE id=?",external);

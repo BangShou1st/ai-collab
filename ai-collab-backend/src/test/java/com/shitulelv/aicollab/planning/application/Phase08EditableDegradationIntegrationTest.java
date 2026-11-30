@@ -32,7 +32,6 @@ class Phase08EditableDegradationIntegrationTest {
     @Mock TaskPlanIssueRepository issueRepo;
     @Mock TaskPlanEventRepository eventRepo;
     @Mock TaskPlanDraftValidator validator;
-    @Mock TaskPlanGenerationOrchestrator orchestrator;
     @Mock org.springframework.jdbc.core.JdbcTemplate jdbc;
     @Mock com.shitulelv.aicollab.project.domain.policy.ProjectAccessGuard access;
     @Mock com.shitulelv.aicollab.project.application.service.AuditService audit;
@@ -58,8 +57,8 @@ class Phase08EditableDegradationIntegrationTest {
         commitService = new TaskPlanVersionCommitService(repository, issueRepo, eventRepo);
         patchParser = new TaskPlanRepairPatchParser(new com.fasterxml.jackson.databind.ObjectMapper().findAndRegisterModules());
         patchApplier = new TaskPlanRepairPatchApplier();
-        commands = new TaskPlanCommandService(access, repository, orchestrator, validator, jdbc,
-                null, null, audit, normalizer, decider, commitService, patchParser, patchApplier, null,
+        commands = new TaskPlanCommandService(access, repository, validator, jdbc,
+                null, null, audit, normalizer, decider, commitService, patchParser, patchApplier,
                 new com.fasterxml.jackson.databind.ObjectMapper().findAndRegisterModules(), partialRepairService,
                 new TaskPlanActionPolicy());
         queries = new TaskPlanQueryService(access, repository, issueRepo, eventRepo, jdbc,
@@ -242,20 +241,6 @@ class Phase08EditableDegradationIntegrationTest {
 
         assertEquals(TaskPlanStatus.REPAIRING,
                 commands.partialRegenerate(projectId, planId, request, actorId).status());
-    }
-
-    // ── Safety: no API key in prompts ──
-
-    @Test
-    void noApiKeyInPrompts() {
-        PlanningPromptPolicy policy = new PlanningPromptPolicy();
-        PlanningPromptPolicy.PlanningContext ctx = new PlanningPromptPolicy.PlanningContext(
-                LocalDate.of(2026, 8, 1), LocalDate.of(2026, 10, 1), 20,
-                Set.of(UUID.randomUUID()), Set.of("S1"));
-        String skeleton = policy.skeletonRules(ctx);
-        String detail = policy.detailRules(ctx);
-        assertFalse(skeleton.toLowerCase().contains("api_key"));
-        assertFalse(detail.toLowerCase().contains("api_key"));
     }
 
     // ── Safety: no raw model output in issues ──

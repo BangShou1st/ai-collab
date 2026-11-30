@@ -15,9 +15,6 @@ class DefaultOffConfigurationContractTest {
 
     @Test
     void defaultOffSwitchesRemainFalse() {
-        assertThat(count("${MQ_ENABLED:false}")).isEqualTo(3);
-        assertThat(applicationYaml).contains("${PLANNING_MQ_ENABLED:${MQ_ENABLED:false}}");
-        assertThat(applicationYaml).contains("${AGENT_MQ_ENABLED:${MQ_ENABLED:false}}");
         assertThat(applicationYaml).contains("${AGENT_MCP_GATEWAY_ENABLED:false}");
         assertThat(applicationYaml).contains("${MEMORY_JOB_ENABLED:false}");
         assertThat(applicationYaml).contains("${QUERY_PLAN_ENABLED:false}");
@@ -25,11 +22,35 @@ class DefaultOffConfigurationContractTest {
     }
 
     @Test
-    void javaAndStaticFallbackModesRemainDefault() {
-        assertThat(applicationYaml).contains("${RERANK_MODE:java}");
-        assertThat(applicationYaml).contains("${DECIDE_MODE:java}");
-        assertThat(applicationYaml).contains("${PLANNING_DRAFT_MODE:java}");
-        assertThat(applicationYaml).contains("${INTERNAL_AI_TOKEN_MODE:static}");
+    void documentMqDefaultsOnAndPlanningAgentMqStayDeleted() {
+        assertThat(count("${MQ_ENABLED:false}")).isZero();
+        // P6 起有两条 RocketMQ 链路（文档处理、项目事件），但仍共用**同一个**总开关
+        // MQ_ENABLED；没有按功能拆分的 MQ 开关，两处引用都必须落在同一个变量上。
+        assertThat(count("enabled: \"${MQ_ENABLED:true}\"")).isEqualTo(2);
+        assertThat(count("${MQ_ENABLED:true}")).isEqualTo(2);
+        assertThat(applicationYaml)
+                .doesNotContain("PLANNING_MQ_ENABLED")
+                .doesNotContain("AGENT_MQ_ENABLED")
+                .doesNotContain("AGENT_MQ_FALLBACK_POLL_MS")
+                .doesNotContain("ROCKETMQ_PLANNING_")
+                .doesNotContain("ROCKETMQ_AGENT_RUN_");
+    }
+
+    @Test
+    void removedModeSwitchesAndStaticTokenStayDeleted() {
+        assertThat(applicationYaml)
+                .doesNotContain("RERANK_MODE")
+                .doesNotContain("DECIDE_MODE")
+                .doesNotContain("PLANNING_DRAFT_MODE")
+                .doesNotContain("INTERNAL_AI_TOKEN_MODE")
+                .doesNotContain("RERANK_SERVICE_TOKEN")
+                .doesNotContain("RERANK_MODEL_USER_ID");
+    }
+
+    @Test
+    void ed25519PrivateKeyHasNoBuiltInDefault() {
+        assertThat(applicationYaml).contains("private-key: \"${INTERNAL_AI_ED25519_PRIVATE_KEY:}\"");
+        assertThat(applicationYaml).contains("kid: \"${INTERNAL_AI_ED25519_KID:k1}\"");
     }
 
     @Test

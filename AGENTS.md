@@ -31,13 +31,13 @@
 | AI 接入 | OpenAI 兼容 / Anthropic Claude / Google Gemini · 全站共享模型（SharedAiProvider） |
 
 ```
-ai-collab-backend/    Spring Boot 后端（642 主源文件 / 约 5.1 万行）
+ai-collab-backend/    Spring Boot 后端（902 主源文件 / 约 7.4 万行）
   src/main/java/com/shitulelv/aicollab/<module>/
-  src/main/resources/db/migration/    Flyway V1–V103
+  src/main/resources/db/migration/    Flyway V1–V111
   src/test/java/                      单元 + Testcontainers 集成测试（1600+ 测试用例）
-ai-collab-frontend/   Vue 3 前端（195 源文件 / 约 2.7 万行）
+ai-collab-frontend/   Vue 3 前端（234 源文件 / 约 3.8 万行）
   src/{api,auth,shared,stores,router.ts,styles}/
-  src/modules/<module>/              页面与业务组件（487+ 测试用例）
+  src/modules/<module>/              页面与业务组件（480+ 测试用例）
 ai-collab-deploy/     docker-compose.yml（postgres / redis / minio / app）
 docs/                 架构、运维与历史评审文档
 dev.ps1               Windows 本地开发启停入口（仓库根）
@@ -105,6 +105,7 @@ Controller → Application Service → Domain Policy/Model → Repository 接口
 
 - 迁移文件放 `ai-collab-backend/src/main/resources/db/migration/`，命名 `V<版本>__<说明>.sql`，**版本号连续递增**。
 - **绝不修改已发布的历史迁移**（会触发 Flyway checksum 不一致）；一律新建迁移。
+- **废弃表统一在收口阶段由新增迁移删除**（P7 为例：V111 一次删除 19 张已无运行时引用的旧表）。删除前必须先用 `rg` 证明运行期零引用、在隔离库完成备份 / 恢复 / 迁移演练，并确认历史正文等唯一副本已 `pg_dump` 留档；删除不可逆，回滚只能「回滚代码 + 整库恢复」。
 - 迁移与实体字段必须同步；状态字段用数据库 CHECK 约束兜底，应用层状态机也要校验非法跃迁。
 - 涉及向量的表：维度必须与 Embedding 模型实际输出一致，不要硬编码 1536。
 
@@ -160,6 +161,7 @@ Controller → Application Service → Domain Policy/Model → Repository 接口
 - [ ] 改动范围符合任务；没有夹带无关重构
 - [ ] 后端 `mvnw verify`、前端 `lint/typecheck/test/build` 全绿
 - [ ] 新增数据库变更用新迁移文件，未改历史迁移
+- [ ] 废弃表删除有隔离库备份 / 恢复 / 迁移演练证据，唯一副本已留档
 - [ ] 权限在服务端校验；Agent 写操作走审批；密钥不进日志与文本
 - [ ] 文档与过程记录按规范存放于对应子目录，`docs/` 顶层未平铺新增过程文档
 - [ ] 本地临时生成的 `*.log` 与调试产物已清理干净，未污染代码库

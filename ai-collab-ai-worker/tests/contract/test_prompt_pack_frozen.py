@@ -32,9 +32,8 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 PROMPTS_DIR = PROJECT_ROOT / "prompts"
 MANIFEST_PATH = PROMPTS_DIR / "manifest.json"
 
-#: 冻结文档 §4 的条目总数：W3 的 14 条 + W4/W5 新增 8 条 + decide.system 历史 4 条
-#: （2026-11-12.1/.2/.3、2026-11-13.1 与 2026-11-13.5）。
-FROZEN_COUNT: Final[int] = 26
+#: P5 在原有 26 条上新增 10 条规划阶段提示词（骨架/细节/反思/修复/局部重生成）。
+FROZEN_COUNT: Final[int] = 36
 
 #: ``(key, version, chars, sha256, variables)``，顺序与冻结文档 §4 一致（W4/W5 条目已并入排序）。
 FROZEN_FINGERPRINTS: Final[tuple[tuple[str, str, int, str, tuple[str, ...]], ...]] = (
@@ -109,6 +108,20 @@ FROZEN_FINGERPRINTS: Final[tuple[tuple[str, str, int, str, tuple[str, ...]], ...
         ("allowedSourceRefsJson", "snapshotJson"),
     ),
     (
+        "planning.detail.system",
+        "2026-11-29.1",
+        637,
+        "dd1d0f408b42fbd6f226d131b78de29e2683dc7f8f982ed05ac5024f31613bce",
+        ("jsonSchema", "timeContext"),
+    ),
+    (
+        "planning.detail.user",
+        "2026-11-29.1",
+        219,
+        "0d87cedd187eee3d2b80509ba19fb4c352eb88d62703420074262fc7de6d78af",
+        ("batch", "memberContext", "planInput", "skeleton", "sources"),
+    ),
+    (
         "planning.draft.system",
         "2026-11-12.1",
         1774,
@@ -121,6 +134,62 @@ FROZEN_FINGERPRINTS: Final[tuple[tuple[str, str, int, str, tuple[str, ...]], ...
         280,
         "44b496896bf0ebbca0a23b8a39782a80ccc206d1faae1caff1cd3aacf213570d",
         ("goal", "projectFactsJson"),
+    ),
+    (
+        "planning.partial.system",
+        "2026-11-29.1",
+        346,
+        "8af320509a6e21c7ebec2409f6d771358e9137c969221ef008342eacdfbe9d89",
+        ("allowedScope", "jsonSchema", "timeContext"),
+    ),
+    (
+        "planning.partial.user",
+        "2026-11-29.1",
+        191,
+        "ce8acadfe0652068115c164821c09ae60f3b215ddeb2a8643c0d4f6967089a2b",
+        ("draft", "issues", "sources", "userInstructions"),
+    ),
+    (
+        "planning.reflect.system",
+        "2026-11-29.1",
+        455,
+        "3caea97ae49ba8cb7586f8a99b5068fc4a822f73de8ba01197fe92220f221ea3",
+        ("jsonSchema", "timeContext"),
+    ),
+    (
+        "planning.reflect.user",
+        "2026-11-29.1",
+        209,
+        "6aa52db594f1426cfba04fe929dc01c7537a96e6ad87160988319804b2527b48",
+        ("draft", "existingTasks", "planInput", "sources"),
+    ),
+    (
+        "planning.repair.system",
+        "2026-11-29.1",
+        308,
+        "43ea974c547915a85769c36bd168fe06497f5ee0c0bce1e08797e66e939d3be3",
+        ("jsonSchema", "timeContext"),
+    ),
+    (
+        "planning.repair.user",
+        "2026-11-29.1",
+        184,
+        "2c1b486fa01e42cd691c74860a8932092f034fea818d6b050793965451f1d75b",
+        ("draft", "issues", "planInput", "sources"),
+    ),
+    (
+        "planning.skeleton.system",
+        "2026-11-29.1",
+        682,
+        "06ab573a6097f0cb13b6828887619c137c21fa57cacb7ae438f9da2d48fc359e",
+        ("jsonSchema", "maxTasks", "timeContext"),
+    ),
+    (
+        "planning.skeleton.user",
+        "2026-11-29.1",
+        141,
+        "17944af6aedd681a01934bb38153cc5213ec0b45410bd4d4c308c7f52771c128",
+        ("planInput", "projectData", "sources"),
     ),
     (
         "query_plan.system",
@@ -244,7 +313,7 @@ def _expected_files() -> set[str]:
     return expected
 
 
-def test_frozen_table_declares_exactly_twenty_six_entries() -> None:
+def test_frozen_table_declares_exactly_thirty_six_entries() -> None:
     assert len(FROZEN_FINGERPRINTS) == FROZEN_COUNT
     assert len({(key, version) for key, version, _, _, _ in FROZEN_FINGERPRINTS}) == FROZEN_COUNT
     assert [key for key, _, _, _, _ in FROZEN_FINGERPRINTS] == sorted(
@@ -266,7 +335,7 @@ def test_frozen_fingerprint_matches_asset(
 
 
 def test_manifest_equals_frozen_table() -> None:
-    """manifest 必须逐条等于冻结表，且不多不少正好 26 条。"""
+    """manifest 必须逐条等于冻结表，且不多不少正好 36 条。"""
 
     actual = [
         (entry.key, entry.version, entry.chars, entry.sha256, entry.variables)
@@ -274,12 +343,12 @@ def test_manifest_equals_frozen_table() -> None:
     ]
     expected = list(FROZEN_FINGERPRINTS)
 
-    assert len(actual) == FROZEN_COUNT, "资产条目总数必须恰为 26"
+    assert len(actual) == FROZEN_COUNT, "资产条目总数必须恰为 36"
     assert actual == expected, "manifest 与冻结指纹表不一致（正文或指纹已漂移）"
 
 
 def test_prompts_dir_has_no_unexpected_files() -> None:
-    """``prompts/`` 只允许 manifest、README 与 26 个模板文件。"""
+    """``prompts/`` 只允许 manifest、README 与 36 个模板文件。"""
 
     on_disk = {
         path.relative_to(PROMPTS_DIR).as_posix()

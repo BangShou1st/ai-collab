@@ -2,7 +2,6 @@ package com.shitulelv.aicollab.system.application.service;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.shitulelv.aicollab.agent.application.AgentWorkerConcurrencyManager;
 import com.shitulelv.aicollab.common.exception.BusinessException;
 import com.shitulelv.aicollab.common.exception.ErrorCode;
 import com.shitulelv.aicollab.system.api.dto.UpdateSystemConfigRequest;
@@ -63,9 +62,6 @@ public class SystemConfigService {
     @Autowired(required = false)
     private StringRedisTemplate redisTemplate;
 
-    @Autowired(required = false)
-    private AgentWorkerConcurrencyManager concurrencyManager;
-
     private final AtomicReference<SystemConfig> activeConfig = new AtomicReference<>(SystemConfig.createDefault());
 
     public SystemConfigService(
@@ -103,9 +99,7 @@ public class SystemConfigService {
                 return initial;
             });
             activeConfig.set(config);
-            if (concurrencyManager != null) {
-                concurrencyManager.setConcurrency(config.workerConcurrency());
-            }
+            // P4：worker 并发由 Python 进程管理（AI_TASK_CONCURRENCY），Java 侧配置项保留兼容
             log.info("系统动态配置中心初始化成功: agentEnabled={}, chatEnabled={}, workerConcurrency={}",
                     config.agentEnabled(), config.chatEnabled(), config.workerConcurrency());
         } catch (Exception e) {
@@ -383,7 +377,7 @@ public class SystemConfigService {
             }
         } catch (Exception ignored) {}
 
-        int activeThreads = concurrencyManager != null ? concurrencyManager.getActiveCount() : 0;
+        int activeThreads = 0; // P4：Agent 推理迁 Python，Java 进程内无 worker 线程池
 
         return new SystemRuntimeStatusView(
                 config.agentEnabled(),
@@ -457,9 +451,6 @@ public class SystemConfigService {
             log.warn("收到过期的配置版本 (当前: {}, 收到: {})，放弃应用以防止乱序覆盖",
                     current.version(), newConfig.version());
             return;
-        }
-        if (concurrencyManager != null) {
-            concurrencyManager.setConcurrency(newConfig.workerConcurrency());
         }
         activeConfig.set(newConfig);
         log.info("系统运行时配置已更新: version={}, agentEnabled={}, chatEnabled={}, concurrency={}",

@@ -25,11 +25,13 @@ import com.shitulelv.aicollab.planning.domain.TaskPlanVersionSource;
 import com.shitulelv.aicollab.planning.infrastructure.TaskPlanRecord;
 import com.shitulelv.aicollab.planning.infrastructure.TaskPlanRepository;
 import com.shitulelv.aicollab.planning.infrastructure.TaskPlanVersionRecord;
+import com.shitulelv.aicollab.planning.job.PlanningAttemptQueuedEvent;
 import com.shitulelv.aicollab.project.domain.policy.ProjectAccessGuard;
 import com.shitulelv.aicollab.project.application.service.AuditService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -69,7 +71,6 @@ public class TaskPlanCommandService {
             """;
     private final ProjectAccessGuard access;
     private final TaskPlanRepository repository;
-    private final TaskPlanGenerationOrchestrator orchestrator;
     private final TaskPlanDraftValidator validator;
     private final JdbcTemplate jdbc;
     private final PlanningGenerationQuotaService quotaService;
@@ -80,27 +81,31 @@ public class TaskPlanCommandService {
     private final TaskPlanVersionCommitService commitService;
     private final TaskPlanRepairPatchParser patchParser;
     private final TaskPlanRepairPatchApplier patchApplier;
-    private final TaskPlanModelClient modelClient;
     private final com.fasterxml.jackson.databind.ObjectMapper json;
     private final TaskPlanPartialRepairService partialRepairService;
     private final TaskPlanActionPolicy actionPolicy;
+
+    /**
+     * P5 派发事件发布器（AFTER_COMMIT XADD）。字段注入保持既有测试构造器形状；
+     * 未装配（纯单测）时只完成 attempt 落库，由补偿扫描在生产环境兜底。
+     */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ApplicationEventPublisher attemptEvents;
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.shitulelv.aicollab.retrieval.application.EvidenceVerificationService evidenceVerificationService;
 
     public TaskPlanCommandService(ProjectAccessGuard access, TaskPlanRepository repository,
-                                  TaskPlanGenerationOrchestrator orchestrator,
                                   TaskPlanDraftValidator validator, JdbcTemplate jdbc,
                                   PlanningGenerationQuotaService quotaService,
                                   PlanningAttemptThrottle attemptThrottle, AuditService audit,
                                   TaskPlanDraftNormalizer normalizer, GenerationOutcomeDecider outcomeDecider,
                                   TaskPlanVersionCommitService commitService,
                                    TaskPlanRepairPatchParser patchParser, TaskPlanRepairPatchApplier patchApplier,
-                                   TaskPlanModelClient modelClient,
                                    com.fasterxml.jackson.databind.ObjectMapper json,
                                    TaskPlanPartialRepairService partialRepairService,
                                    TaskPlanActionPolicy actionPolicy) {
-        this.access = access; this.repository = repository; this.orchestrator = orchestrator;
+        this.access = access; this.repository = repository;
         this.validator = validator; this.jdbc = jdbc;
         this.quotaService = quotaService;
         this.attemptThrottle = attemptThrottle;
@@ -108,7 +113,6 @@ public class TaskPlanCommandService {
         this.normalizer = normalizer; this.outcomeDecider = outcomeDecider;
         this.commitService = commitService;
         this.patchParser = patchParser; this.patchApplier = patchApplier;
-        this.modelClient = modelClient;
         this.json = json;
         this.partialRepairService = partialRepairService;
         this.actionPolicy = actionPolicy;
@@ -116,7 +120,7 @@ public class TaskPlanCommandService {
 
     /**
      * P2-4 fix: validate before rate limiting. Invalid requests do not consume quota.
-     * R7 fix: pass actor (not plan.createdBy) to orchestrator and repository.
+     * R7 fix: pass actor (not plan.createdBy) to the attempt dispatch and repository.
      * Phase 08: Use separate quota and throttle services.
      */
     public TaskPlanRecord create(UUID projectId, CreateTaskPlanRequest request, UUID actor) {
@@ -127,7 +131,7 @@ public class TaskPlanCommandService {
         CreateTaskPlanRequest verifiedRequest = sanitizeSeedEvidence(projectId, actor, request);
         TaskPlanRecord plan = repository.create(projectId, actor, verifiedRequest);
         safeAudit(projectId, actor, "TASK_PLAN_CREATED", "AI_TASK_PLAN", plan.id());
-        orchestrator.dispatch(plan, actor, false);
+        dispatchAttempt(plan, actor);
         return plan;
     }
 
@@ -142,9 +146,7 @@ public class TaskPlanCommandService {
         } else {
             List<EvidenceRef> refs = evidenceVerificationService.verifySeedEvidence(projectId, actor, raw, 20);
             verifiedSeeds = refs.stream()
-                    .map(ref -> new SeedEvidenceInput(
-                            ref.documentId(), ref.chunkId(), ref.contentHash(),
-                            ref.similarity(), ref.sourceOrigin()))
+                    .map(EvidenceRef::asSeed)
                     .toList();
         }
         return new CreateTaskPlanRequest(
@@ -162,7 +164,6 @@ public class TaskPlanCommandService {
         actionPolicy.require(repository.require(projectId, planId).status(),
                 TaskPlanActionPolicy.Action.CANCEL);
         UUID actualAttemptId = repository.cancelAndReturnAttemptId(projectId, planId);
-        if (actualAttemptId != null) orchestrator.cancelFuture(actualAttemptId);
         safeAudit(projectId, actor, "TASK_PLAN_CANCELED", "AI_TASK_PLAN", planId);
         return repository.require(projectId, planId);
     }
@@ -177,7 +178,7 @@ public class TaskPlanCommandService {
         quotaService.checkQuota(actor);
         TaskPlanRecord plan = repository.startGeneration(projectId, planId, actor, true);
         safeAudit(projectId, actor, "TASK_PLAN_DETAIL_RETRIED", "AI_TASK_PLAN", planId);
-        orchestrator.dispatch(plan, actor, true);
+        dispatchAttempt(plan, actor);
         return plan;
     }
 
@@ -191,7 +192,7 @@ public class TaskPlanCommandService {
         quotaService.checkQuota(actor);
         TaskPlanRecord plan = repository.startGeneration(projectId, planId, actor, false);
         safeAudit(projectId, actor, "TASK_PLAN_REGENERATED", "AI_TASK_PLAN", planId);
-        orchestrator.dispatch(plan, actor, false);
+        dispatchAttempt(plan, actor);
         return plan;
     }
 
@@ -424,6 +425,12 @@ public class TaskPlanCommandService {
      */
     public TaskPlanRecord partialRegenerate(UUID projectId, UUID planId, PartialRegenerateRequest request, UUID actor) {
         return partialRepairService.start(projectId, planId, request, actor);
+    }
+
+    private void dispatchAttempt(TaskPlanRecord plan, UUID actor) {
+        if (attemptEvents == null || plan.activeAttemptId() == null) return;
+        attemptEvents.publishEvent(new PlanningAttemptQueuedEvent(
+                plan.id(), plan.activeAttemptId(), plan.projectId(), actor, 0));
     }
 
     private void safeAudit(UUID projectId, UUID actor, String action, String entityType, UUID entityId) {

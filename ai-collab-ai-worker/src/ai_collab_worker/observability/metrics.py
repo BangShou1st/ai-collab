@@ -69,47 +69,6 @@ HTTP_DURATION: Final[Histogram] = Histogram(
     registry=REGISTRY,
 )
 
-#: Rerank 请求结果（低基数）：ok / deadline / model_error / invalid / partial。
-RERANK_REQUESTS: Final[Counter] = Counter(
-    "ai_worker_rerank_requests_total",
-    "Rerank 请求总数，按结果分类。",
-    ("outcome",),
-    registry=REGISTRY,
-)
-
-#: Rerank 端到端耗时（秒）：含排队、网关调用、解析与打分，不含调用方网络。
-#: W3.1 冻结 §1.2：在原有无标签基础上加 ``outcome``（ok/partial/deadline/model_error/
-#: invalid），**一次请求一条**；语义与既有 ``ai_worker_rerank_requests_total`` 一致。
-RERANK_DURATION: Final[Histogram] = Histogram(
-    "ai_worker_rerank_duration_seconds",
-    "Rerank 端到端耗时（秒），按结果分类。",
-    ("outcome",),
-    registry=REGISTRY,
-)
-
-#: worker → Java 内部模型网关的 HTTP 耗时（秒）：含超时与失败（``outcome`` = ok/error）。
-#: 用于把 ``T_worker_total`` 拆成"传输"与"本地计算"两段（设计 §3 指标表）。
-RERANK_GATEWAY: Final[Histogram] = Histogram(
-    "ai_worker_rerank_gateway_seconds",
-    "worker → Java 内部模型网关的 HTTP 耗时（秒），含超时与异常。",
-    ("outcome",),
-    registry=REGISTRY,
-)
-
-#: 模型输出解析 + 分数映射耗时（秒）：无标签，用于定位解析退化。
-RERANK_PARSE: Final[Histogram] = Histogram(
-    "ai_worker_rerank_parse_seconds",
-    "Rerank 模型输出解析与候选分数映射耗时（秒）。",
-    registry=REGISTRY,
-)
-
-#: 模型输出漏掉的候选分数总数（每条候选记 1，不按请求记）。
-RERANK_MISSING_SCORES: Final[Counter] = Counter(
-    "ai_worker_rerank_missing_scores_total",
-    "模型未返回、由服务端补 0.0 的候选分数总数。",
-    registry=REGISTRY,
-)
-
 #: Query plan 端到端耗时（秒），outcome 为低基数分类（ok/deadline/model_error/invalid）。
 QUERY_PLAN_DURATION: Final[Histogram] = Histogram(
     "ai_worker_query_plan_duration_seconds",
@@ -133,65 +92,7 @@ QUERY_PLAN_UNKNOWN_DOCUMENT_IDS: Final[Counter] = Counter(
     registry=REGISTRY,
 )
 
-#: Decide 端到端耗时（秒）；decision 取四枚举或 none（失败/重放无法判定时）。
-DECIDE_DURATION: Final[Histogram] = Histogram(
-    "ai_worker_decide_duration_seconds",
-    "Agent decide 端到端耗时（秒）。",
-    ("outcome", "decision"),
-    registry=REGISTRY,
-)
-
-#: 决策重试次数：内部纠错重试一次即记 1。
-DECIDE_RETRY: Final[Counter] = Counter(
-    "ai_worker_decide_retry_total",
-    "Decide 内部纠错重试次数（每个请求最多一次）。",
-    registry=REGISTRY,
-)
-
-#: 无效工具调用计数：CALL_TOOL 缺 toolCall / 形状非法 / 工具名不在 tools 内（最终仍失败）。
-DECIDE_INVALID_TOOL_CALL: Final[Counter] = Counter(
-    "ai_worker_decide_invalid_tool_call_total",
-    "最终仍非法的工具调用决策次数（含缺 toolCall、形状非法与越界工具名）。",
-    registry=REGISTRY,
-)
-
-#: 契约违规计数：模型输出 422（SCHEMA_VIOLATION）的总次数（含上面的无效工具调用）。
-DECIDE_CONTRACT_VIOLATION: Final[Counter] = Counter(
-    "ai_worker_decide_contract_violation_total",
-    "模型决策输出不符合契约、最终返回 SCHEMA_VIOLATION 的次数。",
-    registry=REGISTRY,
-)
-
-#: Planning 草稿端到端耗时（秒），outcome 为低基数分类（ok/deadline/model_error/invalid）。
-PLANNING_DURATION: Final[Histogram] = Histogram(
-    "ai_worker_planning_draft_duration_seconds",
-    "Planning 草稿端到端耗时（秒）。",
-    ("outcome",),
-    registry=REGISTRY,
-)
-
-#: Planning 草稿 warnings 总数（按条计，不按请求计）。
-PLANNING_WARNINGS: Final[Counter] = Counter(
-    "ai_worker_planning_draft_warnings_total",
-    "返回给 Java 的 planning 草稿 warning 条数（逐条计）。",
-    registry=REGISTRY,
-)
-
-#: Planning 草稿自校验失败次数（最终返回 SCHEMA_VIOLATION 的请求数）。
-PLANNING_SCHEMA_VIOLATION: Final[Counter] = Counter(
-    "ai_worker_planning_draft_schema_violation_total",
-    "Planning 草稿未通过契约/自校验、最终返回 SCHEMA_VIOLATION 的请求数。",
-    registry=REGISTRY,
-)
-
-#: 被丢弃的 planning sourceRefs 条数：Python 不产出引用来源，响应恒为空数组。
-PLANNING_SOURCE_REFS_DROPPED: Final[Counter] = Counter(
-    "ai_worker_planning_source_refs_dropped_total",
-    "模型给出、被 planning 自校验丢弃的 sourceRefs 条数（响应恒为空数组）。",
-    registry=REGISTRY,
-)
-
-#: Memory Job 请求数：每次 ``POST /v1/jobs`` 一条，标签 outcome 为低基数分类。
+#: 记忆抽取任务执行次数：每个从 Stream 认领并执行的任务一条，标签 outcome 为低基数分类。
 MEMORY_JOB_REQUESTS: Final[Counter] = Counter(
     "ai_worker_memory_job_requests_total",
     "Memory Job 请求总数，按结果分类（succeeded/failed_retryable/failed/invalid/...）。",
@@ -228,6 +129,79 @@ MEMORY_INVALID_DEDUPE: Final[Counter] = Counter(
     registry=REGISTRY,
 )
 
+#: 契约 §3：用量上报失败的条数（含重试耗尽丢弃）。标签固定 purpose / caller_type。
+AI_USAGE_REPORT_FAILURES: Final[Counter] = Counter(
+    "ai_usage_report_failures_total",
+    "用量上报失败条数（每次失败的投递尝试按条计；上报失败不影响业务结果）。",
+    ("purpose", "caller_type"),
+    registry=REGISTRY,
+)
+
+#: 模型调用次数，按用量状态分类（契约 §3 的 status 枚举）。
+AI_MODEL_CALLS: Final[Counter] = Counter(
+    "ai_model_calls_total",
+    "本进程发起的模型调用次数，按用量状态分类。",
+    ("purpose", "caller_type", "status"),
+    registry=REGISTRY,
+)
+
+#: Stream 任务处理结果（契约 §4.5）；outcome 低基数。
+AI_TASKS: Final[Counter] = Counter(
+    "ai_worker_tasks_total",
+    "从 Redis Stream 消费的任务数，按结果分类（succeeded/failed/canceled/claim_conflict/...）。",
+    ("task_type", "outcome"),
+    registry=REGISTRY,
+)
+
+#: P2 §10 索引任务端到端耗时（秒）。
+AI_INDEX_TASK_DURATION: Final[Histogram] = Histogram(
+    "ai_index_task_duration_seconds",
+    "P2 索引任务执行耗时（秒），按 taskType 与 caller_type 分类。",
+    ("taskType", "caller_type"),
+    registry=REGISTRY,
+)
+
+#: P2 §10 检索端到端耗时（秒）。
+KNOWLEDGE_SEARCH_LATENCY: Final[Histogram] = Histogram(
+    "knowledge_search_latency_seconds",
+    "P2 知识检索耗时（秒），按 intent、strategy 与 caller_type 分类。",
+    ("intent", "strategy", "caller_type"),
+    registry=REGISTRY,
+)
+
+#: P2 §10 检索命中条数分布。
+KNOWLEDGE_SEARCH_HITS: Final[Histogram] = Histogram(
+    "knowledge_search_hits",
+    "P2 知识检索返回命中数，按 intent 与 caller_type 分类。",
+    ("intent", "caller_type"),
+    buckets=(0, 1, 2, 4, 8, 12, 16, 20, 24),
+    registry=REGISTRY,
+)
+
+#: P2 §10 检索失败总数，按 HTTP status 与 caller_type 分类。
+KNOWLEDGE_SEARCH_ERRORS: Final[Counter] = Counter(
+    "knowledge_search_errors_total",
+    "P2 知识检索错误总数（不含 200 空结果）。",
+    ("status", "caller_type"),
+    registry=REGISTRY,
+)
+
+#: P3 §3.3 问答流式端到端耗时（秒），按 outcome 与 caller_type 分类。
+KNOWLEDGE_QA_DURATION: Final[Histogram] = Histogram(
+    "knowledge_qa_duration_seconds",
+    "P3 知识问答流式端到端耗时（秒），按 outcome 与 caller_type 分类。",
+    ("outcome", "caller_type"),
+    registry=REGISTRY,
+)
+
+#: P2 §10 索引代次行数，按 generation 状态与 caller_type 分类。
+AI_INDEX_GENERATION_ROWS: Final[Gauge] = Gauge(
+    "ai_index_generation_rows",
+    "P2 各状态 generation 的当前索引总行数（由 admin 读或状态变更更新）。",
+    ("status", "caller_type"),
+    registry=REGISTRY,
+)
+
 
 def observe_histogram(metric: Histogram, value: float, **labels: str) -> None:
     """记录一次直方图观测；任何异常都被吞掉（指标不得改变业务结果）。
@@ -251,6 +225,16 @@ def increment_counter(metric: Counter, amount: float = 1.0, **labels: str) -> No
         target.inc(amount)
     except Exception:  # 指标异常绝不冒泡到业务路径
         logger.debug("prometheus counter increment failed", exc_info=True)
+
+
+def set_gauge(metric: Gauge, value: float, **labels: str) -> None:
+    """设置 Gauge 值；任何异常都被吞掉（指标不得改变业务结果）。"""
+
+    try:
+        target = metric.labels(**labels) if labels else metric
+        target.set(value)
+    except Exception:
+        logger.debug("prometheus gauge set failed", exc_info=True)
 
 
 def render_metrics() -> tuple[bytes, str]:
@@ -302,34 +286,30 @@ def _record(request: Request, *, status: str, elapsed: float) -> None:
 
 
 __all__ = [
-    "DECIDE_CONTRACT_VIOLATION",
-    "DECIDE_DURATION",
-    "DECIDE_INVALID_TOOL_CALL",
-    "DECIDE_RETRY",
+    "AI_INDEX_GENERATION_ROWS",
+    "AI_INDEX_TASK_DURATION",
+    "AI_MODEL_CALLS",
+    "AI_TASKS",
+    "AI_USAGE_REPORT_FAILURES",
     "HTTP_DURATION",
     "HTTP_REQUESTS",
     "INFO",
+    "KNOWLEDGE_SEARCH_ERRORS",
+    "KNOWLEDGE_SEARCH_HITS",
+    "KNOWLEDGE_SEARCH_LATENCY",
     "MEMORY_CANDIDATES",
     "MEMORY_INVALID_DEDUPE",
     "MEMORY_INVALID_SOURCE",
     "MEMORY_JOB_DURATION",
     "MEMORY_JOB_REQUESTS",
-    "PLANNING_DURATION",
-    "PLANNING_SCHEMA_VIOLATION",
-    "PLANNING_SOURCE_REFS_DROPPED",
-    "PLANNING_WARNINGS",
     "QUERY_PLAN_CONFIDENCE",
     "QUERY_PLAN_DURATION",
     "QUERY_PLAN_UNKNOWN_DOCUMENT_IDS",
     "REGISTRY",
-    "RERANK_DURATION",
-    "RERANK_GATEWAY",
-    "RERANK_MISSING_SCORES",
-    "RERANK_PARSE",
-    "RERANK_REQUESTS",
     "UNMATCHED_PATH",
     "increment_counter",
     "instrument_app",
     "observe_histogram",
     "render_metrics",
+    "set_gauge",
 ]

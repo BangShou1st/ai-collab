@@ -58,9 +58,10 @@ class AgentModelCostLedgerPostgresTest {
         jdbc = new JdbcTemplate(dataSource);
         ObjectMapper json = new ObjectMapper().findAndRegisterModules();
         // 事件走真实持久化路径（成本挂在 agent_run_event 行上，必须有事件写入），
-        // SSE 投递用 mock（本测试不订阅流）
+        // SSE 投递与 Redis 管道用 mock（本测试不订阅流）
         var events = new AgentEventService(new AgentEventRepository(jdbc, json),
-                Mockito.mock(AgentEventStreamService.class));
+                Mockito.mock(AgentEventStreamService.class),
+                Mockito.mock(com.shitulelv.aicollab.agent.application.runtime.AgentRunEventRedisPublisher.class));
         recorder = new AgentRunEventRecorder(jdbc, json);
         ReflectionTestUtils.setField(recorder, "events", events);
         repository = new AgentRepository(jdbc, json, recorder);

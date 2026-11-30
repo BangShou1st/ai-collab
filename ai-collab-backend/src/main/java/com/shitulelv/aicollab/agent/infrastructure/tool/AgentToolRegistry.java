@@ -18,14 +18,14 @@ import java.util.Set;
 public class AgentToolRegistry {
     private static final Set<String> WRITE_PROPOSAL_ROLES = Set.of(
             "OWNER", "ADMIN", "MEMBER", "SUPERVISOR");
-    /** 供执行校验（AgentToolCallExecutor）与测试复核暴露/执行一致性。 */
+    /** 供执行校验（P4 起 tool-invocations 端点）与测试复核暴露/执行一致性。 */
     public static Set<String> baseReadOnlyTools() {
         return Set.copyOf(BASE_READ_ONLY_TOOLS);
     }
 
-    /** 受限子研究场景判定（转发协调器的 childScope 识别逻辑，供执行端授予集合复核使用）。 */
+    /** 受限子研究场景判定（原协调器的 childScope 识别逻辑内联，供执行端授予集合复核使用）。 */
     public static boolean isChildResearchScenario(com.shitulelv.aicollab.agent.domain.model.AgentScenario scenario) {
-        return com.shitulelv.aicollab.agent.application.runtime.AgentRuntimeCoordinator.isChildResearchScenario(scenario);
+        return scenario != null && scenario.childScope();
     }
     private final Map<String, AgentTool> tools;
     private final List<AgentToolProvider> providers;
@@ -104,7 +104,7 @@ public class AgentToolRegistry {
      * 主运行有效集合 = （基础只读集合 ∪ Scenario 追加授予 ∪ 澄清工具）∩ 角色/运行范围允许。
      * 受限子研究场景（depth>0 委派）不并入基础只读集合：子运行严格按自己的授予集合暴露，
      * 基础集合只为扩大主运行跨场景资料能力，不允许把任务/记忆/统计工具重新带给子运行。
-     * 暴露与执行校验共用本入口（AgentToolCallExecutor 以同一 exposed 列表校验），
+     * 暴露与执行校验共用本入口（tool-invocations 以同一 exposed 列表校验），
      * 不存在“模型看得到、执行阶段同一静态规则却拒绝”的契约漂移。
      */
     public List<AgentToolDefinition> definitionsFor(AgentExecutionContext context, AgentScenario scenario) {
@@ -116,8 +116,7 @@ public class AgentToolRegistry {
         AgentToolContext toolCtx = toToolContext(context);
         boolean explicitIterationPlanning = "ITERATION_PLANNING".equals(explicitScenarioCode)
                 && "ITERATION_PLANNING".equals(scenario.code());
-        boolean childResearchScenario = com.shitulelv.aicollab.agent.application.runtime.AgentRuntimeCoordinator
-                .isChildResearchScenario(scenario);
+        boolean childResearchScenario = scenario != null && scenario.childScope();
         java.util.stream.Stream<AgentTool> internal = tools.values().stream()
                 .filter(tool -> allowed(tool, toolCtx))
                 .filter(tool -> !(tool instanceof com.shitulelv.aicollab.agent.domain.tool.ControlledWriteAgentTool)

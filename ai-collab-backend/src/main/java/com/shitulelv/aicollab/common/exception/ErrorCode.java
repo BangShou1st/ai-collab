@@ -62,6 +62,7 @@ public enum ErrorCode {
     DOCUMENT_EMBEDDING_FAILED(HttpStatus.BAD_GATEWAY, "文档向量化失败，请检查模型配置后重试"),
     EMBEDDING_REINDEX_REQUIRED(HttpStatus.CONFLICT, "当前知识库已有使用旧 Embedding 生成的索引，修改模型前需要重新构建知识库索引"),
     DOCUMENT_STORAGE_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "文件存储服务暂时不可用"),
+    DOCUMENT_PIPELINE_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "文档处理队列暂时不可用，请稍后重试"),
     DOCUMENT_STORAGE_CONFIGURATION_ERROR(HttpStatus.INTERNAL_SERVER_ERROR, "文件下载地址配置无效，请联系管理员"),
     DOCUMENT_STORAGE_SIGNING_FAILED(HttpStatus.INTERNAL_SERVER_ERROR, "文件下载地址生成失败，请联系管理员"),
     DOCUMENT_STORAGE_AUTHENTICATION_FAILED(HttpStatus.SERVICE_UNAVAILABLE, "文件存储凭据无效或权限不足，请联系管理员"),
@@ -186,6 +187,18 @@ public enum ErrorCode {
     TOOL_ARGUMENT_INVALID(HttpStatus.BAD_REQUEST, "工具参数校验失败"),
     TOOL_EXECUTION_TIMEOUT(HttpStatus.GATEWAY_TIMEOUT, "工具执行超时"),
     RESOURCE_NOT_FOUND(HttpStatus.NOT_FOUND, "请求路径不存在"),
+    /** P2 §4.4：Python 检索返回 409（没有 ACTIVE generation 或查询向量模型不一致）。 */
+    INDEX_GENERATION_UNAVAILABLE(HttpStatus.CONFLICT, "知识库索引不可用，请稍后重试或联系管理员重建索引"),
+    RETRIEVAL_DENSE_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "知识库向量检索暂时不可用"),
+    RETRIEVAL_LEXICAL_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "知识库关键词检索暂时不可用"),
+    RERANK_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "知识库重排暂时不可用"),
+    /** P2 §4.4 / P2-R2：检索服务 503 / 5xx（重试 1 次后仍失败）、响应违反契约或调用失败。不回落到 Java 检索。 */
+    KNOWLEDGE_SEARCH_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "知识检索服务暂时不可用，请稍后重试"),
+    /** P2 §4.4：检索超过 deadlineMs（504），不重试。 */
+    KNOWLEDGE_SEARCH_TIMEOUT(HttpStatus.GATEWAY_TIMEOUT, "知识检索超时，请稍后重试"),
+    PROJECT_EVENT_PUBLISH_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "项目事件消息发送失败，请稍后重试"),
+    COLLABORATION_RATE_LIMITED(HttpStatus.TOO_MANY_REQUESTS, "操作过于频繁，请稍后再试"),
+    COLLABORATION_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "协作服务暂时不可用，请稍后重试"),
     INTERNAL_ERROR(HttpStatus.INTERNAL_SERVER_ERROR, "系统内部错误");
 
     private final HttpStatus httpStatus;
@@ -204,3 +217,5 @@ public enum ErrorCode {
         return message;
     }
 }
+
+

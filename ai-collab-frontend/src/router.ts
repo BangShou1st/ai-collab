@@ -21,6 +21,7 @@ import KnowledgeView from './modules/knowledge/KnowledgeView.vue'
 import KnowledgeSourceView from './modules/knowledge-source/KnowledgeSourceView.vue'
 import PlanningView from './modules/planning/PlanningView.vue'
 import AuditLogView from './modules/audit/AuditLogView.vue'
+import ProjectActivityView from './modules/project/ProjectActivityView.vue'
 import NotificationView from './modules/notification/NotificationView.vue'
 import MemberLoadView from './modules/work/MemberLoadView.vue'
 import WeeklyReportView from './modules/work/WeeklyReportView.vue'
@@ -73,6 +74,7 @@ export const router = createRouter({
     { path: '/projects/:projectId/agent', component: AgentView, meta: { title: '项目协作 Agent' } },
     { path: '/projects/:projectId/integrations', component: ProjectIntegrationsView, meta: { title: '集成与 MCP' } },
     { path: '/projects/:projectId/audit-logs', component: AuditLogView, meta: { title: '操作日志' } },
+    { path: '/projects/:projectId/activity', component: ProjectActivityView, meta: { title: '项目动态' } },
     { path: '/notifications', component: NotificationView, meta: { title: '通知中心' } },
     { path: '/admin', component: AdminOverviewView, meta: { title: '平台概览', systemAdmin: true } },
     { path: '/admin/overview', redirect: '/admin' },

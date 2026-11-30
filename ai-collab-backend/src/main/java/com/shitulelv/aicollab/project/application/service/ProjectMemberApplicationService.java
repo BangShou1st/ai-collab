@@ -1,5 +1,6 @@
 package com.shitulelv.aicollab.project.application.service;
 
+import com.shitulelv.aicollab.collaboration.application.service.CollaborationMemberCleanupService;
 import com.shitulelv.aicollab.common.exception.BusinessException;
 import com.shitulelv.aicollab.common.exception.ErrorCode;
 import com.shitulelv.aicollab.project.application.view.MemberView;
@@ -20,16 +21,19 @@ public class ProjectMemberApplicationService {
     private final ProjectRepository projects;
     private final ProjectAccessGuard accessGuard;
     private final AuditService audit;
+    private final CollaborationMemberCleanupService collaborationCleanup;
 
     public ProjectMemberApplicationService(
             ProjectMemberRepository members,
             ProjectRepository projects,
             ProjectAccessGuard accessGuard,
-            AuditService audit) {
+            AuditService audit,
+            CollaborationMemberCleanupService collaborationCleanup) {
         this.members = members;
         this.projects = projects;
         this.accessGuard = accessGuard;
         this.audit = audit;
+        this.collaborationCleanup = collaborationCleanup;
     }
 
     @Transactional(readOnly = true)
@@ -70,6 +74,7 @@ public class ProjectMemberApplicationService {
             throw new BusinessException(ErrorCode.MEMBER_NOT_FOUND);
         }
         audit.write(projectId, operatorId, "PROJECT_MEMBER_REMOVED", "PROJECT_MEMBER", userId);
+        afterCommit(() -> collaborationCleanup.onMemberRemoved(projectId, userId));
     }
 
     @Transactional
@@ -83,8 +88,23 @@ public class ProjectMemberApplicationService {
             throw new BusinessException(ErrorCode.MEMBER_NOT_FOUND);
         }
         audit.write(projectId, userId, "PROJECT_MEMBER_LEFT", "PROJECT_MEMBER", userId);
+        afterCommit(() -> collaborationCleanup.onMemberRemoved(projectId, userId));
     }
 
+    /** 事务提交后执行；无事务时立即执行。 */
+    private static void afterCommit(Runnable action) {
+        if (org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive()) {
+            org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
+                    new org.springframework.transaction.support.TransactionSynchronization() {
+                        @Override
+                        public void afterCommit() {
+                            action.run();
+                        }
+                    });
+        } else {
+            action.run();
+        }
+    }
     @Transactional
     public void transferOwnership(UUID projectId, UUID newOwnerId, UUID operatorId) {
         accessGuard.requireMember(projectId, operatorId);

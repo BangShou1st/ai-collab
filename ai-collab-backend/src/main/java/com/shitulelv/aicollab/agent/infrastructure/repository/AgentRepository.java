@@ -96,12 +96,6 @@ public class AgentRepository {
     private final JdbcTemplate jdbc;
     private final ObjectMapper json;
     private final AgentRunEventRecorder recorder;
-    /**
-     * run 入队通知发送器（M2 §3.1 双轨制）：MQ 装配时注入，事务提交后发消息触发消费侧
-     * claim；未装配（总闸关闭）时为 null，落点静默跳过 —— 调度 tick 轮询兜底。
-     */
-    @org.springframework.beans.factory.annotation.Autowired(required = false)
-    private com.shitulelv.aicollab.agent.application.runtime.AgentRunQueuedNotifier queuedNotifier;
 
     public AgentRepository(JdbcTemplate jdbc, ObjectMapper json, AgentRunEventRecorder recorder) {
         this.jdbc = jdbc;
@@ -134,7 +128,7 @@ public class AgentRepository {
     }
 
     /**
-     * 读取会话聚合预算（AgentWorker 模型轮准入用）。会话行不存在时返回 null，
+     * 读取会话聚合预算（会话预算分级评估用）。会话行不存在时返回 null，
      * 调用方按"不限"处理（并发删除会话不应阻断运行中的收尾）。
      */
     public SessionAggregateBudget sessionAggregateBudget(UUID sessionId) {
@@ -232,8 +226,8 @@ public class AgentRepository {
         UUID runId = UUID.randomUUID();
         AgentRunView run = jdbc.queryForObject("""
                 INSERT INTO agent_run(
-                  id,session_id,project_id,requester_id,goal,status,scheduled,skill_code,page_context_json,max_steps,max_tool_calls,max_children,budget_semantics,context_policy_version,max_input_tokens,max_output_tokens)
-                SELECT ?,s.id,s.project_id,?,?, 'QUEUED',?,?,?::jsonb,?,?,?,'SEPARATED',2,NULL,NULL
+                  id,session_id,project_id,requester_id,goal,status,scheduled,skill_code,page_context_json,max_steps,max_tool_calls,max_children,budget_semantics,context_policy_version,max_input_tokens,max_output_tokens,claim_version)
+                SELECT ?,s.id,s.project_id,?,?, 'QUEUED',?,?,?::jsonb,?,?,?,'SEPARATED',2,NULL,NULL,0
                 FROM agent_session s
                 WHERE s.project_id=? AND s.id=?
                 RETURNING *
@@ -258,14 +252,31 @@ public class AgentRepository {
         jdbc.update("UPDATE agent_session SET updated_at=now(),version=version+1 WHERE project_id=? AND id=?",
                 projectId, sessionId);
         AgentWorkingState.appendUser(jdbc,json,sessionId,goal,messageId);
-        // M2 双轨制：新 run 进入 QUEUED，事务提交后发入队通知（发送失败无害，tick 兜底）
-        if (queuedNotifier != null) queuedNotifier.notifyQueuedAfterCommit(runId, "RUN_CREATED");
         return run;
     }
 
     public Optional<AgentRunView> findRun(UUID projectId, UUID runId) {
         return jdbc.query("SELECT * FROM agent_run WHERE project_id=? AND id=?",
                 AgentRunMappers.runMapper(), projectId, runId).stream().findFirst();
+    }
+
+    /** P4 派发用：当前认领代次（NULL 视为 0，与 V107 默认一致）。 */
+    public long claimVersionOf(UUID projectId, UUID runId) {
+        Long value = jdbc.queryForObject(
+                "SELECT claim_version FROM agent_run WHERE project_id=? AND id=?",
+                Long.class, projectId, runId);
+        return value == null ? 0L : value;
+    }
+
+    /** P4：重排队时递增认领代次（旧 worker 的 in-flight 回调随 epoch 失效）。 */
+    @Transactional
+    public long bumpClaimVersion(UUID projectId, UUID runId) {
+        Long value = jdbc.queryForObject("""
+                UPDATE agent_run SET claim_version=COALESCE(claim_version,0)+1, updated_at=now()
+                WHERE project_id=? AND id=?
+                RETURNING claim_version
+                """, Long.class, projectId, runId);
+        return value == null ? 0L : value;
     }
 
     /** 指定运行的全部子运行（委派等待与结果回收判定使用；只读）。 */
@@ -292,8 +303,8 @@ public class AgentRepository {
                 INSERT INTO agent_run(
                   id,session_id,project_id,requester_id,goal,status,scheduled,skill_code,page_context_json,
                   max_steps,max_tool_calls,retried_from_run_id,budget_semantics,context_policy_version,
-                  max_input_tokens,max_output_tokens)
-                SELECT ?,s.id,s.project_id,?,?,'QUEUED',false,?,?::jsonb,?,?,?,'SEPARATED',2,NULL,NULL
+                  max_input_tokens,max_output_tokens,claim_version)
+                SELECT ?,s.id,s.project_id,?,?,'QUEUED',false,?,?::jsonb,?,?,?,'SEPARATED',2,NULL,NULL,0
                 FROM agent_session s
                 WHERE s.project_id=? AND s.id=?
                 ON CONFLICT (retried_from_run_id) WHERE retried_from_run_id IS NOT NULL DO NOTHING
@@ -317,8 +328,6 @@ public class AgentRepository {
         jdbc.update("UPDATE agent_session SET updated_at=now(),version=version+1 WHERE project_id=? AND id=?",
                 projectId, sessionId);
         AgentWorkingState.appendUser(jdbc,json,sessionId,goal,messageId);
-        // M2 双轨制：重试派生的新 run 进入 QUEUED（幂等边界命中的既有派生不重发）
-        if (queuedNotifier != null) queuedNotifier.notifyQueuedAfterCommit(run.id(), "RUN_RETRY");
         return new RetryRunDerivation(run, true);
     }
 
@@ -1032,6 +1041,24 @@ public class AgentRepository {
         return recorder.continueRun(run, userResponse);
     }
 
+    /** 该运行最近一条用户消息（用户澄清续跑时写入 pendingResume.userMessageId）。 */
+    public UUID lastUserMessageId(UUID projectId, UUID runId) {
+        List<UUID> rows = jdbc.queryForList("""
+                SELECT m.id FROM agent_message m JOIN agent_run r ON r.id=m.run_id
+                WHERE r.project_id=? AND r.id=? AND m.role='USER'
+                ORDER BY m.created_at DESC, m.id DESC LIMIT 1
+                """, UUID.class, projectId, runId);
+        return rows.isEmpty() ? null : rows.getFirst();
+    }
+
+    /** 写入续跑载荷（契约 §3.5 pendingResume；claim 时清空）。 */
+    public void recordPendingResume(UUID projectId, UUID runId, JsonNode pendingResume) {
+        jdbc.update("""
+                UPDATE agent_run SET pending_resume=?::jsonb, updated_at=now()
+                WHERE project_id=? AND id=?
+                """, pendingResume == null ? null : pendingResume.toString(), projectId, runId);
+    }
+
     /**
      * 加载最近的对话历史（用于上下文）。
      * 返回最近 limit 条消息。
@@ -1163,12 +1190,21 @@ public class AgentRepository {
         for (JsonNode citation : result.path("citations")) {
             try {
                 UUID documentId = UUID.fromString(citation.path("documentId").asText());
-                if (!new com.shitulelv.aicollab.document.infrastructure.repository.DocumentVisibilityRepository(jdbc)
-                        .readable(projectId, documentId)) return false;
-                int found=jdbc.queryForObject("SELECT count(*) FROM (SELECT c.id FROM document_chunk c JOIN project_document d ON d.id=c.document_id WHERE c.id=? AND d.id=? AND d.project_id=? AND d.status='READY' UNION ALL SELECT c.id FROM document_body_chunk c JOIN project_document d ON d.id=c.document_id WHERE c.id=? AND d.id=? AND d.project_id=? AND d.status<>'DELETING') sources",Integer.class,
-                        UUID.fromString(citation.path("chunkId").asText()),UUID.fromString(citation.path("documentId").asText()),projectId,
-                        UUID.fromString(citation.path("chunkId").asText()),UUID.fromString(citation.path("documentId").asText()),projectId);
-                if (found!=1) return false;
+                if (!citation.path("chunkNo").canConvertToInt()
+                        || !citation.path("contentHash").asText().matches("[0-9a-fA-F]{64}")) return false;
+                UUID snapshot = UUID.fromString(citation.path("bodySnapshotId").asText());
+                Boolean found = jdbc.queryForObject("""
+                        SELECT EXISTS (
+                            SELECT 1 FROM project_document d
+                            JOIN connector_document_visibility v ON v.id=d.id AND v.project_id=d.project_id
+                            JOIN document_body b ON b.document_id=d.id
+                            JOIN document_body_chunk c ON c.document_id=d.id
+                            WHERE d.project_id=? AND d.id=? AND d.status='READY' AND v.readable
+                              AND c.chunk_no=? AND c.content_hash=? AND b.snapshot_id=?
+                        )
+                        """, Boolean.class, projectId, documentId, citation.path("chunkNo").asInt(),
+                        citation.path("contentHash").asText(), snapshot);
+                if (!Boolean.TRUE.equals(found)) return false;
             } catch (IllegalArgumentException malformed) { return false; }
         }
         return true;

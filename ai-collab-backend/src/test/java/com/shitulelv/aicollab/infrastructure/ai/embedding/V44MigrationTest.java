@@ -22,7 +22,8 @@ class V44MigrationTest {
     static void migrate() {
         DriverManagerDataSource dataSource = new DriverManagerDataSource(
                 POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword());
-        Flyway.configure().dataSource(dataSource).locations("classpath:db/migration").load().migrate();
+        // P7：V111 已删除 document_chunk，本用例只验证 V44 的历史行为，故停在 V111 之前。
+        Flyway.configure().dataSource(dataSource).locations("classpath:db/migration").target("110").load().migrate();
         jdbc = new JdbcTemplate(dataSource);
     }
 

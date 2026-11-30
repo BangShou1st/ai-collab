@@ -41,7 +41,8 @@ public class AgentToolScheduler {
             Thread t = new Thread(r, "agent-tool"); t.setDaemon(true); return t;
         }, new ThreadPoolExecutor.AbortPolicy());
     }
-    <T> Ticket<T> submit(AgentToolContext context, long deadlineNanos, Callable<T> task) {
+    /** P4 起 tool-invocations 内部端点（不同包）也经此准入；可见性升为 public。 */
+    public <T> Ticket<T> submit(AgentToolContext context, long deadlineNanos, Callable<T> task) {
         Objects.requireNonNull(context.userId()); Objects.requireNonNull(context.runId()); Objects.requireNonNull(task);
         synchronized (lock) {
             if (closed) throw reject("shutdown");
@@ -116,7 +117,8 @@ public class AgentToolScheduler {
             return new Snapshot(active, pending, users.size(), users.values().stream().mapToInt(u -> u.runs.size()).sum(), deadlines.getQueue().size());
         }
     }
-    final class Ticket<T> implements Future<T>, Runnable {
+    /** 准入票据；P4 起 tool-invocations 内部端点持有（可见性 public）。 */
+    public final class Ticket<T> implements Future<T>, Runnable {
         private final UserState user;
         private final RunState run;
         private final long submitted = System.nanoTime(), deadline;

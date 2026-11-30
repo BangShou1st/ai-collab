@@ -25,6 +25,15 @@ public class ProjectMemberRepository {
         return mapper.insertMemberIfAbsent(projectId, userId, role, invitedBy) == 1;
     }
 
+    /** 项目成员数（推 / 拉模式阈值判定用）。 */
+    public long countMembers(UUID projectId) {
+        return mapper.countMembers(projectId);
+    }
+
+    /** 项目全部成员 ID（事件扇出目标）。 */
+    public List<UUID> listMemberIds(UUID projectId) {
+        return mapper.listMemberIds(projectId);
+    }
     public Optional<ProjectRole> findRole(UUID projectId, UUID userId) {
         return mapper.findRole(projectId, userId);
     }
@@ -57,3 +66,4 @@ public class ProjectMemberRepository {
         return mapper.promoteToOwner(projectId, userId) == 1;
     }
 }
+

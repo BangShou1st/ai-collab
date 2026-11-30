@@ -104,6 +104,12 @@ mindmap
       演进式项目长期记忆
       执行链路追踪与状态可视化
       只读 MCP 工具安全接入
+    实时协作能力
+      项目动态流与稳定游标分页
+      成员未读计数与读时清零
+      在线心跳与项目日活
+      Lua 滑动窗口限流
+      RocketMQ 项目事务消息
     项目多维智能洞察
       AI 智能周报自动归纳
       延期与依赖风险多维预警
@@ -117,10 +123,11 @@ mindmap
 * **统一任务中心与 DAG 依赖拓扑**：集中化跨里程碑管理任务项，严格内置有向无环图（DAG）环检测算法与拓扑排序，防范循环依赖死锁。
 * **甘特图与日历全景**：直观展示项目各里程碑节点与任务时间线，任务超期与临期自动预警高亮。
 * **完整操作审计流水**：记录关键业务变更流水，自动生成语义清晰的中文审计摘要与脱敏上下文。
+* **实时协作能力（Redis + RocketMQ）**：项目动态流用 ZSET 承载，客户端持有 `(score, member)` 稳定游标翻页（同一毫秒的多条事件不漏不重）；成员未读计数用 Hash 承载并支持读时清零与数据库回刷；在线状态用 TTL 心跳、项目日活用 HyperLogLog 近似统计；成员数 ≤ 200 的项目写扩散、超过阈值改为项目级读扩散；项目写操作经 RocketMQ `project-events` 事务消息投递到动态流 / 未读计数 / 站内通知三个消费组，消费幂等由数据库唯一约束与条件更新保证，去重标记只在副作用成功之后写入。
 
 ### 2. 📚 企业级 RAG 知识库与数据连接器 (Knowledge Base & Connectors)
 * **多源格式智能解析**：集成 Apache Tika 3.3.0，支持 PDF、DOCX、Markdown、TXT 等格式文档的高保真内容提取与结构化解析。
-* **精细化分块与 pgvector 向量检索**：按语义断句与段落边界自适应切块，基于 PostgreSQL 17 + pgvector 扩展实现余弦相似度匹配与高维语义索引。
+* **精细化分块与 pgvector 检索**：Java 解析文档、持久化正文并复核引用。Python AI worker 通过 Redis Stream 构建索引，在 PostgreSQL 17、pgvector 和 pg_trgm 上执行向量与关键词检索。
 * **段落级流式溯源问答**：基于 Server-Sent Events (SSE) 实时打字机流式输出，每个论断精准关联原始文档切片与可点击跳转的溯源证据卡片。
 * **飞书多维知识连接器 (Feishu / Lark Connector)**：支持通过标准 OAuth 2.0 PKCE 流程绑定飞书知识空间与文件夹，一键映射并同步飞书云文档；支持 Webhook 事件驱动的增量更新与细粒度撤权安全隔离，将团队在飞书沉淀的规格书、设计案与会议纪要等无缝汇入 RAG 检索体系。
 * **对象存储增量 Connector 与孤儿清理**：内置 S3/MinIO 对象存储数据源连接器，支持按存储桶增量扫描接入文档资产，并提供跨存储不可变对象 Key 隔离、租约心跳失权防护与定时孤儿文件安全收敛。
@@ -129,6 +136,7 @@ mindmap
 * **两阶段生成管线**：
   * *阶段一（骨架生成）*：结合项目背景与知识库资产，提炼项目核心里程碑与顶层交付物架构。
   * *阶段二（细节填充）*：基于骨架逐级下钻，细化任务属性、执行周期、优先级与依赖拓扑。
+  * *P5 服务化*：Java 保留 attempt/租约/权限/终检/确认，Python worker 承担提示词、模型、检索与分批修复/反思编排。
 * **单里程碑局部展开与交互编辑**：支持针对特定里程碑发起局部自省式任务细化与多轮追加，提供主从联动交互编辑面板，支持自由拖拽与增删改。
 * **严格 Schema 校验**：强类型结构化 JSON 格式校验器，结合后置断言与修复重试，有效遏制模型幻觉导致的字段缺失或结构错乱。
 * **事务性幂等落库**：规划确认落库走全链路数据库事务保护，依托分布式锁与版本校验保障并发下的幂等落库。
@@ -196,18 +204,49 @@ mindmap
 
 ### Agent 受控审批与执行时序
 
+> **P4 起推理循环已迁 Python LangGraph**：Java 保留控制面（run 状态机/租约/权限/工具执行/
+> 审批/事件落库/SSE 出口），Python worker 负责 `prepare → agent → tools → finalize` 与
+> Postgres checkpoint。审批挂起由 Python `interrupt` 触发，Java 置 `WAITING_FOR_APPROVAL`，
+> 审批后 `claim_version+1` 重派发并从 checkpoint 恢复。实测见
+> [P4 收尾验收](docs/acceptance-evidence/2026-11-29/p4-agent-service-split-closeout/README.md)。
+
+> **P5 起任务规划推理已迁 Python**：Java 创建 attempt/租约并通过 Redis Stream 派发
+> `PLAN_GENERATE`，Python worker 负责骨架、分批细节、修复、反思、提示词与本地检索；
+> Java 继续做权限、`active_attempt_id + generation_seq` fencing、Schema/业务规则终检、
+> 人工编辑与幂等确认落库。全量生成、细节重试、局部重生成、Agent `seedEvidence`、
+> 取消、Worker 重启和旧 attempt 拒收见
+> [P5 验收](docs/acceptance-evidence/2026-11-29/p5-planning-python/README.md)。
+
+> **P7 起做减法**：Java 侧的旧推理入口已全部删除——规划生成 / 修复 / 反思
+> （`TaskPlanGenerationOrchestrator` 等）、Java 侧检索与索引代次、进程内模型调用与
+> 模式开关（`RERANK_MODE` / `DECIDE_MODE` / `PLANNING_DRAFT_MODE` /
+> `INTERNAL_AI_TOKEN_MODE=static`）均已下线，只保留黑名单守卫防止回归。Java 侧模型网关
+> （`ChatModelGateway` / `ModelTurnGateway`）收窄为**仅管理面「AI 供应商能力探针」**一个
+> 消费者，业务推理（RAG / 问答 / Agent / 规划）全部在 Python worker。规划结构化 schema
+> 契约迁到 `planning/domain/PlanningSchemaTemplates.java`，作为 Python 生成与能力探针的
+> 单一来源。同时新增 Flyway **V111** 一次性删除 19 张已无运行时引用的废弃表
+> （`document_chunk`、`embedding_index_*`、`project_embedding_config` 等）。
+
 ```mermaid
 sequenceDiagram
     autonumber
     actor User as 用户 (Frontend)
-    participant Agent as 协作 Agent (Backend)
-    participant Model as 大模型 (LLM Gateway)
+    participant Agent as Agent 控制面 (Backend)
+    participant Stream as Redis Stream
+    participant Worker as Python AI Worker (LangGraph)
+    participant Model as 大模型 (厂商 API)
     participant Guard as 审批与安全守卫 (Guard)
     participant DB as 业务数据库 (Postgres)
 
     User->>Agent: 发送指令（例如："将本周未完成任务延期至下个里程碑"）
-    Agent->>Model: 携带项目上下文与工具定义请求推理
-    Model-->>Agent: 触发写工具调用 (UpdateTaskApprovalAgentTool)
+    Agent->>DB: 创建 run / claim_version，落库
+    Agent->>Stream: XADD 派发 AgentRun 任务
+    Stream->>Worker: 消费任务（claim + 心跳 + epoch fencing）
+    Worker->>Agent: 租借短期凭据（Ed25519 短令牌，≤5 分钟）
+    Agent-->>Worker: 返回凭据（仅内存，不落盘）
+    Worker->>Model: 携带项目上下文与工具定义请求推理
+    Model-->>Worker: 触发写工具调用 (UpdateTaskApprovalAgentTool)
+    Worker->>Agent: 回调工具调用（invocationId 幂等）
     Agent->>Guard: 拦截工具执行，创建待审批记录
     Guard-->>Agent: 挂起当前步，生成 Approval ID
     Agent-->>User: 通过 SSE 推送审批卡片（含参数对比 Semantic Diff）
@@ -216,13 +255,14 @@ sequenceDiagram
         User->>Agent: POST /approvals/{id}/resolve (status=APPROVED)
         Agent->>DB: 开启事务，执行任务写更新
         DB-->>Agent: 更新成功
-        Agent->>Model: 回传工具执行成功结果，继续 Agent 循环
-        Model-->>Agent: 输出自然语言总结
+        Agent->>Worker: 回传工具执行成功结果（claim_version+1 重派发）
+        Worker->>Model: 从 checkpoint 继续推理，输出自然语言总结
+        Worker->>Agent: 回传最终结果与事件
         Agent-->>User: SSE 流式推送最终完成回答
     else 用户拒绝审批 (Reject)
         User->>Agent: POST /approvals/{id}/resolve (status=REJECTED)
-        Agent->>Model: 回传工具调用被用户拒绝
-        Model-->>Agent: 调整策略或向用户说明取消
+        Agent->>Worker: 回传工具调用被用户拒绝
+        Worker->>Model: 调整策略或向用户说明取消
         Agent-->>User: 推送取消结果
     end
 ```
@@ -236,9 +276,10 @@ sequenceDiagram
 | **后端运行环境** | Java | `21 (LTS)` | 虚拟线程、强封装、新语言特性 |
 | **后端框架** | Spring Boot | `4.1.0` | 核心服务容器、Spring Security、OAuth2 Resource Server |
 | **持久层** | MyBatis-Plus | `3.5.17` | 高性能 ORM、条件构造器、分页插件 |
-| **数据库版本迁移** | Flyway | - | 连续递增版本迁移脚本（**V1–V103**，共 103 个版本，严禁篡改历史） |
+| **数据库版本迁移** | Flyway | - | 连续递增版本迁移脚本（**V1–V111**，共 111 个版本，严禁篡改历史） |
 | **文档解析引擎** | Apache Tika | `3.3.0` | 多源文档结构化内容与元数据提取 |
 | **模型协议适配** | AI Model Bridge | `0.2.0` | 统一 OpenAI 兼容 / Anthropic / Gemini 的 Chat、SSE、Tool Calling 与错误语义 |
+| **Python AI worker** | Python / FastAPI / LangGraph | `3.13` / - | P5 规划推理、P4 Agent 图、P3 问答与检索；Redis Stream 消费、Ed25519 短令牌、PromptPack |
 | **前端框架** | Vue | `3.5.18` | Composition API、`<script setup>` 高性能渲染 |
 | **类型系统** | TypeScript | `5.8.3` | 全栈严格类型安全，消除隐式 `any` |
 | **构建工具** | Vite | `7.1.3` | 秒级热更新、Rollup 生产打包 |
@@ -246,7 +287,8 @@ sequenceDiagram
 | **UI 组件库** | Element Plus | `2.10.7` | 现代化后台管理交互组件库 |
 | **主数据库** | PostgreSQL | `17` | 关系型业务数据存储 |
 | **向量扩展** | pgvector | `0.8+` | 高维向量相似度检索（HNSW / IVFFlat 索引） |
-| **缓存/分布式锁** | Redis | `7-alpine` | 双维度接口限流、Agent 租约分布式锁 |
+| **缓存/分布式锁** | Redis + Redisson | `7-alpine` / `4.8.0` | 看板 Cache Aside + 逻辑过期 + 跨实例互斥重建；动态流 ZSET、未读计数 Hash、在线心跳 TTL、日活 HyperLogLog、Lua 滑动窗口限流；Agent 租约与协作定时任务分布式锁 |
+| **事务消息** | RocketMQ | `5.3.3` | 文档注册与项目事件两条事务消息链路（半消息 + 回查裁决 + 幂等消费组） |
 | **对象存储** | MinIO | `RELEASE.2026-09` | 原始文档、附件与资产对象持久化 |
 | **测试框架** | Vitest / JUnit 5 | `3.2.4` / `5.x` | 前端 487+ 测试全绿，后端 1600+ 单元与集成测试 (含 Testcontainers) |
 
@@ -365,6 +407,16 @@ bash ./mvnw spring-boot:run -Dspring-boot.run.profiles=local
 # Windows PowerShell
 .\mvnw.cmd spring-boot:run "-Dspring-boot.run.profiles=local"
 ```
+
+> **Windows 上跑后端测试必须用 `mvnw.cmd`，不要用 `bash ./mvnw`。**
+> `bash ./mvnw` 在 WSL 里用的是 **Linux 版 JDK**（`/usr/bin/java`），
+> 它看不到 Docker Desktop 的命名管道，Testcontainers 会整体退化成「找不到 Docker 环境」：
+> **容器类用例被静默跳过**（P7 实测：`bash ./mvnw verify` = 2131 项里 **440 项跳过**，
+> 而 `mvnw.cmd verify` 才是真实的容器覆盖）。
+> 识别特征：日志里出现
+> `Could not find a valid Docker environment … UnixSocketClientProviderStrategy: /var/run/docker.sock`，
+> 且 `Tests run: N, Skipped: N` 的类数量异常偏多。
+> **判定口径**：容器类用例被整类跳过不算通过——CI 的 `container-test-guard.py` 就是为此设的门禁。
 
 #### 第三步：启动前端
 
@@ -525,18 +577,18 @@ ai-collab/
 │   │   ├── project/                 # 项目管理、成员角色、邀请链接、中文审计日志
 │   │   ├── work/                    # 任务看板、里程碑、DAG 依赖环检测、甘特图数据
 │   │   ├── document/                # Tika 文档抽取、切块清洗、MinIO 存储
-│   │   ├── knowledge/               # RAG 向量检索、余弦相似度匹配、SSE 流式引用问答
+│   │   ├── knowledge/               # 问答中继（Python 生成）、会话与反馈、SSE 流式引用问答
 │   │   ├── connector/               # 外部数据连接器（飞书知识库 OAuth/事件流同步、对象存储增量扫描）
-│   │   ├── planning/                # 两阶段任务拆解、Schema 严格校验、幂等确认落库
+│   │   ├── planning/                # 规划控制面：attempt/租约、Python 派发、Schema 终检、幂等确认落库
 │   │   ├── agent/                   # 协作 Agent 运行时、6 大 Scenario、审批拦截器、长期记忆
 │   │   ├── notification/            # 站内实时通知与未读计数
 │   │   ├── common/                  # 全局统一响应包装、业务异常体系、MyBatis 序列化
-│   │   └── infrastructure/          # 多厂商模型网关、向量适配器、安全清洗过滤网关
+│   │   └── infrastructure/          # 多厂商 Provider 管理与能力探针、向量适配器、安全清洗过滤网关
 │   ├── src/main/resources/
-│   │   ├── db/migration/            # Flyway 迁移脚本（连续递增 V1–V103，共 103 个版本）
+│   │   ├── db/migration/            # Flyway 迁移脚本（连续递增 V1–V111，共 111 个版本）
 │   │   └── application.yml          # 主配置模板与默认参数
 │   └── src/test/                    # 完整单元测试与 Testcontainers 集成测试套件（1600+ 单元与集成测试）
-├── ai-collab-frontend/              # Vue 3.5 + TypeScript 5.8 前端工程（195 源文件 / 约 2.7 万行）
+├── ai-collab-frontend/              # Vue 3.5 + TypeScript 5.8 前端工程（234 源文件 / 约 3.8 万行）
 │   ├── src/
 │   │   ├── api/                     # 严格类型定义的 Axios 请求客户端与错误规范化层
 │   │   ├── auth/                    # 内存态访问凭证、自动静默续期协调器
@@ -544,9 +596,9 @@ ai-collab/
 │   │   ├── stores/                  # Pinia 共享状态（authStore, projectContextStore 等）
 │   │   ├── router.ts                # 前端路由与导航守卫配置
 │   │   └── modules/                 # 按业务域划分的高内聚页面模块（Work, Agent, RAG 等）
-│   └── vitest.config.ts             # Vitest 单元与组件交互测试套件（487+ 测试全绿）
+│   └── vitest.config.ts             # Vitest 单元与组件交互测试套件（480+ 测试全绿）
 ├── ai-collab-deploy/                # 生产与开发 Docker Compose 编排
-├── ai-collab-ai-worker/             # Python 认知面（P0 骨架 + J2 PromptPack + P1 rerank/eval，FastAPI + ai-eval，独立镜像）
+├── ai-collab-ai-worker/             # Python 认知面（P5 规划推理 + P4 Agent LangGraph + P3 问答/检索 + PromptPack）
 ├── docs/                            # 系统架构、模块设计、接口规范与历史归档（详见 docs/README.md）
 ├── tests/fixtures/documents/        # 知识库 RAG 评测与端到端测试的标准文档语料
 ├── dev.ps1                          # Windows 本地开发一键启停运维入口
@@ -587,8 +639,8 @@ ai-collab/
    # 前端代码检查
    cd ai-collab-frontend && pnpm lint && pnpm typecheck && pnpm test && pnpm build
 
-   # 后端代码检查
-   cd ai-collab-backend && ./mvnw -B -ntp test
+   # 后端代码检查（Windows 用 .\mvnw.cmd；Linux/macOS 用 ./mvnw）
+   cd ai-collab-backend && ./mvnw -B -ntp verify
    ```
 
 ---
