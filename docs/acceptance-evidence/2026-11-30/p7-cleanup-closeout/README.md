@@ -123,17 +123,24 @@
 
 | 门禁 | 结果 |
 | --- | --- |
-| 后端 `mvnw verify` | 见 §6（最终提交的结果） |
+| 后端 `mvnw.cmd verify` | **1902 tests, 0 failures, 0 errors, 23 skipped，BUILD SUCCESS**（约 31 min） |
+| 后端 `container-test-guard.py` | **1891 tests / 23 skipped / 0 failures / 0 errors / 330 个测试类**，全部必需类通过 |
 | Python `pytest` | **1038 passed / 4 skipped**（跳过项为未提供金标准夹具 / 未提供 ai_index + Ollama） |
 | Python `ruff check` / `ruff format --check` / `mypy --strict src` | 全绿 |
 | 前端 `lint` | 0 error（73 warning，存量） |
 | 前端 `typecheck` | 通过 |
 | 前端 `test` | 76 文件 / 546 用例通过 |
 | 前端 `build` | 通过（chunk 体积告警为存量） |
+| GitHub Actions（`dev` push） | **全部 job 成功**：`P0 production configuration and backup contracts` / `Backend tests (shard 1/3、2/3、3/3)` / `Backend (Maven verify)` / `Frontend (pnpm)` / `Python worker`；`Image build & container smoke` 与 `Publish images to GHCR` 按设计仅在 PR / `main` / 版本标签触发，dev push 上为 skipped |
 
 > 本机跑 Python 全量前须 `Remove-Item Env:SPEC_AGENT_TAVILY_API_KEY`：宿主环境里残留的
 > `*_API_KEY` 会被 worker 的密钥白名单守卫拒绝（`ai_collab_worker/config.py:268`）。
 > CI runner 无此环境变量，不受影响。
+>
+> **Windows 上后端必须用 `mvnw.cmd` 而不是 `bash ./mvnw`**：后者在 WSL 里用的是 Linux 版 JDK，
+> 看不到 Docker Desktop 的命名管道，Testcontainers 会整体退化成「找不到 Docker 环境」——
+> 本轮实测 `bash ./mvnw verify` 把 **440 项容器用例静默跳过**（看起来「绿」实则没跑容器），
+> `mvnw.cmd verify` 才是真实容器覆盖。判定口径见 README「提交前自检流水线」小节。
 
 ---
 
@@ -156,7 +163,49 @@
 | 项 | 值 |
 | --- | --- |
 | 交付分支 | `dev`（`main` 的合并仍由人通过 PR 触发） |
-| 交付提交 | 见 `git log dev -1` |
+| 交付提交 | `13940e6c` — `refactor(p7): 删除旧 Java 推理入口与废弃表，统一文档口径并修复 CI 门禁` |
 | staging 候选 | 与 `dev` 同一提交（见 P7 部署与验收报告） |
 | 证据目录 | `docs/acceptance-evidence/2026-11-30/p7-cleanup-closeout/` |
 | 截图 / 录屏 | 不入库；外置归档路径与 SHA-256 登记在 P7 部署与验收报告中 |
+
+### 6.1 分支收口
+
+本地与远端现在都只剩 `main` 与 `dev`：
+
+| 分支 | 处理 | 依据 |
+| --- | --- | --- |
+| `ai-service-split` | 本地 + 远端删除 | 本地 tip `d954ddd2` 与远端 tip `6cce6b89` 的全部提交都已是 `dev` 的祖先 |
+| `p3-golden-fixture` / `p3-java-relay` / `p3-python-qa` | 本地 + 远端删除 | 提交全部并入 `dev` / `main` |
+| `p2-switch` | 本地 + 远端删除 | 远端 tip `ca403772` 已并入 `dev`；本地 tip `eb9fc0e6` 是与 `dev` 的 `ed8a0218` 内容等价的重复提交，已先打 **`archive/2026-11-30/p2-switch`** 归档标签（并推送到远端）再删除 |
+| `target/p3-baseline-worktree` | 移除 | detached HEAD `ed8a0218`，0 个未并入 `dev`/`main` 的提交，无本地改动 |
+
+`main` 的合并仍由人通过 PR 触发，本轮未触碰 `main`。
+
+### 6.2 本机 Docker 清理与内存实测
+
+| 项 | 清理前 | 清理后 |
+| --- | --- | --- |
+| 容器总数 | 36 | 26 |
+| 本项目退役容器 | `p4-postgres`/`p4-redis`/`p4-minio`、`e2-postgres`/`e2-redis`/`e2-minio`、4 个 Testcontainers 残留容器 | 已删除（含其匿名卷） |
+| 孤立 Testcontainers 网络 | 4 个（附着容器数均为 0） | 已删除 |
+| 退役镜像 | `ai-collab-p2-check:local`（776 MB） | 已删除 |
+| 构建缓存 | 1.543 GB | 940.5 MB（回收 602.1 MB） |
+| 保留项 | `ai-collab-postgres` / `ai-collab-redis` / `ai-collab-minio` 及其 3 个命名卷、`ai-collab-ai-worker:dev` 镜像；`geocoupon-*` / `gate6-*` / `drill-*` / `ai-costops-*` 等其它项目容器与卷**一律不动** | 不变 |
+
+内存实测（本机物理内存 16091 MB）：
+
+| 时点 | 已用 | 空闲 | `vmmemWSL` + Docker Desktop 进程工作集 |
+| --- | --- | --- | --- |
+| 清理前 | 11929 MB | 4163 MB | 951.3 MB + 约 301 MB |
+| 退出 Docker Desktop 后 | 10476 MB | **5616 MB** | **0**（`docker-desktop` WSL 发行版已 Stopped，无残留进程） |
+
+**净释放空闲物理内存 +1462 MB**。本地无待运行的 Docker 工作负载，已按规范正常退出 Docker Desktop。
+
+### 6.3 远端（InstaBox `box-aae54f`）——本轮被服务商锁定，未执行写操作
+
+只读核对结论：**staging 独立，不承载正式站、不与正式站共库**，理论上允许部署。
+但 2026-11-30 服务商侧对该 box 下发了自动滥用锁定（`cooldownReason=abuse_proxy`，
+`cooldownUntil=2026-12-01T01:55:16Z`），`start` 与 `exec` 均返回 `machine_cooldown`，
+公网入口 8443 返回 409。已按 skill 指引提交人工复核工单。
+解除锁定后的完整执行顺序见同目录 `staging-deploy-runbook.md`（含磁盘回收、备份、
+镜像构建、迁移、健康门禁与 `bsk` 验收清单）。
