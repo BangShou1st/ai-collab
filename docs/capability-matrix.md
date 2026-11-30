@@ -1,5 +1,19 @@
 # 能力矩阵
 
+## 2026-11-30 P6 协作读模型与项目事件事务消息
+
+> 验收报告：[p6-redis-collaboration-01](archive/reports/p6-redis-collaboration-01-delivery-20261130.md)
+> 契约：[p6-redis-collaboration-and-project-events-2026-11-29.md](design/p6-redis-collaboration-and-project-events-2026-11-29.md)
+> 证据：[p6-redis-collaboration-01](acceptance-evidence/2026-11-30/p6-redis-collaboration-01/README.md)
+
+| 能力 | 现状 | 实测证据 / 边界 |
+| --- | --- | --- |
+| 审批事务一致性 | 调用方已持有事务时改为「半消息 → 本地写加入外层事务 → afterCommit 确认」；Broker 不再早于 PostgreSQL 提交 | 真实 PG + RocketMQ：业务写后强制回滚，任务/提案/账本/审计/事件行与消费结果全部为零；正常批准与同幂等键重试均只执行一次 |
+| 项目事件事务消息 | `project-events` + 三个消费组（动态扇出 / 未读 / 通知）在 local、staging、prod Compose 均预建 topic、消费组与 DLQ | E8：Broker 停机写 503 且业务/事件行不落库；恢复重试 201；注入 eventId 回查 `checkBackConsumed=true`，孤儿 0/0 |
+| 协作动态与未读 | 稳定游标分页、未读读时清零、Redis 丢失后从数据库重建、在线 TTL、日活 HLL、Lua 限流 | E7：200 事件、扇出 7.44 事件/s、收件箱 P99 94.8ms、分页 200 条 0 重复 0 遗漏；bsk：加载更多与未读 1→0 通过 |
+| 看板缓存互斥 | `redisson` 默认；熔断打开时短路跨实例锁，避免停机首调用被锁客户端重试拖长 | E6：回源 none/in-process/redisson = 2/2/1；三档 200/200 成功；P99 501.83/504.04/574.51ms |
+| 文档索引旁路影响 | 50 份文档全量索引期间只读接口保持可用 | E5：全部 READY 849.406s；空闲 P99 27.9ms、负载 P99 38.83ms |
+
 ## 2026-11-29 P5 任务规划迁 Python（Java 控制面 + Python 推理面）
 
 > 验收报告：[p5-planning-python](acceptance-evidence/2026-11-29/p5-planning-python/README.md)
@@ -92,6 +106,9 @@
 | JWT `tv` 撤销与会话清理 | **默认在线** | `JWT_ACCESS_TOKEN_MINUTES`（代码默认 15） | **已验收（集成 + demo）** | 停用/改密/重置/`logoutAll` 同步撤销；本机 `.env` 仍覆盖为 `30` |
 | Agent 审批收件箱轮询 | **默认在线** | — | **已验收（BSK + 单测）** | 终态 + PENDING 每 5s 增量轮询；后台标签暂停目前为单测证据 |
 | 任务列表批量化与分页（V101） | **默认在线** | `?page=&size=` | **有条件通过** | 服务层 10k P95 `29ms`、SQL=`2`；真实 HTTP P95 `346ms` 待拆因 |
+| 实时协作读模型（P6，V110） | **默认在线** | `COLLABORATION_FEED_*` / `COLLABORATION_RECOVERY_ENABLED` | **已验收（隔离栈 E5–E8 + bsk）** | 动态流 ZSET 稳定游标、未读 Hash 读时清零、在线 TTL、日活 HLL、Lua 滑动窗口；Redis 故障直读数据库 |
+| 项目事件事务消息（P6） | **默认在线** | `MQ_ENABLED` / `ROCKETMQ_PROJECT_EVENT_*` | **已验收（真实 PG + RocketMQ）** | 半消息 + `project_event` 回查；审批入口改为提交后确认，业务写后回滚零残留 |
+| 看板缓存跨实例互斥（P6） | **默认 `redisson`** | `DASHBOARD_CACHE_REBUILD_MUTEX` | **已验收（E6 三档 200 并发）** | 回源次数 none/in-process/redisson = 2/2/1；三档 200/200 成功 |
 | 问答检索主链 | **默认 `DENSE_LEGACY`** | `ProjectKnowledgeRetrieval.Mode` | **默认在线** | `StrategyAwareRetrievalExecutor` 暂未接入主链，待下轮按开关接通 |
 | 专用 Reranker 配置平台（V92–V95 + N5 UI） | **默认未接入主链** | `RerankerType.CONFIGURED_RERANK` | **后端/UI/本机模型就绪** | 业务路径未传 `CONFIGURED_RERANK` 且 `>8` 候选会触发限流，待下轮 Top-8 接通 |
 | Python Rerank 路由（W3） | **`RERANK_MODE=java`** | `RERANK_MODE=java\|shadow\|python` | **主链实现；shadow 待实测** | `Agent` 知识工具才进 `RetrievalPipeline`；LLM 打分 P95 ~4.8s，只适于 shadow/诊断 |

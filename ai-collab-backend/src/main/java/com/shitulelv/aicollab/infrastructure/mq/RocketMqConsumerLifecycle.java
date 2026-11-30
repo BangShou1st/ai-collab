@@ -8,7 +8,9 @@ import org.slf4j.LoggerFactory;
 import java.time.Duration;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * RocketMQ Push 消费者通用生命周期管理（M2 从 document 模块的 M1 实现提升到公共层，
@@ -39,6 +41,13 @@ public final class RocketMqConsumerLifecycle {
     private volatile DefaultMQPushConsumer consumer;
     private final Object lock = new Object();
     private volatile ScheduledExecutorService reconnectTimer;
+    /**
+     * 接入动作放到独立线程：RocketMQ 的 {@code start()} 会同步拉取路由，Broker/NameServer
+     * 不可达时可能长时间阻塞。放在 Spring 生命周期线程里会拖住整个应用启动与测试上下文。
+     */
+    private final ExecutorService starter;
+    private final AtomicBoolean startInFlight = new AtomicBoolean(false);
+    private volatile boolean stopped;
 
     public RocketMqConsumerLifecycle(String consumerGroup, String namesrvAddr, String topic,
                                      int consumeThreads, int maxReconsumeTimes,
@@ -53,11 +62,17 @@ public final class RocketMqConsumerLifecycle {
                 || reconnectInterval.isZero() ? Duration.ofSeconds(60) : reconnectInterval;
         this.listener = listener;
         this.logLabel = logLabel;
+        this.starter = Executors.newSingleThreadExecutor(r -> {
+            Thread thread = new Thread(r, "rocketmq-" + logLabel + "-starter");
+            thread.setDaemon(true);
+            return thread;
+        });
     }
 
     /** 尝试接入；已在运行则空操作。 */
     public void start() {
-        tryStart();
+        stopped = false;
+        requestStart();
         if (reconnectTimer == null) {
             synchronized (lock) {
                 if (reconnectTimer == null) {
@@ -77,17 +92,37 @@ public final class RocketMqConsumerLifecycle {
     /** broker 恢复后自动接入；已在运行则空操作。 */
     public void startIfDown() {
         if (consumer == null) {
-            tryStart();
+            requestStart();
+        }
+    }
+
+    /** 串行化接入尝试；阻塞的 {@code start()} 不会占用调用方线程。 */
+    private void requestStart() {
+        if (stopped || !startInFlight.compareAndSet(false, true)) {
+            return;
+        }
+        try {
+            starter.execute(() -> {
+                try {
+                    tryStart();
+                } finally {
+                    startInFlight.set(false);
+                }
+            });
+        } catch (RuntimeException rejected) {
+            startInFlight.set(false);
         }
     }
 
     /** 停止消费者并释放重连定时器。 */
     public void stop() {
+        stopped = true;
         ScheduledExecutorService timer = this.reconnectTimer;
         this.reconnectTimer = null;
         if (timer != null) {
             timer.shutdownNow();
         }
+        starter.shutdownNow();
         DefaultMQPushConsumer active = this.consumer;
         this.consumer = null;
         if (active != null) {
@@ -112,6 +147,10 @@ public final class RocketMqConsumerLifecycle {
                 fresh.registerMessageListener(listener);
                 fresh.subscribe(topic, "*");
                 fresh.start();
+                if (stopped) {
+                    fresh.shutdown();
+                    return;
+                }
                 this.consumer = fresh;
                 log.info("RocketMQ {} 消费者已启动，topic={}，group={}，namesrv={}",
                         logLabel, topic, consumerGroup, namesrvAddr);

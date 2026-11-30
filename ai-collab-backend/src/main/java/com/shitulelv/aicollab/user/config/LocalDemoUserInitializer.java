@@ -7,6 +7,7 @@ import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Profile;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Component;
 
@@ -61,6 +62,13 @@ public class LocalDemoUserInitializer implements ApplicationRunner {
         user.setStatus(UserStatus.ACTIVE);
         user.setSystemAdmin(true);
         user.setTokenVersion(0);
-        userService.create(user);
+        try {
+            userService.create(user);
+        } catch (DuplicateKeyException raced) {
+            // 双实例（E6 隔离栈）同时启动时，先查后插存在竞态：
+            // 唯一约束裁决已存在即可，另一个实例已经创建了同一演示账号。
+            userService.findByUsername(username)
+                    .ifPresent(created -> userService.grantSystemAdmin(created.getId()));
+        }
     }
 }

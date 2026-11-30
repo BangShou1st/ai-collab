@@ -1,5 +1,8 @@
 package com.shitulelv.aicollab.work.application.service;
 
+import com.shitulelv.aicollab.collaboration.application.port.ProjectEventDraft;
+import com.shitulelv.aicollab.collaboration.application.service.ProjectEventPublicationService;
+import com.shitulelv.aicollab.collaboration.domain.model.ProjectEventType;
 import com.shitulelv.aicollab.common.exception.BusinessException;
 import com.shitulelv.aicollab.common.exception.ErrorCode;
 import com.shitulelv.aicollab.project.application.service.AuditService;
@@ -28,18 +31,21 @@ public class MilestoneApplicationService {
     private final AuditService audit;
     private final ProjectDateRangePolicy projectDates;
     private final DashboardCacheService dashboardCache;
+    private final ProjectEventPublicationService eventPublisher;
 
     public MilestoneApplicationService(
             ProjectAccessGuard access, WorkPermissionPolicy permissions,
             MilestoneRepository milestones, AuditService audit,
             ProjectDateRangePolicy projectDates,
-            DashboardCacheService dashboardCache) {
+            DashboardCacheService dashboardCache,
+            ProjectEventPublicationService eventPublisher) {
         this.access = access;
         this.permissions = permissions;
         this.milestones = milestones;
         this.audit = audit;
         this.projectDates = projectDates;
         this.dashboardCache = dashboardCache;
+        this.eventPublisher = eventPublisher;
     }
 
     @Transactional(readOnly = true)
@@ -56,7 +62,6 @@ public class MilestoneApplicationService {
                 .orElseThrow(() -> new BusinessException(ErrorCode.MILESTONE_NOT_FOUND));
     }
 
-    @Transactional
     public MilestoneView create(UUID projectId, CreateMilestoneRequest request, UUID userId) {
         ProjectRole role = access.requireMember(projectId, userId);
         permissions.requireAdmin(role);
@@ -74,14 +79,19 @@ public class MilestoneApplicationService {
         entity.setSortOrder(request.sortOrder() == null ? 0 : request.sortOrder());
         entity.setCreatedBy(userId);
         entity.setVersion(0);
-        milestones.create(entity);
-        audit.write(projectId, userId, "MILESTONE_CREATED", "MILESTONE", entity.getId(),
-                Map.of("name", entity.getName(), "status", entity.getStatus().name()));
-        dashboardCache.evictAfterCommit(projectId);
+        eventPublisher.publish(new ProjectEventDraft(projectId, userId, ProjectEventType.MILESTONE_CREATED,
+                        "MILESTONE", entity.getId(),
+                        "创建了里程碑「" + entity.getName() + "」",
+                        Map.of("name", entity.getName(), "status", entity.getStatus().name())),
+                () -> {
+                    milestones.create(entity);
+                    audit.write(projectId, userId, "MILESTONE_CREATED", "MILESTONE", entity.getId(),
+                            Map.of("name", entity.getName(), "status", entity.getStatus().name()));
+                    dashboardCache.evictAfterCommit(projectId);
+                });
         return MilestoneView.from(milestones.find(projectId, entity.getId()).orElseThrow());
     }
 
-    @Transactional
     public MilestoneView update(
             UUID projectId, UUID milestoneId, UpdateMilestoneRequest request, UUID userId) {
         permissions.requireAdmin(access.requireMember(projectId, userId));
@@ -97,12 +107,18 @@ public class MilestoneApplicationService {
         entity.setStatus(request.status());
         entity.setSortOrder(request.sortOrder());
         entity.setVersion(request.version());
-        if (!milestones.update(projectId, entity)) {
-            throw new BusinessException(ErrorCode.VERSION_CONFLICT);
-        }
-        audit.write(projectId, userId, "MILESTONE_UPDATED", "MILESTONE", milestoneId,
-                Map.of("name", entity.getName(), "status", entity.getStatus().name()));
-        dashboardCache.evictAfterCommit(projectId);
+        eventPublisher.publish(new ProjectEventDraft(projectId, userId, ProjectEventType.MILESTONE_UPDATED,
+                        "MILESTONE", milestoneId,
+                        "更新了里程碑「" + entity.getName() + "」",
+                        Map.of("name", entity.getName(), "status", entity.getStatus().name())),
+                () -> {
+                    if (!milestones.update(projectId, entity)) {
+                        throw new BusinessException(ErrorCode.VERSION_CONFLICT);
+                    }
+                    audit.write(projectId, userId, "MILESTONE_UPDATED", "MILESTONE", milestoneId,
+                            Map.of("name", entity.getName(), "status", entity.getStatus().name()));
+                    dashboardCache.evictAfterCommit(projectId);
+                });
         return MilestoneView.from(milestones.find(projectId, milestoneId).orElseThrow());
     }
 
@@ -112,13 +128,16 @@ public class MilestoneApplicationService {
         }
     }
 
-    @Transactional
     public void delete(UUID projectId, UUID milestoneId, UUID userId) {
         permissions.requireAdmin(access.requireMember(projectId, userId));
-        if (!milestones.delete(projectId, milestoneId)) {
-            throw new BusinessException(ErrorCode.MILESTONE_NOT_FOUND);
-        }
-        audit.write(projectId, userId, "MILESTONE_DELETED", "MILESTONE", milestoneId);
-        dashboardCache.evictAfterCommit(projectId);
+        eventPublisher.publish(new ProjectEventDraft(projectId, userId, ProjectEventType.MILESTONE_DELETED,
+                        "MILESTONE", milestoneId, "删除了一个里程碑", Map.of("name", "已删除")),
+                () -> {
+                    if (!milestones.delete(projectId, milestoneId)) {
+                        throw new BusinessException(ErrorCode.MILESTONE_NOT_FOUND);
+                    }
+                    audit.write(projectId, userId, "MILESTONE_DELETED", "MILESTONE", milestoneId);
+                    dashboardCache.evictAfterCommit(projectId);
+                });
     }
 }

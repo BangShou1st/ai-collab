@@ -182,6 +182,7 @@ const projectNavGroups = computed<SideNavGroup[]>(() => {
       icon: List,
       defaultTo: link('member-load'),
       children: [
+        { key: 'activity', label: '项目动态', to: link('activity'), active: endsWithSegment('activity') },
         { key: 'member-load', label: '成员负载', to: link('member-load'), active: endsWithSegment('member-load') },
         { key: 'weekly-report', label: '项目周报', to: link('weekly-report'), active: endsWithSegment('weekly-report') },
         { key: 'risk-analysis', label: '风险分析', to: link('risk-analysis'), active: endsWithSegment('risk-analysis') },

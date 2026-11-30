@@ -104,6 +104,12 @@ mindmap
       演进式项目长期记忆
       执行链路追踪与状态可视化
       只读 MCP 工具安全接入
+    实时协作能力
+      项目动态流与稳定游标分页
+      成员未读计数与读时清零
+      在线心跳与项目日活
+      Lua 滑动窗口限流
+      RocketMQ 项目事务消息
     项目多维智能洞察
       AI 智能周报自动归纳
       延期与依赖风险多维预警
@@ -117,6 +123,7 @@ mindmap
 * **统一任务中心与 DAG 依赖拓扑**：集中化跨里程碑管理任务项，严格内置有向无环图（DAG）环检测算法与拓扑排序，防范循环依赖死锁。
 * **甘特图与日历全景**：直观展示项目各里程碑节点与任务时间线，任务超期与临期自动预警高亮。
 * **完整操作审计流水**：记录关键业务变更流水，自动生成语义清晰的中文审计摘要与脱敏上下文。
+* **实时协作能力（Redis + RocketMQ）**：项目动态流用 ZSET 承载，客户端持有 `(score, member)` 稳定游标翻页（同一毫秒的多条事件不漏不重）；成员未读计数用 Hash 承载并支持读时清零与数据库回刷；在线状态用 TTL 心跳、项目日活用 HyperLogLog 近似统计；成员数 ≤ 200 的项目写扩散、超过阈值改为项目级读扩散；项目写操作经 RocketMQ `project-events` 事务消息投递到动态流 / 未读计数 / 站内通知三个消费组，消费幂等由数据库唯一约束与条件更新保证，去重标记只在副作用成功之后写入。
 
 ### 2. 📚 企业级 RAG 知识库与数据连接器 (Knowledge Base & Connectors)
 * **多源格式智能解析**：集成 Apache Tika 3.3.0，支持 PDF、DOCX、Markdown、TXT 等格式文档的高保真内容提取与结构化解析。
@@ -250,7 +257,7 @@ sequenceDiagram
 | **后端运行环境** | Java | `21 (LTS)` | 虚拟线程、强封装、新语言特性 |
 | **后端框架** | Spring Boot | `4.1.0` | 核心服务容器、Spring Security、OAuth2 Resource Server |
 | **持久层** | MyBatis-Plus | `3.5.17` | 高性能 ORM、条件构造器、分页插件 |
-| **数据库版本迁移** | Flyway | - | 连续递增版本迁移脚本（**V1–V109**，共 109 个版本，严禁篡改历史） |
+| **数据库版本迁移** | Flyway | - | 连续递增版本迁移脚本（**V1–V110**，共 110 个版本，严禁篡改历史） |
 | **文档解析引擎** | Apache Tika | `3.3.0` | 多源文档结构化内容与元数据提取 |
 | **模型协议适配** | AI Model Bridge | `0.2.0` | 统一 OpenAI 兼容 / Anthropic / Gemini 的 Chat、SSE、Tool Calling 与错误语义 |
 | **Python AI worker** | Python / FastAPI / LangGraph | `3.13` / - | P5 规划推理、P4 Agent 图、P3 问答与检索；Redis Stream 消费、Ed25519 短令牌、PromptPack |
@@ -261,7 +268,8 @@ sequenceDiagram
 | **UI 组件库** | Element Plus | `2.10.7` | 现代化后台管理交互组件库 |
 | **主数据库** | PostgreSQL | `17` | 关系型业务数据存储 |
 | **向量扩展** | pgvector | `0.8+` | 高维向量相似度检索（HNSW / IVFFlat 索引） |
-| **缓存/分布式锁** | Redis | `7-alpine` | 双维度接口限流、Agent 租约分布式锁 |
+| **缓存/分布式锁** | Redis + Redisson | `7-alpine` / `4.8.0` | 看板 Cache Aside + 逻辑过期 + 跨实例互斥重建；动态流 ZSET、未读计数 Hash、在线心跳 TTL、日活 HyperLogLog、Lua 滑动窗口限流；Agent 租约与协作定时任务分布式锁 |
+| **事务消息** | RocketMQ | `5.3.3` | 文档注册与项目事件两条事务消息链路（半消息 + 回查裁决 + 幂等消费组） |
 | **对象存储** | MinIO | `RELEASE.2026-09` | 原始文档、附件与资产对象持久化 |
 | **测试框架** | Vitest / JUnit 5 | `3.2.4` / `5.x` | 前端 487+ 测试全绿，后端 1600+ 单元与集成测试 (含 Testcontainers) |
 
@@ -548,7 +556,7 @@ ai-collab/
 │   │   ├── common/                  # 全局统一响应包装、业务异常体系、MyBatis 序列化
 │   │   └── infrastructure/          # 多厂商模型网关、向量适配器、安全清洗过滤网关
 │   ├── src/main/resources/
-│   │   ├── db/migration/            # Flyway 迁移脚本（连续递增 V1–V109，共 109 个版本）
+│   │   ├── db/migration/            # Flyway 迁移脚本（连续递增 V1–V110，共 110 个版本）
 │   │   └── application.yml          # 主配置模板与默认参数
 │   └── src/test/                    # 完整单元测试与 Testcontainers 集成测试套件（1600+ 单元与集成测试）
 ├── ai-collab-frontend/              # Vue 3.5 + TypeScript 5.8 前端工程（195 源文件 / 约 2.7 万行）

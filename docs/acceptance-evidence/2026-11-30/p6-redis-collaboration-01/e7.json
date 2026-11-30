@@ -1,0 +1,19 @@
+{
+  "eventsPerSecond": 10,
+  "durationSeconds": 20,
+  "eventCount": 200,
+  "writeSeconds": 25.499,
+  "fanoutSeconds": 26.883,
+  "fanoutThroughputPerSecond": 7.44,
+  "readSamples": 200,
+  "inboxReadP99Ms": 94.8,
+  "inboxReadP50Ms": 31.34,
+  "pages": 8,
+  "pagedItems": 200,
+  "uniqueItems": 200,
+  "duplicates": 0,
+  "expectedEventIds": 200,
+  "missingFromFeed": 0,
+  "unexpectedInFeed": 0,
+  "finishedAt": 1795978527.2531025
+}

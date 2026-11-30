@@ -75,7 +75,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
         // 停机降级场景的延迟上界依赖短命令超时；其余用例 Redis 在线，500ms 足够
         "spring.data.redis.timeout=500ms",
         // 熔断冷却窗口用短值（2s），保证恢复用例可在有界时间内完成半开试探
-        "dashboard.cache.failure-cooldown=2s"
+        "dashboard.cache.failure-cooldown=2s",
+        // 本测试只验证看板缓存；项目写入口要求事件消息可用，测试环境没有 Broker。
+        "project.event.mq.enabled=false"
 })
 @Testcontainers(disabledWithoutDocker = true)
 @ActiveProfiles("test")

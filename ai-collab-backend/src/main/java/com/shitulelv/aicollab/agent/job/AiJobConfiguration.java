@@ -21,7 +21,8 @@ import java.time.Duration;
  * 因为它会额外注册一个 {@code RedissonConnectionFactory}，与 Spring Boot 的 Lettuce
  * {@code RedisConnectionFactory} 冲突（两个同类型 Bean，所有按类型注入的地方都会失败）。这里只建一个
  * {@link RedissonClient}，地址、认证、库号、超时全部复用 {@code spring.data.redis.*}，不引入新的连接配置。
- * 只在 {@code memory.job.enabled=true} 时装配，并开启懒初始化：启动时不连 Redis。</p>
+ * 默认装配（懒初始化，启动时不连 Redis）：除了 AI 任务补偿，P6 的看板缓存跨实例互斥重建与
+ * 协作读模型恢复任务也需要 {@link RedissonClient} 取锁。</p>
  */
 @Configuration(proxyBeanMethods = false)
 @EnableConfigurationProperties(AiJobProperties.class)
@@ -29,7 +30,8 @@ public class AiJobConfiguration {
 
     @Bean(destroyMethod = "shutdown")
     @ConditionalOnMissingBean(RedissonClient.class)
-    @ConditionalOnExpression("${memory.job.enabled:false} || ${knowledge.index.jobs-enabled:false}")
+    @ConditionalOnExpression("${memory.job.enabled:false} || ${knowledge.index.jobs-enabled:false}"
+            + " || ${collaboration.recovery.enabled:false}")
     public RedissonClient aiTaskRedissonClient(DataRedisProperties redis) {
         return Redisson.create(redissonConfig(redis));
     }

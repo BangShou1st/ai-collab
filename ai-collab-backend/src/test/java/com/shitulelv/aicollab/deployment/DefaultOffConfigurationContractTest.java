@@ -24,7 +24,10 @@ class DefaultOffConfigurationContractTest {
     @Test
     void documentMqDefaultsOnAndPlanningAgentMqStayDeleted() {
         assertThat(count("${MQ_ENABLED:false}")).isZero();
-        assertThat(count("enabled: \"${MQ_ENABLED:true}\"")).isEqualTo(1);
+        // P6 起有两条 RocketMQ 链路（文档处理、项目事件），但仍共用**同一个**总开关
+        // MQ_ENABLED；没有按功能拆分的 MQ 开关，两处引用都必须落在同一个变量上。
+        assertThat(count("enabled: \"${MQ_ENABLED:true}\"")).isEqualTo(2);
+        assertThat(count("${MQ_ENABLED:true}")).isEqualTo(2);
         assertThat(applicationYaml)
                 .doesNotContain("PLANNING_MQ_ENABLED")
                 .doesNotContain("AGENT_MQ_ENABLED")

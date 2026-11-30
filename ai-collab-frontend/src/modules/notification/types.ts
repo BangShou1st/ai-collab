@@ -9,6 +9,7 @@ export type NotificationType =
   | 'PLAN_CONFIRMED'
   | 'COMMENT_ADDED'
   | 'MILESTONE_COMPLETED'
+  | 'PROJECT_ACTIVITY'
 
 export interface Notification {
   id: string

@@ -380,6 +380,15 @@ services:
     environment:
       ROCKETMQ_DOCUMENT_TOPIC: "${ROCKETMQ_DOCUMENT_TOPIC:-document-processing}"
       ROCKETMQ_CONSUMER_GROUP: "${ROCKETMQ_CONSUMER_GROUP:-document-processing-consumer}"
+      # P6：项目事件事务消息（project-events）与三个消费组
+      ROCKETMQ_PROJECT_EVENT_TOPIC: "${ROCKETMQ_PROJECT_EVENT_TOPIC:-project-events}"
+      ROCKETMQ_PROJECT_EVENT_FEED_GROUP: "${ROCKETMQ_PROJECT_EVENT_FEED_GROUP:-feed-fanout}"
+      ROCKETMQ_PROJECT_EVENT_UNREAD_GROUP: "${ROCKETMQ_PROJECT_EVENT_UNREAD_GROUP:-unread-counter}"
+      ROCKETMQ_PROJECT_EVENT_NOTIFICATION_GROUP: "${ROCKETMQ_PROJECT_EVENT_NOTIFICATION_GROUP:-notification}"
+      # P6：协作能力阈值（推/拉模式、在线 TTL、限流）
+      COLLABORATION_FEED_PUSH_THRESHOLD: "${COLLABORATION_FEED_PUSH_THRESHOLD:-200}"
+      COLLABORATION_PRESENCE_TTL_SECONDS: "${COLLABORATION_PRESENCE_TTL_SECONDS:-60}"
+      DASHBOARD_CACHE_REBUILD_MUTEX: "${DASHBOARD_CACHE_REBUILD_MUTEX:-redisson}"
     command:
       - sh
       - -c
@@ -388,6 +397,12 @@ services:
         sh mqadmin updateTopic -n rocketmq-namesrv:9876 -c DefaultCluster -t "$$ROCKETMQ_DOCUMENT_TOPIC"
         sh mqadmin updateTopic -n rocketmq-namesrv:9876 -c DefaultCluster -t "%DLQ%$$ROCKETMQ_CONSUMER_GROUP"
         sh mqadmin updateSubGroup -n rocketmq-namesrv:9876 -c DefaultCluster -g "$$ROCKETMQ_CONSUMER_GROUP"
+        # P6：项目事件主题 + 三个消费组（动态流扇出 / 未读计数 / 站内通知）及各自死信队列
+        sh mqadmin updateTopic -n rocketmq-namesrv:9876 -c DefaultCluster -t "$$ROCKETMQ_PROJECT_EVENT_TOPIC"
+        for group in "$$ROCKETMQ_PROJECT_EVENT_FEED_GROUP" "$$ROCKETMQ_PROJECT_EVENT_UNREAD_GROUP" "$$ROCKETMQ_PROJECT_EVENT_NOTIFICATION_GROUP"; do
+          sh mqadmin updateTopic -n rocketmq-namesrv:9876 -c DefaultCluster -t "%DLQ%$$group"
+          sh mqadmin updateSubGroup -n rocketmq-namesrv:9876 -c DefaultCluster -g "$$group"
+        done
 
 networks:
   # 现有业务网络（postgres/redis/minio/app 默认加入）。

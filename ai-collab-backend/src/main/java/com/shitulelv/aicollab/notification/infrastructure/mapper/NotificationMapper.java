@@ -2,6 +2,7 @@ package com.shitulelv.aicollab.notification.infrastructure.mapper;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.shitulelv.aicollab.notification.infrastructure.entity.NotificationEntity;
+import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
@@ -42,6 +43,33 @@ public interface NotificationMapper extends BaseMapper<NotificationEntity> {
             @Param("limit") int limit,
             @Param("offset") int offset);
 
+    /**
+     * 批量插入项目事件驱动的通知行（P6）。
+     *
+     * <p>{@code ON CONFLICT (user_id, source_event_id) DO NOTHING} 让重复投递天然幂等：
+     * 唯一约束挡住重复行，插入返回 0 表示这一批全都已存在。</p>
+     */
+    @Insert("""
+            <script>
+            INSERT INTO notification(id, project_id, user_id, type, title, content, entity_type, entity_id,
+                                     is_read, created_at, source_event_id, dedupe_key)
+            VALUES
+            <foreach collection="rows" item="row" separator=",">
+              (#{row.id}, #{row.projectId}, #{row.userId}, #{row.type}, #{row.title}, #{row.content},
+               #{row.entityType}, #{row.entityId}, false, #{row.createdAt}, #{row.sourceEventId},
+               #{row.dedupeKey})
+            </foreach>
+            ON CONFLICT (user_id, source_event_id) WHERE source_event_id IS NOT NULL DO NOTHING
+            </script>
+            """)
+    int insertEventRows(@Param("rows") List<EventNotificationRow> rows);
+
+    /** 按 (项目, 用户) 统计未读通知（未读计数重建与回刷用）。 */
+    @Select("""
+            SELECT COUNT(*) FROM notification
+            WHERE project_id = #{projectId} AND user_id = #{userId} AND is_read = false
+            """)
+    int countUnreadByProject(@Param("projectId") UUID projectId, @Param("userId") UUID userId);
     @Select("SELECT COUNT(*) FROM notification WHERE user_id = #{userId} AND is_read = false")
     int countUnread(@Param("userId") UUID userId);
 
@@ -71,3 +99,4 @@ public interface NotificationMapper extends BaseMapper<NotificationEntity> {
             @Param("entityType") String entityType,
             @Param("entityId") UUID entityId);
 }
+

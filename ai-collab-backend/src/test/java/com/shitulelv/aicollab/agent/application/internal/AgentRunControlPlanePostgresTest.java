@@ -49,7 +49,10 @@ import static org.assertj.core.api.Assertions.assertThat;
         "security.jwt.secret=test-only-secret-with-at-least-thirty-two-characters",
         "model.config.master-key=test-only-master-key-for-integration-tests",
         "security.jwt.access-token-minutes=30",
-        "agent.run.lease-duration=PT6M"
+        "agent.run.lease-duration=PT6M",
+        // 该测试只验证控制面/审批事务语义，不启动 Broker：关闭 MQ 让测试门面接管，
+        // 避免真实 RocketMQ 生产者连不上导致写操作 503。
+        "project.event.mq.enabled=false"
 })
 @Testcontainers(disabledWithoutDocker = true)
 @ActiveProfiles("test")

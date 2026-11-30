@@ -196,6 +196,9 @@ public enum ErrorCode {
     KNOWLEDGE_SEARCH_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "知识检索服务暂时不可用，请稍后重试"),
     /** P2 §4.4：检索超过 deadlineMs（504），不重试。 */
     KNOWLEDGE_SEARCH_TIMEOUT(HttpStatus.GATEWAY_TIMEOUT, "知识检索超时，请稍后重试"),
+    PROJECT_EVENT_PUBLISH_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "项目事件消息发送失败，请稍后重试"),
+    COLLABORATION_RATE_LIMITED(HttpStatus.TOO_MANY_REQUESTS, "操作过于频繁，请稍后再试"),
+    COLLABORATION_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "协作服务暂时不可用，请稍后重试"),
     INTERNAL_ERROR(HttpStatus.INTERNAL_SERVER_ERROR, "系统内部错误");
 
     private final HttpStatus httpStatus;
@@ -214,3 +217,5 @@ public enum ErrorCode {
         return message;
     }
 }
+
+

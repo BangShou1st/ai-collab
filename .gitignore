@@ -131,6 +131,9 @@ scripts/
 !docs/benchmark/2026-11-28-ai-service-split/scripts/
 # P5 隔离栈与 E2E 脚本同样是可复现交付物，只放行该任务目录。
 !docs/benchmark/2026-11-29-ai-service-split-p5/scripts/
+# P6 协作读模型与项目事件压测/复现脚本（E5–E8）随验收证据入库；
+# 只放行源码，jar/class/__pycache__ 仍由上面的全局规则忽略。
+!docs/benchmark/2026-11-29-ai-service-split-p6/scripts/
 
 # ===========================
 # Local Startup Helpers (Windows)

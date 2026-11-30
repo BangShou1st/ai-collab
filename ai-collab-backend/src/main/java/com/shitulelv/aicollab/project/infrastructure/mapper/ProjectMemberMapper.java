@@ -62,6 +62,13 @@ public interface ProjectMemberMapper {
     })
     List<MemberView> listMembers(@Param("projectId") UUID projectId);
 
+    /** 项目成员数（推 / 拉模式阈值判定用）。 */
+    @Select("SELECT count(*) FROM project_member WHERE project_id = #{projectId}")
+    long countMembers(@Param("projectId") UUID projectId);
+
+    /** 项目全部成员 ID（事件扇出目标）。 */
+    @Select("SELECT user_id FROM project_member WHERE project_id = #{projectId}")
+    List<UUID> listMemberIds(@Param("projectId") UUID projectId);
     @Update("""
             UPDATE project_member SET role = #{role}
             WHERE project_id = #{projectId} AND user_id = #{userId} AND role <> 'OWNER'
@@ -112,3 +119,4 @@ public interface ProjectMemberMapper {
             """)
     int promoteToOwner(@Param("projectId") UUID projectId, @Param("userId") UUID userId);
 }
+

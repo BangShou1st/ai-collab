@@ -186,6 +186,7 @@ const notificationLabels: Record<string, string> = {
   PLAN_CONFIRMED: '规划确认完成',
   COMMENT_ADDED: '新增评论',
   MILESTONE_COMPLETED: '里程碑完成',
+  PROJECT_ACTIVITY: '项目动态',
 }
 
 export function auditActionLabel(value: string | null | undefined): string {

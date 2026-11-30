@@ -1,0 +1,71 @@
+{
+  "results": [
+    {
+      "mode": "none",
+      "concurrency": 200,
+      "sourceLoads": 2.0,
+      "sourceLoadsBefore": 2.0,
+      "sourceLoadsAfter": 4.0,
+      "sourceLoadsPerInstance": [
+        1.0,
+        1.0
+      ],
+      "logicalExpireWaitSeconds": 1.2,
+      "logicalTtlSeconds": 5,
+      "staleBefore": 0.0,
+      "staleAfter": 18.0,
+      "successfulRequests": 200,
+      "failedRequests": 0,
+      "failureSamples": [],
+      "p50Ms": 344.28,
+      "p99Ms": 501.83,
+      "maxMs": 517.48,
+      "samples": 200
+    },
+    {
+      "mode": "in-process",
+      "concurrency": 200,
+      "sourceLoads": 2.0,
+      "sourceLoadsBefore": 2.0,
+      "sourceLoadsAfter": 4.0,
+      "sourceLoadsPerInstance": [
+        1.0,
+        1.0
+      ],
+      "logicalExpireWaitSeconds": 0.94,
+      "logicalTtlSeconds": 5,
+      "staleBefore": 0.0,
+      "staleAfter": 22.0,
+      "successfulRequests": 200,
+      "failedRequests": 0,
+      "failureSamples": [],
+      "p50Ms": 337.35,
+      "p99Ms": 504.04,
+      "maxMs": 520.3,
+      "samples": 200
+    },
+    {
+      "mode": "redisson",
+      "concurrency": 200,
+      "sourceLoads": 1.0,
+      "sourceLoadsBefore": 2.0,
+      "sourceLoadsAfter": 3.0,
+      "sourceLoadsPerInstance": [
+        0.0,
+        1.0
+      ],
+      "logicalExpireWaitSeconds": 1.72,
+      "logicalTtlSeconds": 5,
+      "staleBefore": 0.0,
+      "staleAfter": 43.0,
+      "successfulRequests": 200,
+      "failedRequests": 0,
+      "failureSamples": [],
+      "p50Ms": 298.32,
+      "p99Ms": 574.51,
+      "maxMs": 603.32,
+      "samples": 200
+    }
+  ],
+  "finishedAt": 1795982153.6854749
+}

@@ -1,0 +1,33 @@
+{
+  "steps": [
+    {
+      "step": "broker-down-write",
+      "status": 503,
+      "expectedStatus": 503,
+      "taskRowsBefore": 5,
+      "taskRowsAfter": 5,
+      "eventRowsBefore": 10,
+      "eventRowsAfter": 10,
+      "businessWriteLanded": false,
+      "body": "{\"code\":\"PROJECT_EVENT_PUBLISH_UNAVAILABLE\",\"message\":\"项目事件消息发送失败，请稍后重试\",\"data\":null}"
+    },
+    {
+      "step": "broker-recovered-retry",
+      "status": 201,
+      "expectedStatus": 201,
+      "taskRowsAfter": 6
+    }
+  ],
+  "injectedEvent": {
+    "eventId": "910cb234-b629-43c9-bb2b-f522090a22be",
+    "injectedBeforeBrokerStart": true,
+    "checkBackConsumed": true,
+    "notificationRows": 0,
+    "unreadRows": 51
+  },
+  "pendingAfterWait": 0,
+  "orphanRecords": 0,
+  "orphanMessages": 0,
+  "orphanWindowStart": "2026-11-30 02:21:42",
+  "finishedAt": 1795976562.4523888
+}

@@ -147,6 +147,61 @@ document:
         # 消费者重连周期：broker 未就绪（慢启动/网络抖动）时应用正常启动，按此周期重试接入
         reconnect-interval: "${ROCKETMQ_RECONNECT_INTERVAL:60s}"
 
+project:
+    event:
+        mq:
+            # P6：项目事件事务消息。与文档链路共用 MQ_ENABLED 开关：
+            # 关闭后项目写接口返回 503（本地事务不执行），不在进程内降级。
+            enabled: "${MQ_ENABLED:true}"
+            namesrv-addr: "${ROCKETMQ_NAMESRV_ADDR:rocketmq-namesrv:9876}"
+            topic: "${ROCKETMQ_PROJECT_EVENT_TOPIC:project-events}"
+            producer-group: "${ROCKETMQ_PROJECT_EVENT_PRODUCER_GROUP:project-events-producer}"
+            # 三个消费组（总方案 §9）：动态流扇出 / 未读计数 / 站内通知
+            feed-consumer-group: "${ROCKETMQ_PROJECT_EVENT_FEED_GROUP:feed-fanout}"
+            unread-consumer-group: "${ROCKETMQ_PROJECT_EVENT_UNREAD_GROUP:unread-counter}"
+            notification-consumer-group: "${ROCKETMQ_PROJECT_EVENT_NOTIFICATION_GROUP:notification}"
+            max-reconsume-times: "${ROCKETMQ_MAX_RECONSUME_TIMES:5}"
+            reconnect-interval: "${ROCKETMQ_RECONNECT_INTERVAL:60s}"
+            consume-threads: "${ROCKETMQ_PROJECT_EVENT_CONSUME_THREADS:4}"
+            # 消费去重标记 TTL（秒）：标记在副作用之后写入，只用于避免重复做无用功
+            dedup-ttl-seconds: "${ROCKETMQ_PROJECT_EVENT_DEDUP_TTL_SECONDS:86400}"
+
+collaboration:
+    # 项目动态流：成员数 <= push-threshold 用推模式（写扩散），超过用拉模式（读扩散）
+    feed:
+        push-threshold: "${COLLABORATION_FEED_PUSH_THRESHOLD:200}"
+        max-entries: "${COLLABORATION_FEED_MAX_ENTRIES:1000}"
+        # 触发者自己不产生未读与通知
+        exclude-actor: "${COLLABORATION_FEED_EXCLUDE_ACTOR:true}"
+    # 在线心跳 TTL（秒）
+    presence:
+        ttl-seconds: "${COLLABORATION_PRESENCE_TTL_SECONDS:60}"
+    # 项目日活（HyperLogLog，近似统计）保留时长（小时）
+    dau:
+        ttl-hours: "${COLLABORATION_DAU_TTL_HOURS:72}"
+    # 协作限流（Lua 滑动窗口，按用户 + 用途）
+    rate-limit:
+        feed-per-minute: "${COLLABORATION_FEED_RATE_LIMIT_PER_MINUTE:120}"
+        feed-window-ms: "${COLLABORATION_FEED_RATE_LIMIT_WINDOW_MS:60000}"
+    # 协作读模型恢复 / 回刷任务（Redisson 分布式锁）
+    recovery:
+        enabled: "${COLLABORATION_RECOVERY_ENABLED:true}"
+        interval-ms: "${COLLABORATION_RECOVERY_INTERVAL_MS:60000}"
+        max-projects-per-run: "${COLLABORATION_RECOVERY_MAX_PROJECTS:50}"
+        max-events-per-project: "${COLLABORATION_RECOVERY_MAX_EVENTS:500}"
+        max-counters-per-run: "${COLLABORATION_RECOVERY_MAX_COUNTERS:2000}"
+
+dashboard:
+    cache:
+        # 看板聚合缓存（Cache Aside + 逻辑过期）
+        enabled: "${DASHBOARD_CACHE_ENABLED:true}"
+        ttl-seconds: "${DASHBOARD_CACHE_TTL_SECONDS:90}"
+        null-ttl-seconds: "${DASHBOARD_CACHE_NULL_TTL_SECONDS:60}"
+        failure-cooldown: "${DASHBOARD_CACHE_FAILURE_COOLDOWN:30s}"
+        # 跨实例互斥重建强度：redisson（默认，生产）/ in-process / none（E6 对照组）
+        rebuild-mutex: "${DASHBOARD_CACHE_REBUILD_MUTEX:redisson}"
+        rebuild-lock-wait-ms: "${DASHBOARD_CACHE_REBUILD_LOCK_WAIT_MS:2000}"
+
 mybatis-plus:
     type-handlers-package: com.shitulelv.aicollab.common.persistence
 

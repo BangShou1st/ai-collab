@@ -1,5 +1,8 @@
 package com.shitulelv.aicollab.work.application.service;
 
+import com.shitulelv.aicollab.collaboration.application.port.ProjectEventDraft;
+import com.shitulelv.aicollab.collaboration.application.service.ProjectEventPublicationService;
+import com.shitulelv.aicollab.collaboration.domain.model.ProjectEventType;
 import com.shitulelv.aicollab.common.exception.BusinessException;
 import com.shitulelv.aicollab.common.exception.ErrorCode;
 import com.shitulelv.aicollab.common.api.PageView;
@@ -48,6 +51,7 @@ public class TaskApplicationService {
     private final NotificationApplicationService notifications;
     private final ProjectDateRangePolicy projectDates;
     private final DashboardCacheService dashboardCache;
+    private final ProjectEventPublicationService eventPublisher;
 
     public TaskApplicationService(
             ProjectAccessGuard access, ProjectMemberRepository members, MilestoneRepository milestones,
@@ -55,7 +59,8 @@ public class TaskApplicationService {
             TaskDependencyPolicy dependencies, AuditService audit,
             NotificationApplicationService notifications,
             ProjectDateRangePolicy projectDates,
-            DashboardCacheService dashboardCache) {
+            DashboardCacheService dashboardCache,
+            ProjectEventPublicationService eventPublisher) {
         this.access = access;
         this.members = members;
         this.milestones = milestones;
@@ -67,6 +72,7 @@ public class TaskApplicationService {
         this.notifications = notifications;
         this.projectDates = projectDates;
         this.dashboardCache = dashboardCache;
+        this.eventPublisher = eventPublisher;
     }
 
     @Transactional(readOnly = true)
@@ -98,7 +104,6 @@ public class TaskApplicationService {
         return view(requireTask(projectId, taskId));
     }
 
-    @Transactional
     public TaskView create(UUID projectId, CreateTaskRequest request, UUID userId) {
         permissions.requireAdmin(access.requireMember(projectId, userId));
         validateDates(request.startDate(), request.dueDate());
@@ -119,21 +124,29 @@ public class TaskApplicationService {
         entity.setSortOrder(0);
         entity.setCreatedBy(userId);
         entity.setVersion(0);
-        tasks.create(entity);
-        audit.write(projectId, userId, "TASK_CREATED", "TASK", entity.getId(),
-                Map.of("title", entity.getTitle(), "status", entity.getStatus().name(),
-                        "priority", entity.getPriority().name()));
-        if (entity.getAssigneeId() != null && !entity.getAssigneeId().equals(userId)) {
-            notifications.create(projectId, entity.getAssigneeId(),
-                    "TASK_ASSIGNED", "你被分配了新任务",
-                    "任务「" + entity.getTitle() + "」已分配给你",
-                    "TASK", entity.getId());
-        }
-        dashboardCache.evictAfterCommit(projectId);
+        // 业务写 + 审计 + 项目事件在同一个事务里提交（事务消息的本地事务）。
+        // 事务消息发不出去时本地事务不执行，接口返回 503，业务写不落库。
+        eventPublisher.publish(new ProjectEventDraft(projectId, userId, ProjectEventType.TASK_CREATED,
+                        "TASK", entity.getId(),
+                        "创建了任务「" + entity.getTitle() + "」",
+                        Map.of("title", entity.getTitle(), "status", entity.getStatus().name(),
+                                "priority", entity.getPriority().name())),
+                () -> {
+                    tasks.create(entity);
+                    audit.write(projectId, userId, "TASK_CREATED", "TASK", entity.getId(),
+                            Map.of("title", entity.getTitle(), "status", entity.getStatus().name(),
+                                    "priority", entity.getPriority().name()));
+                    if (entity.getAssigneeId() != null && !entity.getAssigneeId().equals(userId)) {
+                        notifications.create(projectId, entity.getAssigneeId(),
+                                "TASK_ASSIGNED", "你被分配了新任务",
+                                "任务「" + entity.getTitle() + "」已分配给你",
+                                "TASK", entity.getId());
+                    }
+                    dashboardCache.evictAfterCommit(projectId);
+                });
         return view(requireTask(projectId, entity.getId()));
     }
 
-    @Transactional
     public TaskView update(UUID projectId, UUID taskId, UpdateTaskRequest request, UUID userId) {
         ProjectRole role = access.requireMember(projectId, userId);
         TaskEntity current = requireTask(projectId, taskId);
@@ -162,46 +175,59 @@ public class TaskApplicationService {
         }
         current.setStatus(targetStatus);
         current.setVersion(request.version());
-        if (!tasks.update(projectId, current)) {
-            throw new BusinessException(ErrorCode.VERSION_CONFLICT);
-        }
-        audit.write(projectId, userId,
-                previousStatus == targetStatus ? "TASK_UPDATED" : "TASK_STATUS_CHANGED",
-                "TASK", taskId,
-                Map.of("title", current.getTitle(),
-                        "previousStatus", previousStatus.name(),
-                        "newStatus", targetStatus.name()));
-        if (previousStatus != targetStatus) {
-            if (targetStatus == TaskStatus.DONE) {
-                notifyDependents(projectId, taskId, current.getTitle(), userId);
-            }
-            if (current.getAssigneeId() != null && !current.getAssigneeId().equals(userId)) {
-                notifications.create(projectId, current.getAssigneeId(),
-                        "TASK_STATUS_CHANGED", "任务状态已变更",
-                        "任务「" + current.getTitle() + "」状态变更为 " + targetStatus.name(),
-                        "TASK", taskId);
-            }
-        }
-        if (request.assigneeId() != null && !request.assigneeId().equals(previousAssigneeId)
-                && !request.assigneeId().equals(userId)) {
-            notifications.create(projectId, request.assigneeId(),
-                    "TASK_ASSIGNED", "你被分配了新任务",
-                    "任务「" + current.getTitle() + "」已分配给你",
-                    "TASK", taskId);
-        }
-        dashboardCache.evictAfterCommit(projectId);
+        eventPublisher.publish(new ProjectEventDraft(projectId, userId, ProjectEventType.TASK_UPDATED,
+                        "TASK", taskId,
+                        previousStatus == targetStatus
+                                ? "更新了任务「" + current.getTitle() + "」"
+                                : "把任务「" + current.getTitle() + "」状态变更为 " + targetStatus.name(),
+                        Map.of("title", current.getTitle(),
+                                "previousStatus", previousStatus.name(),
+                                "newStatus", targetStatus.name())),
+                () -> {
+                    if (!tasks.update(projectId, current)) {
+                        throw new BusinessException(ErrorCode.VERSION_CONFLICT);
+                    }
+                    audit.write(projectId, userId,
+                            previousStatus == targetStatus ? "TASK_UPDATED" : "TASK_STATUS_CHANGED",
+                            "TASK", taskId,
+                            Map.of("title", current.getTitle(),
+                                    "previousStatus", previousStatus.name(),
+                                    "newStatus", targetStatus.name()));
+                    if (previousStatus != targetStatus) {
+                        if (targetStatus == TaskStatus.DONE) {
+                            notifyDependents(projectId, taskId, current.getTitle(), userId);
+                        }
+                        if (current.getAssigneeId() != null && !current.getAssigneeId().equals(userId)) {
+                            notifications.create(projectId, current.getAssigneeId(),
+                                    "TASK_STATUS_CHANGED", "任务状态已变更",
+                                    "任务「" + current.getTitle() + "」状态变更为 " + targetStatus.name(),
+                                    "TASK", taskId);
+                        }
+                    }
+                    if (request.assigneeId() != null && !request.assigneeId().equals(previousAssigneeId)
+                            && !request.assigneeId().equals(userId)) {
+                        notifications.create(projectId, request.assigneeId(),
+                                "TASK_ASSIGNED", "你被分配了新任务",
+                                "任务「" + current.getTitle() + "」已分配给你",
+                                "TASK", taskId);
+                    }
+                    dashboardCache.evictAfterCommit(projectId);
+                });
         return view(requireTask(projectId, taskId));
     }
 
-    @Transactional
     public void delete(UUID projectId, UUID taskId, UUID userId) {
         permissions.requireAdmin(access.requireMember(projectId, userId));
-        if (!tasks.delete(projectId, taskId)) {
-            throw new BusinessException(ErrorCode.TASK_NOT_FOUND);
-        }
-        audit.write(projectId, userId, "TASK_DELETED", "TASK", taskId,
-                Map.of("title", "已删除"));
-        dashboardCache.evictAfterCommit(projectId);
+        eventPublisher.publish(new ProjectEventDraft(projectId, userId, ProjectEventType.TASK_DELETED,
+                        "TASK", taskId, "删除了一个任务", Map.of("title", "已删除")),
+                () -> {
+                    if (!tasks.delete(projectId, taskId)) {
+                        throw new BusinessException(ErrorCode.TASK_NOT_FOUND);
+                    }
+                    audit.write(projectId, userId, "TASK_DELETED", "TASK", taskId,
+                            Map.of("title", "已删除"));
+                    dashboardCache.evictAfterCommit(projectId);
+                });
     }
 
     @Transactional
