@@ -209,3 +209,13 @@
 公网入口 8443 返回 409。已按 skill 指引提交人工复核工单。
 解除锁定后的完整执行顺序见同目录 `staging-deploy-runbook.md`（含磁盘回收、备份、
 镜像构建、迁移、健康门禁与 `bsk` 验收清单）。
+
+## 7. P7 staging 部署准备（2026-11-30）
+
+- 已核对起始候选：`dev @ c321701dad619764f3680b9101e5672784780e8c`；本轮文档提交完成后，以交付的最终 `dev` HEAD 作为实际部署候选。
+- 指定基线 CI：[`46362877522`](https://github.com/BangShou1st/ai-collab/actions/runs/46362877522)，workflow_dispatch，head SHA 为 `c321701dad619764f3680b9101e5672784780e8c`。该 run 的测试、后端镜像构建与容器冒烟均成功；GHCR 发布按非 main 触发规则跳过。最终候选提交须以其 PR required checks 及 main 发布 run 为准。
+- 部署入口：`box-aae54f` → Compose 项目 `ai-collab-staging`；浏览器入口 <https://8443-agqyc3kteqehqgazwefpmhwulu.instabox.tech/>。完整命令见 [`staging-deploy-runbook.md`](staging-deploy-runbook.md)。
+- 本机复核：使用全合成、非真实凭据配置，`docker compose config --quiet`、staging Compose 合同、`backup-safety-contract.sh` 均通过；Runbook 的 14 个 Bash 代码块通过 `bash -n`。未启动 staging 服务或连接真实数据库 / MinIO。
+- 独立临时 worktree `c321701dad619764f3680b9101e5672784780e8c` 的前端 frozen install 与 build 通过（只有既有 chunk 大小告警）；worker 镜像构建成功，image ID `e984169200e4`；egress 镜像构建成功，image ID `efd2e48e78fc`。本机后端 Dockerfile `buildx --check` 通过；完整构建在固定 JRE digest 层连续约四分钟无字节进展后停止。本轮指定 CI 的同 SHA 后端镜像构建和容器冒烟成功。未清理 Docker 中其它项目的容器、镜像或数据卷。
+- 最终候选完整 SHA、对应 CI / PR 检查链接与合并后发布结果见本轮交付记录；部署入口与恢复后的操作步骤固定在 staging runbook。
+- 服务商恢复后的最新备份、实际部署、V104→V111 核验、bsk 八项验收及远端清理均仍待执行，清单在 staging runbook 末尾；本轮没有对远端 box 发起操作。
