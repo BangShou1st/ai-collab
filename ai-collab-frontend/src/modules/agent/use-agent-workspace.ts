@@ -50,7 +50,9 @@ export function useAgentWorkspace() {
   const projectId = computed(() => String(route.params.projectId ?? ''))
   const currentUserId = computed(() => String(auth.currentUser?.id ?? ''))
   const mobileView = ref<'sessions' | 'chat' | 'inspector'>('chat')
-  const showInspector = ref(true)
+  const inspectorOverlaysConversation = typeof window !== 'undefined'
+    && window.matchMedia?.('(min-width: 761px) and (max-width: 1280px)').matches
+  const showInspector = ref(!inspectorOverlaysConversation)
   const pendingApprovals = computed(() => approvals.value.filter((x) => x.status === 'PENDING'))
   const resolvedApprovals = computed(() => approvals.value.filter((x) => x.status !== 'PENDING'))
   const sessions = ref<AgentSession[]>([])

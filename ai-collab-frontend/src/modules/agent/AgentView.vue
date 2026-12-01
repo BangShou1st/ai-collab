@@ -351,13 +351,29 @@ watch(sessionId, () => {
                 @clear="clearContext"
                 @toggle-strict-document-scope="toggleStrictDocumentScope"
               />
-              <details v-if="skills.length" class="capability">
-                <summary>场景：{{ skills.find((s) => s.code === selectedSkillCode)?.displayName ?? '自动识别' }}<span class="capability-hint">（可选）</span></summary>
+              <fieldset v-if="skills.length" class="capability">
+                <legend>Agent 场景</legend>
                 <div class="capability-options">
-                  <el-check-tag :checked="selectedSkillCode === null" @change="selectedSkillCode = null">自动识别</el-check-tag>
-                  <el-check-tag v-for="skill in skills" :key="skill.code" :checked="selectedSkillCode === skill.code" @change="selectedSkillCode = selectedSkillCode === skill.code ? null : skill.code">{{ skill.displayName }}</el-check-tag>
+                  <el-button
+                    size="small"
+                    :type="selectedSkillCode === null ? 'primary' : 'default'"
+                    :aria-pressed="selectedSkillCode === null"
+                    plain
+                    @click="selectedSkillCode = null"
+                  >自动识别（按页面）</el-button>
+                  <el-button
+                    v-for="skill in skills"
+                    :key="skill.code"
+                    size="small"
+                    :type="selectedSkillCode === skill.code ? 'primary' : 'default'"
+                    :aria-pressed="selectedSkillCode === skill.code"
+                    :title="skill.description"
+                    plain
+                    @click="selectedSkillCode = skill.code"
+                  >{{ skill.displayName }}</el-button>
                 </div>
-              </details>
+                <p class="capability-hint">创建或修改任务需人工审批。</p>
+              </fieldset>
             <el-input v-model="question" type="textarea" :rows="3" maxlength="4000" show-word-limit
               :placeholder="activeRun?.status === 'WAITING_FOR_USER_INPUT' ? '请输入你的回复...' : (activeRun?.status === 'PAUSED' ? '输入“继续”，接着完成当前任务' : '例如：检查本周进度和高风险事项，并给出来源')"
               @keydown.ctrl.enter.prevent="activeRun?.status === 'WAITING_FOR_USER_INPUT' ? continueRunHandler() : send()" />
@@ -445,10 +461,11 @@ watch(sessionId, () => {
 .conversation-empty p{margin:0;color:var(--color-text-secondary);font-size:13px}
 .suggested-prompts{display:flex;gap:8px;flex-wrap:wrap;justify-content:center}
 .composer{display:grid;gap:8px;position:sticky;bottom:0;background:var(--color-surface);padding-top:8px;border-top:1px solid var(--color-border)}
-.capability{font-size:13px;color:var(--color-text-secondary)}
-.capability summary{cursor:pointer;list-style:none}
-.capability-hint{color:var(--color-text-muted);font-size:12px;margin-left:4px}
-.capability-options{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
+.capability{min-inline-size:0;margin:0;padding:0;border:0;font-size:13px;color:var(--color-text-secondary)}
+.capability legend{padding:0;font-weight:600}
+.capability-hint{font-size:12px;margin:6px 0 0}
+.capability-options{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}
+.capability-options :deep(.el-button){margin-inline-start:0}
 .inspector-empty-state{display:grid;gap:6px;padding:24px 8px;text-align:center}
 .inspector-empty-state h2{font-size:14px;margin:0}
 .inspector-empty-state p{font-size:13px;color:var(--color-text-secondary);margin:0}

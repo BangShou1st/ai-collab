@@ -79,16 +79,20 @@ done
 
 从本节到回滚步骤在同一个 Bash 会话中执行，保留 CANDIDATE_SHA、BACKUP_DIR、DUMP_FILE、ENV_SNAPSHOT 等变量；不要开启 set -x。若会话中断，从本次受控记录恢复这些值，并重新核对路径，不要重跑已完成的迁移。
 
-登录 GitHub 的主机凭据按原方式使用；不把 Token 写入命令、仓库或日志。候选 SHA 取已交付且 CI 通过的 dev HEAD：
+登录 GitHub 的主机凭据按原方式使用；不把 Token 写入命令、仓库或日志。本轮已验收候选固定为 dev 提交 `8667ce1958956198485d27db811406aecb66a1d6`；正式 main 发布提交为 `6cc4a6a2986ff311407aaa2c4701fb972c941b71`。两者 Git tree 相同，前者 PR 全量 CI 通过，后者 main CI 与 GHCR 发布通过。若远端 main 已出现不同 tree，停止并重新完成候选 CI / 发布确认，不要自动改用新 HEAD：
 
 ~~~bash
 set -euo pipefail
 REPO=/data/home/repo
-CANDIDATE_SHA="$(git -C "$REPO" ls-remote origin refs/heads/dev | cut -f1)"
-test -n "$CANDIDATE_SHA"
+CANDIDATE_SHA=8667ce1958956198485d27db811406aecb66a1d6
+MAIN_RELEASE_SHA=6cc4a6a2986ff311407aaa2c4701fb972c941b71
+git -C "$REPO" fetch origin
+git -C "$REPO" cat-file -e "$CANDIDATE_SHA^{commit}"
+git -C "$REPO" merge-base --is-ancestor "$CANDIDATE_SHA" origin/dev
+test "$(git -C "$REPO" rev-parse "$CANDIDATE_SHA^{tree}")" = "$(git -C "$REPO" rev-parse "$MAIN_RELEASE_SHA^{tree}")"
+test "$(git -C "$REPO" rev-parse origin/main^{tree})" = "$(git -C "$REPO" rev-parse "$CANDIDATE_SHA^{tree}")"
 SHORT_SHA="$(printf '%s' "$CANDIDATE_SHA" | cut -c1-12)"
 CANDIDATE_DIR="/data/ai-collab-staging/candidates/$CANDIDATE_SHA"
-git -C "$REPO" fetch origin dev
 git -C "$REPO" worktree add --detach "$CANDIDATE_DIR" "$CANDIDATE_SHA"
 test "$(git -C "$CANDIDATE_DIR" rev-parse HEAD)" = "$CANDIDATE_SHA"
 COMPOSE_FILE="$CANDIDATE_DIR/ai-collab-deploy/compose.staging.yml"

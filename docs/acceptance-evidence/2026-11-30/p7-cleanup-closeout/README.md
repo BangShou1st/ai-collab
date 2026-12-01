@@ -212,10 +212,12 @@
 
 ## 7. P7 staging 部署准备（2026-11-30）
 
-- 已核对起始候选：`dev @ c321701dad619764f3680b9101e5672784780e8c`；本轮文档提交完成后，以交付的最终 `dev` HEAD 作为实际部署候选。
-- 指定基线 CI：[`46362877522`](https://github.com/BangShou1st/ai-collab/actions/runs/46362877522)，workflow_dispatch，head SHA 为 `c321701dad619764f3680b9101e5672784780e8c`。该 run 的测试、后端镜像构建与容器冒烟均成功；GHCR 发布按非 main 触发规则跳过。最终候选提交须以其 PR required checks 及 main 发布 run 为准。
+- 已核对起始候选：`dev @ c321701dad619764f3680b9101e5672784780e8c`。最终部署构建候选固定为 `dev @ 8667ce1958956198485d27db811406aecb66a1d6`；对应 PR #55 的 merge commit 为 `main @ 6cc4a6a2986ff311407aaa2c4701fb972c941b71`。二者 Git tree 完全相同，runbook 固定核验二者 tree 一致后才允许构建。
+- 指定基线 CI：[`46362877522`](https://github.com/BangShou1st/ai-collab/actions/runs/46362877522)，workflow_dispatch，head SHA 为 `c321701dad619764f3680b9101e5672784780e8c`。该 run 的测试、后端镜像构建与容器冒烟均成功；GHCR 发布按非 main 触发规则跳过。
+- 最终候选 PR：[#55](https://github.com/BangShou1st/ai-collab/pull/55)，head `8667ce1958956198485d27db811406aecb66a1d6`；PR CI [`46369764376`](https://github.com/BangShou1st/ai-collab/actions/runs/46369764376) 全部成功，包含 required checks、后端三分片、隔离生产拓扑/恢复、镜像构建与容器冒烟。PR 于 2026-11-30 合并。
+- main CI 与正式镜像发布：[`46371065890`](https://github.com/BangShou1st/ai-collab/actions/runs/46371065890)，head `6cc4a6a2986ff311407aaa2c4701fb972c941b71`，CI 与 `Publish images to GHCR` 均成功。backend `ghcr.io/bangshou1st/ai-collab/ai-collab-backend:sha-6cc4a6a2986f` digest `sha256:cc9fc889fde638ea6b4c6f7f4d699b554122aaaa970f8e705fd29a5a26685a08`；frontend `ghcr.io/bangshou1st/ai-collab/ai-collab-frontend:sha-6cc4a6a2986f` digest `sha256:c6b3084f0700f1f34f9d0d1f5890a2ba832488957873237afae2fe5a145f6190`。发布任务只推送 GHCR，不部署 staging。
 - 部署入口：`box-aae54f` → Compose 项目 `ai-collab-staging`；浏览器入口 <https://8443-agqyc3kteqehqgazwefpmhwulu.instabox.tech/>。完整命令见 [`staging-deploy-runbook.md`](staging-deploy-runbook.md)。
-- 本机复核：使用全合成、非真实凭据配置，`docker compose config --quiet`、staging Compose 合同、`backup-safety-contract.sh` 均通过；Runbook 的 14 个 Bash 代码块通过 `bash -n`。未启动 staging 服务或连接真实数据库 / MinIO。
+- 本机复核：使用全合成、非真实凭据配置，`docker compose config --quiet`、staging Compose 合同、`backup-safety-contract.sh` 均通过；Runbook 的 15 个 Bash 代码块通过 `bash -n`。未启动 staging 服务或连接真实数据库 / MinIO。
 - 独立临时 worktree `c321701dad619764f3680b9101e5672784780e8c` 的前端 frozen install 与 build 通过（只有既有 chunk 大小告警）；worker 镜像构建成功，image ID `e984169200e4`；egress 镜像构建成功，image ID `efd2e48e78fc`。本机后端 Dockerfile `buildx --check` 通过；完整构建在固定 JRE digest 层连续约四分钟无字节进展后停止。本轮指定 CI 的同 SHA 后端镜像构建和容器冒烟成功。未清理 Docker 中其它项目的容器、镜像或数据卷。
-- 最终候选完整 SHA、对应 CI / PR 检查链接与合并后发布结果见本轮交付记录；部署入口与恢复后的操作步骤固定在 staging runbook。
+- 候选 SHA、PR 与 main CI 链接、GHCR tags/digests 和部署入口均记录如上；逐条执行步骤固定在 staging runbook。
 - 服务商恢复后的最新备份、实际部署、V104→V111 核验、bsk 八项验收及远端清理均仍待执行，清单在 staging runbook 末尾；本轮没有对远端 box 发起操作。
