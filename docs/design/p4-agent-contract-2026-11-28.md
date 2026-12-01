@@ -127,6 +127,7 @@ GET /internal/ai/agent/runs/{runId}/context
 }
 ```
 
+- `scenario` 由 Java 解析，优先采用显式选择，其次采用已保存的页面路由映射，缺省时使用只读的 `PROJECT_RESEARCH`。上下文载荷与 Java 执行工具时使用同一解析规则。
 - `messages` 由 Java 从会话消息表读取后下发（对齐 P3 history 快照口径：Python 过程中不读业务表）。多轮上限裁剪逻辑随上下文组装迁 Python（原 `AgentContextAssembler` 预算逻辑的等价移植，5 turn/字符预算类常量冻结进 worker）。
 - `visibleDocumentIds`：Java 计算（成员可见 + 现有可见性语义），**空集合 ≠ 全项目**（P2 §4.4 口径）；上限 5000，超过 Java 截断到 5000 并在 diagnostics 记录（Agent 工具语义与问答一致：超限走 DB 侧收窄后下发，不报错）。
 - `tools[].parametersSchema` 即现 `AgentToolRegistry.definitionsFor` 的 JSON Schema（模型已消费同源 schema，无新增翻译面）。

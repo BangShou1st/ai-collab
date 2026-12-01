@@ -7,7 +7,6 @@ import com.shitulelv.aicollab.agent.application.runtime.AgentToolScheduler;
 import com.shitulelv.aicollab.agent.application.view.AgentRunView;
 import com.shitulelv.aicollab.agent.domain.model.AgentEventType;
 import com.shitulelv.aicollab.agent.domain.model.AgentScenario;
-import com.shitulelv.aicollab.agent.domain.model.AgentScenarioRegistry;
 import com.shitulelv.aicollab.agent.domain.tool.AgentTool;
 import com.shitulelv.aicollab.agent.domain.tool.AgentToolContext;
 import com.shitulelv.aicollab.agent.domain.tool.AgentToolResult;
@@ -68,7 +67,7 @@ public class AgentToolInvocationService {
     private final AgentToolScheduler scheduler;
     private final AgentToolResultSanitizer sanitizer;
     private final AgentApprovalService approvals;
-    private final AgentScenarioRegistry scenarios;
+    private final AgentRunScenarioResolver scenarios;
     private final AgentRunInternalService internal;
     private final AgentInvocationLedger ledger;
     private final TransactionTemplate transactions;
@@ -81,7 +80,7 @@ public class AgentToolInvocationService {
     public AgentToolInvocationService(AgentRepository repository,
             AgentEventRepository events, AgentToolRegistry registry, AgentToolScheduler scheduler,
             AgentToolResultSanitizer sanitizer, AgentApprovalService approvals,
-            AgentScenarioRegistry scenarios, AgentRunInternalService internal,
+            AgentRunScenarioResolver scenarios, AgentRunInternalService internal,
             AgentInvocationLedger ledger, TransactionTemplate transactions, ObjectMapper json) {
         this.repository = repository;
         this.events = events;
@@ -157,7 +156,7 @@ public class AgentToolInvocationService {
         }
 
         // 4. 写工具场景开关（P4 判据随迁：场景不允许写时拒绝）。
-        AgentScenario scenario = scenarios.require(run.skillCode());
+        AgentScenario scenario = scenarios.resolve(run);
         if (tool.writesBusinessData() && !scenario.allowWriteTools()) {
             return finishRejected(run, invocationId, toolName, "SKILL_WRITE_FORBIDDEN");
         }

@@ -96,6 +96,7 @@ class AgentRunControlPlanePostgresTest {
     @Autowired ObjectMapper json;
     @Autowired AgentRepository repository;
     @Autowired AgentRunInternalService internal;
+    @Autowired AgentRunContextService context;
     @Autowired AgentRunFinishService finish;
     @Autowired AgentRunEventIngestService ingest;
     @Autowired AgentEventRepository eventRepository;
@@ -145,6 +146,40 @@ class AgentRunControlPlanePostgresTest {
         UUID runId = jdbc.queryForObject(
                 "SELECT id FROM agent_run WHERE session_id=?", UUID.class, sessionId);
         return repository.findRun(projectId, runId).orElseThrow();
+    }
+
+    @Test
+    void automaticScenarioWithoutPageContextSupportsReadToolsAndRejectsWrites() {
+        AgentRunView run = claimFresh(seedQueuedRun(null, "OWNER"));
+
+        JsonNode scenario = context.buildContext(run).path("scenario");
+        assertThat(scenario.path("key").asText()).isEqualTo("PROJECT_RESEARCH");
+        assertThat(scenario.path("writeEnabled").asBoolean()).isFalse();
+
+        var read = tools.invoke(run, 0, "automatic-read", 1, 1, "get_project_overview",
+                json.createObjectNode());
+        assertThat(read.status()).isEqualTo("OK");
+
+        var write = tools.invoke(run, 0, "automatic-write", 2, 1, "create_task_after_approval",
+                json.createObjectNode().put("title", "只读场景不得写入"));
+        assertThat(write.status()).isEqualTo("REJECTED");
+        assertThat(write.result().path("code").asText()).isEqualTo("SKILL_WRITE_FORBIDDEN");
+    }
+
+    @Test
+    void automaticScenarioUsesSavedPageRouteAndExplicitChoiceTakesPrecedence() {
+        AgentRunView automatic = seedQueuedRun("", "OWNER");
+        AgentRunView explicit = seedQueuedRun("WEEKLY_REPORT", "OWNER");
+        jdbc.update("UPDATE agent_run SET page_context_json = CAST(? AS jsonb) WHERE id IN (?, ?)",
+                "{\"route\":\"TASK_BOARD\"}", automatic.id(), explicit.id());
+
+        JsonNode automaticScenario = context.buildContext(claimFresh(automatic)).path("scenario");
+        assertThat(automaticScenario.path("key").asText()).isEqualTo("ITERATION_PLANNING");
+        assertThat(automaticScenario.path("writeEnabled").asBoolean()).isTrue();
+
+        JsonNode explicitScenario = context.buildContext(claimFresh(explicit)).path("scenario");
+        assertThat(explicitScenario.path("key").asText()).isEqualTo("WEEKLY_REPORT");
+        assertThat(explicitScenario.path("writeEnabled").asBoolean()).isFalse();
     }
 
     // ------------------------------------------------------------- 用例 1：认领竞争

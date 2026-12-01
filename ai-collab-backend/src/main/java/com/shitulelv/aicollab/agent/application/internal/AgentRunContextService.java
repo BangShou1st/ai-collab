@@ -5,7 +5,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.shitulelv.aicollab.agent.application.view.AgentMessageView;
 import com.shitulelv.aicollab.agent.application.view.AgentRunView;
 import com.shitulelv.aicollab.agent.domain.model.AgentScenario;
-import com.shitulelv.aicollab.agent.domain.model.AgentScenarioRegistry;
 import com.shitulelv.aicollab.agent.domain.policy.AgentSessionBudgetPolicy;
 import com.shitulelv.aicollab.agent.domain.tool.AgentToolContext;
 import com.shitulelv.aicollab.agent.domain.tool.AgentToolDefinition;
@@ -43,13 +42,13 @@ public class AgentRunContextService {
     private final AgentRepository repository;
     private final AgentEventRepository eventRepository;
     private final AgentToolRegistry registry;
-    private final AgentScenarioRegistry scenarios;
+    private final AgentRunScenarioResolver scenarios;
     private final com.shitulelv.aicollab.document.infrastructure.repository.DocumentRepository documents;
     private final JdbcTemplate jdbc;
     private final ObjectMapper json;
 
     public AgentRunContextService(AgentRepository repository, AgentEventRepository eventRepository,
-            AgentToolRegistry registry, AgentScenarioRegistry scenarios,
+            AgentToolRegistry registry, AgentRunScenarioResolver scenarios,
             com.shitulelv.aicollab.document.infrastructure.repository.DocumentRepository documents,
             JdbcTemplate jdbc, ObjectMapper json) {
         this.repository = repository;
@@ -62,7 +61,7 @@ public class AgentRunContextService {
     }
 
     public JsonNode buildContext(AgentRunView run) {
-        AgentScenario scenario = scenarios.require(run.skillCode());
+        AgentScenario scenario = scenarios.resolve(run);
         Map<String, Object> sessionBudgetRow = jdbc.queryForMap(
                 "SELECT COALESCE(max_aggregate_tokens,0) AS max_tokens, aggregate_tokens_used "
                         + "FROM agent_session WHERE id=?", run.sessionId());
@@ -81,7 +80,7 @@ public class AgentRunContextService {
         context.put("scheduled", run.scheduled());
 
         var scenarioNode = context.putObject("scenario");
-        scenarioNode.put("key", run.skillCode() == null ? scenario.code() : run.skillCode());
+        scenarioNode.put("key", scenario.code());
         scenarioNode.put("writeEnabled", scenario.allowWriteTools());
         scenarioNode.put("allowExternalTools", scenario.allowExternalTools());
 
