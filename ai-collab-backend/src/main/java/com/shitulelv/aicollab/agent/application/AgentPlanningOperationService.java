@@ -164,7 +164,14 @@ public class AgentPlanningOperationService {
         return new CreateTaskPlanRequest(
                 request.title(), request.goal(), request.constraints(),
                 request.planStartDate(), request.planDueDate(), request.maxTaskCount(),
-                documentIds, verifiedSeeds);
+                documentIds, verifiedSeeds, selectedModelConfigId(ctx.runId()));
+    }
+
+    private UUID selectedModelConfigId(UUID runId) {
+        if (runId == null) return null;
+        return jdbc.query("SELECT model_config_id FROM agent_run WHERE id=?",
+                (rs, row) -> rs.getObject(1, UUID.class), runId).stream()
+                .filter(java.util.Objects::nonNull).findFirst().orElse(null);
     }
 
     private boolean isVerifiedReadyReadableDocument(UUID projectId, UUID documentId) {

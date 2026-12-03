@@ -96,6 +96,7 @@ public class PlanningAttemptContextService {
         response.put("attemptId", attemptId);
         response.put("projectId", projectId);
         response.put("userId", plan.createdBy());
+        response.put("modelConfigId", plans.modelConfigIdOf(projectId, planId).orElse(null));
         response.put("mode", modeOf(attempt));
         response.put("title", plan.title());
         response.put("goal", plan.goal());

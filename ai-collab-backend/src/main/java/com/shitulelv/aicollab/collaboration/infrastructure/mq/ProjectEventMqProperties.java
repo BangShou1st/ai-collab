@@ -19,6 +19,8 @@ public record ProjectEventMqProperties(
         String feedConsumerGroup,
         String unreadConsumerGroup,
         String notificationConsumerGroup,
+        String memoryInvalidationConsumerGroup,
+        String memoryExtractionConsumerGroup,
         int maxReconsumeTimes,
         Duration reconnectInterval,
         int consumeThreads,
@@ -34,6 +36,12 @@ public record ProjectEventMqProperties(
         }
         if (notificationConsumerGroup == null || notificationConsumerGroup.isBlank()) {
             notificationConsumerGroup = "notification";
+        }
+        if (memoryInvalidationConsumerGroup == null || memoryInvalidationConsumerGroup.isBlank()) {
+            memoryInvalidationConsumerGroup = "ai-memory-invalidation";
+        }
+        if (memoryExtractionConsumerGroup == null || memoryExtractionConsumerGroup.isBlank()) {
+            memoryExtractionConsumerGroup = "ai-memory-extraction";
         }
         if (maxReconsumeTimes <= 0) maxReconsumeTimes = 5;
         if (consumeThreads <= 0) consumeThreads = 4;

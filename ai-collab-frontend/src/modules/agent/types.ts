@@ -12,6 +12,8 @@ export interface AgentSessionSummary extends AgentSession {
 }
 export interface AgentRunDetail {
   run: AgentRun; plan: { steps: Array<{ title: string; status: string }> } | null; lastEventSequence: number; pendingApprovalId: string | null
+  /** 本次运行锁定的模型配置；新后端直接返回，旧快照回退到 modelConfiguration.configurationId。 */
+  modelConfigId?: string | null
   modelConfiguration?: { configurationId: string; provider: string; model: string; mode: string; maxOutputTokens: number; budgetEnforced: boolean } | null
   recoveryCounters?: Record<string, number>
   pauseRequestedAt?: string | null
@@ -33,6 +35,13 @@ export interface AgentRun {
    */
   inputTokensUsed: number; maxInputTokens: number | null
   outputTokensUsed: number; maxOutputTokens: number | null
+  cachedInputTokens?: number
+  contextTokensUsed?: number | null
+  contextWindowTokens?: number | null
+  compactionCount?: number
+  activeSkillCode?: string | null
+  injectedMemoryIdsJson?: string
+  focusedDocumentIdsJson?: string
   errorCode: string | null
   /** 运行真实消耗（可高于累计上限，仅作审计显示）。 */
   inputTokensActual?: number; outputTokensActual?: number
@@ -54,6 +63,7 @@ export type AgentEventType =
   | 'RUN_CANCELED' | 'RUN_SUCCEEDED'
   | 'RUN_FAILED' | 'RUN_BUDGET_EXCEEDED'
   | 'WAITING_FOR_USER_INPUT'
+  | 'CONTEXT_COMPACTED'
 
 export interface AgentRunEvent<T extends Record<string, unknown> = Record<string, unknown>> {
   id: string
@@ -95,7 +105,8 @@ export interface AgentPlanView {
 export interface AgentMessage {
   id: string; role: 'USER' | 'ASSISTANT'; content: string
   sessionId: string | null; runId: string | null
-  citations: unknown[]; inferences: unknown[]; createdAt: string
+  citations: unknown[]; inferences: unknown[]
+  modelProvider?: string | null; modelName?: string | null; createdAt: string
 }
 export type AgentProposalFamily =
   | 'TASK_CREATE' | 'TASK_UPDATE' | 'MILESTONE_CREATE' | 'MILESTONE_UPDATE' | 'MEMORY_CREATE'

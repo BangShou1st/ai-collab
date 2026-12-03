@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, type Component } from 'vue'
+import { CircleCheck, CircleClose, Loading, MoreFilled, VideoPause, WarningFilled } from '@element-plus/icons-vue'
 import type { AgentActivity } from './agent-activity'
 
 const props = defineProps<{
@@ -49,20 +50,20 @@ const normalizedStatus = computed<StateCategory>(() => {
 
 const isRunning = computed(() => normalizedStatus.value === 'running')
 
-const glyph = computed(() => {
+const glyph = computed<Component>(() => {
   switch (normalizedStatus.value) {
-    case 'queued': return '◌'
-    case 'running': return '◌'
-    case 'succeeded': return '✓'
-    case 'paused': return '⏸'
-    case 'waiting_approval': return '⏳'
-    case 'waiting_input': return '💬'
-    case 'failed': return '✕'
-    case 'failed_retryable': return '⚠'
-    case 'canceled': return '⊘'
-    case 'budget_exceeded': return '⚠'
-    case 'idle': return doneCount.value > 0 ? '✓' : '•'
-    default: return '•'
+    case 'queued':
+    case 'running': return Loading
+    case 'succeeded': return CircleCheck
+    case 'paused': return VideoPause
+    case 'waiting_approval':
+    case 'waiting_input':
+    case 'failed_retryable':
+    case 'budget_exceeded': return WarningFilled
+    case 'failed':
+    case 'canceled': return CircleClose
+    case 'idle': return doneCount.value > 0 ? CircleCheck : MoreFilled
+    default: return MoreFilled
   }
 })
 
@@ -95,7 +96,7 @@ const headline = computed(() => {
     data-test="agent-activity-summary"
     aria-live="polite"
   >
-    <span class="summary-glyph" aria-hidden="true">{{ glyph }}</span>
+    <component :is="glyph" class="summary-glyph" :class="{ running: isRunning }" aria-hidden="true" />
     <span class="summary-headline">{{ headline }}</span>
     <span v-if="inFlight" class="summary-inflight"><i class="inflight-dot" aria-hidden="true" />{{ inFlight.title }}</span>
     <span v-if="waitingCount" class="summary-badge waiting">待处理 {{ waitingCount }}</span>
@@ -107,13 +108,13 @@ const headline = computed(() => {
 .summary-bar {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   flex-wrap: wrap;
-  padding: 8px 12px;
+  padding: 6px 9px;
   border: 1px solid var(--color-border);
-  border-radius: 10px;
-  background: var(--el-fill-color-lighter);
-  font-size: 13px;
+  border-radius: var(--radius-control);
+  background: var(--color-surface-raised);
+  font-size: 12px;
   color: var(--color-text-secondary);
   transition: all 0.2s ease;
 }
@@ -124,30 +125,31 @@ const headline = computed(() => {
   color: var(--color-primary);
 }
 .summary-bar.status-succeeded {
-  border-color: rgba(22, 163, 74, 0.35);
-  background: rgba(22, 163, 74, 0.08);
+  border-color: var(--color-border);
+  background: var(--color-success-soft);
+  color: var(--color-success);
 }
 .summary-bar.status-failed {
-  border-color: rgba(199, 79, 89, 0.35);
+  border-color: var(--color-border);
   background: var(--color-danger-soft);
+  color: var(--color-danger);
 }
 .summary-bar.status-failed_retryable,
 .summary-bar.status-paused,
 .summary-bar.status-waiting_approval,
 .summary-bar.status-budget_exceeded {
-  border-color: rgba(173, 118, 40, 0.35);
+  border-color: var(--color-border);
   background: var(--color-warning-soft);
 }
 .summary-glyph {
   flex: none;
-  font-weight: 700;
-  font-size: 12px;
+  width: 15px;
+  height: 15px;
 }
 .status-succeeded .summary-glyph {
   color: var(--color-success);
 }
-.status-running .summary-glyph,
-.summary-bar.running .summary-glyph {
+.summary-glyph.running {
   color: var(--color-primary);
   animation: pulse 1.2s infinite;
 }
@@ -206,12 +208,12 @@ const headline = computed(() => {
 }
 .summary-badge.waiting {
   color: var(--color-warning);
-  border-color: rgba(173, 118, 40, 0.35);
+  border-color: var(--color-border-strong);
   background: var(--color-warning-soft);
 }
 .summary-badge.failed {
   color: var(--color-danger);
-  border-color: rgba(199, 79, 89, 0.35);
+  border-color: var(--color-border-strong);
   background: var(--color-danger-soft);
 }
 @keyframes pulse {

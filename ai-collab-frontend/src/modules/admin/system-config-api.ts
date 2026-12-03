@@ -6,9 +6,6 @@ export interface SystemConfig {
   id: string
   agentEnabled: boolean
   chatEnabled: boolean
-  workerConcurrency: number
-  workerDelayMs: number
-  scheduleDelayMs: number
   systemMaintenanceMode: boolean
   systemMaintenanceMessage: string
   publicRegistrationEnabled: boolean
@@ -25,9 +22,6 @@ export interface SystemConfig {
 export interface UpdateSystemConfigRequest {
   agentEnabled: boolean
   chatEnabled: boolean
-  workerConcurrency: number
-  workerDelayMs: number
-  scheduleDelayMs: number
   systemMaintenanceMode: boolean
   systemMaintenanceMessage: string
   publicRegistrationEnabled: boolean
@@ -55,7 +49,6 @@ export interface SystemRuntimeStatus {
   agentEnabled: boolean
   chatEnabled: boolean
   agentRuntimeAllowed: boolean
-  configuredWorkerConcurrency: number
   activeWorkerThreads: number
   queuedAgentRuns: number
   runningAgentRuns: number

@@ -1,4 +1,4 @@
-export type TaskCenterViewType = 'board' | 'list' | 'gantt' | 'calendar' | 'dependency-graph'
+export type TaskCenterViewType = 'board' | 'list' | 'gantt' | 'calendar' | 'dependency-graph' | 'milestones'
 
 interface TaskViewRoute {
   path?: string
@@ -6,7 +6,7 @@ interface TaskViewRoute {
   meta?: Record<string, unknown>
 }
 
-const VIEWS: TaskCenterViewType[] = ['board', 'list', 'gantt', 'calendar', 'dependency-graph']
+const VIEWS: TaskCenterViewType[] = ['board', 'list', 'gantt', 'calendar', 'dependency-graph', 'milestones']
 
 export function taskViewFromRoute(route: TaskViewRoute): TaskCenterViewType {
   const queryView = route.query?.view

@@ -10,7 +10,7 @@ import {
 /**
  * 统一“检测并配置”编排：所有个人自定义模型共用同一面板。
  *
- * 用户一次确认后，前端只发起一次后端编排调用；串行步骤（静态检查 → 模型发现/准入
+ * 用户点击后，前端只发起一次后端编排调用；串行步骤（静态检查 → 模型发现/准入
  * → 连接 → 流式 →（可选）规划 →（可选）原生工具）与 PASS 能力的 CAS 写回都在后端
  * 执行——同一 Provider 同时只允许一个检测任务由后端互斥保证，前端仅做防重复点击。
  *
@@ -173,6 +173,7 @@ export function useCapabilitySuite() {
         return
       }
       // 模型发现/准入（只读请求）
+      state.steps.DISCOVERY = { status: 'RUNNING' }
       state.steps.DISCOVERY = await runDiscovery(providerId, context)
       // 探针编排：后端串行执行并写回，前端按步骤映射展示
       for (const step of SUITE_STEPS) {

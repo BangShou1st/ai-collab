@@ -57,23 +57,23 @@ async function gotoAdminLogin(): Promise<void> {
   align-items: center;
   justify-content: center;
   padding: 24px;
-  background: linear-gradient(135deg, #f8fafc 0%, #fef2f2 100%);
+  background: var(--color-page);
 }
 .maintenance-card {
   width: min(520px, 100%);
-  background: #ffffff;
-  border: 1px solid #fecaca;
-  border-radius: 16px;
+  background: var(--color-surface-raised);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-dialog);
   padding: 36px 32px;
-  box-shadow: 0 18px 40px rgba(15, 23, 42, 0.08);
+  box-shadow: var(--shadow-card);
   text-align: center;
 }
 .maintenance-badge {
   display: inline-block;
   padding: 4px 12px;
   border-radius: 999px;
-  background: #fee2e2;
-  color: #b91c1c;
+  background: var(--color-danger-soft);
+  color: var(--color-danger);
   font-size: 12px;
   font-weight: 700;
   margin-bottom: 14px;
@@ -81,14 +81,15 @@ async function gotoAdminLogin(): Promise<void> {
 .maintenance-card h1 {
   margin: 0 0 12px;
   font-size: 22px;
-  color: #111827;
+  color: var(--color-text);
 }
 .maintenance-message {
   margin: 0 0 12px;
   padding: 14px 16px;
-  border-radius: 10px;
-  background: #fff5f5;
-  color: #991b1b;
+  border: 1px solid var(--color-danger-border);
+  border-radius: var(--radius-surface);
+  background: var(--color-danger-soft);
+  color: var(--color-text);
   font-size: 15px;
   line-height: 1.6;
   white-space: pre-wrap;
@@ -96,7 +97,7 @@ async function gotoAdminLogin(): Promise<void> {
 .maintenance-hint {
   margin: 0 0 24px;
   font-size: 13px;
-  color: #6b7280;
+  color: var(--color-text-secondary);
   line-height: 1.6;
 }
 .maintenance-actions {

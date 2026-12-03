@@ -29,7 +29,7 @@ vi.mock('./report-api', () => ({
 
 const SelectStub = defineComponent({
   name: 'ElSelect',
-  props: ['modelValue'],
+  props: { modelValue: { type: String, default: '' } },
   emits: ['update:modelValue', 'change'],
   setup(_, { emit, slots }) {
     return () => h('button', {
@@ -82,7 +82,7 @@ describe('PlanComparisonView', () => {
           ElAlert: { props: ['title'], template: '<div>{{ title }}</div>' },
           ElSelect: SelectStub,
           ElOption: { props: ['label'], template: '<span>{{ label }}</span>' },
-          ElEmpty: { props: ['description'], template: '<div>{{ description }}</div>' },
+          EmptyState: { props: ['title', 'description'], template: '<div>{{ title }}</div>' },
           ElCard: { template: '<section><slot name="header" /><slot /></section>' },
           ElTable: { template: '<div><slot /></div>' },
           ElTableColumn: { template: '<div><slot /></div>' },

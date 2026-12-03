@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { flushPromises, mount } from '@vue/test-utils'
-import { defineComponent, h, reactive, type VNode } from 'vue'
+import { h, reactive, type VNode } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import MemberLoadView from './MemberLoadView.vue'
 import WeeklyReportView from './WeeklyReportView.vue'
@@ -70,7 +70,6 @@ const globalStubs = {
       props: ['title'],
       template: '<div class="el-result">{{ title }}<slot name="extra" /></div>',
     },
-    ElEmpty: { props: ['description'], template: '<div class="el-empty">{{ description }}</div>' },
     ElCard: { template: '<section><slot name="header" /><slot /></section>' },
     ElTag: { template: '<span><slot /></span>' },
     ElProgress: { props: ['percentage'], template: '<div class="el-progress" />' },
@@ -95,7 +94,7 @@ const globalStubs = {
       props: ['label', 'row'],
       template: '<div class="table-cell"><slot :row="row" /></div>',
     },
-    EmptyState: { props: ['title'], template: '<div class="empty-state">{{ title }}</div>' },
+    EmptyState: { props: ['title', 'description'], template: '<div class="empty-state">{{ title }}</div>' },
   },
 }
 

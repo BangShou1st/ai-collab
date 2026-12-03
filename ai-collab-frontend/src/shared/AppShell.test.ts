@@ -15,11 +15,25 @@ const routeState = vi.hoisted(() => ({
   meta: {} as Record<string, unknown>,
 }));
 
+const routerMocks = vi.hoisted(() => ({
+  push: vi.fn(),
+  replace: vi.fn(),
+}));
+
 vi.mock("vue-router", () => ({
   useRoute: () => routeState,
-  useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
+  useRouter: () => routerMocks,
 }));
 vi.mock("element-plus", () => ({ ElMessageBox: { confirm: vi.fn() } }));
+vi.mock("../stores/admin-notification-store", () => ({
+  useAdminNotificationStore: () => ({ unreadCount: 0, fetchUnreadCount: vi.fn() }),
+}));
+vi.mock("../stores/system-status-store", () => ({
+  useSafeSystemStatusStore: () => ({ maintenanceMode: false }),
+}));
+vi.mock("./MaintenanceAdminBanner.vue", () => ({
+  default: { template: "<div />" },
+}));
 const authState = vi.hoisted(() => ({
   currentUser: { displayName: "张三丰测试名", username: "zhang", systemAdmin: false },
   logout: vi.fn(),
@@ -205,6 +219,20 @@ describe("AppShell two-level project navigation", () => {
     await flushPromises();
     taskGroup = wrapper.findAll(".side-details")[0]!;
     expect(taskGroup.findAll("a.is-nav-active").map((a) => a.text())).toEqual(["任务依赖"]);
+
+    // /tasks?view=milestones 使用任务中心子视图，不再导航到独立里程碑页
+    resetRoute({
+      path: "/projects/project-1/tasks",
+      fullPath: "/projects/project-1/tasks?view=milestones",
+      query: { view: "milestones" },
+    });
+    wrapper = mountShell();
+    await flushPromises();
+    taskGroup = wrapper.findAll(".side-details")[0]!;
+    const milestonesLink = taskGroup.findAll("a").find((a) => a.text() === "里程碑管理")!;
+    expect(milestonesLink.attributes("data-to")).toBe("/projects/project-1/tasks?view=milestones");
+    expect(taskGroup.findAll("a.is-nav-active").map((a) => a.text())).toEqual(["里程碑管理"]);
+    expect(taskGroup.classes()).toContain("is-parent-active");
   });
 
   it("does not highlight any task child when outside the task module", async () => {
@@ -258,16 +286,84 @@ describe("AppShell two-level project navigation", () => {
     expect(targets[targets.length - 1]).toBe("/projects");
   });
 
-  it("shows admin console link only when current user is systemAdmin", async () => {
+  it("shows the single workspace switch only when current user is systemAdmin", async () => {
+    resetRoute();
     authState.currentUser.systemAdmin = false;
     const regular = mountShell();
     await flushPromises();
     expect(regular.find('[data-test="nav-admin-console"]').exists()).toBe(false);
+    expect(regular.find('[data-test="switch-admin"]').exists()).toBe(false);
 
     authState.currentUser.systemAdmin = true;
     const admin = mountShell();
     await flushPromises();
-    expect(admin.find('[data-test="nav-admin-console"]').attributes("data-to")).toBe("/admin");
+    expect(admin.find('[data-test="nav-admin-console"]').exists()).toBe(false);
+    expect(admin.find('[data-test="switch-admin"]').exists()).toBe(true);
+    authState.currentUser.systemAdmin = false;
+  });
+
+  it("switches the sidebar menu group in place without rebuilding the account footer", async () => {
+    resetRoute();
+    authState.currentUser.systemAdmin = true;
+    routerMocks.push.mockReset();
+    const wrapper = mountShell();
+    await flushPromises();
+
+    const footer = wrapper.get(".user-row").element;
+    expect(wrapper.find('[data-test="switch-workspace"]').attributes("aria-pressed")).toBe("true");
+    expect(wrapper.find('[data-test="admin-nav-overview"]').exists()).toBe(false);
+
+    await wrapper.get('[data-test="switch-admin"]').trigger("click");
+    expect(routerMocks.push).toHaveBeenCalledWith("/admin");
+    resetRoute({ path: "/admin", fullPath: "/admin", params: {} });
+    await flushPromises();
+    expect(wrapper.get(".user-row").element).toBe(footer);
+    expect(wrapper.find('[data-test="switch-admin"]').attributes("aria-pressed")).toBe("true");
+    expect(wrapper.findAll(".admin-nav a").map((a) => a.text())).toEqual([
+      "平台概览",
+      "账号管理",
+      "AI 供应商",
+      "通知中心",
+      "系统设置",
+    ]);
+    authState.currentUser.systemAdmin = false;
+  });
+
+  it("renders the admin workspace from the unified shell without a second admin chrome", async () => {
+    resetRoute({ path: "/admin/settings", fullPath: "/admin/settings", params: {} });
+    authState.currentUser.systemAdmin = true;
+    const wrapper = mountShell();
+    await flushPromises();
+
+    expect(wrapper.find(".app-shell").exists()).toBe(true);
+    expect(wrapper.find(".admin-shell").exists()).toBe(false);
+    expect(wrapper.find(".admin-sidebar").exists()).toBe(false);
+    expect(wrapper.find(".admin-mobile-bar").exists()).toBe(false);
+    expect(wrapper.find(".brand-badge").exists()).toBe(false);
+    expect(wrapper.get('[data-test="admin-nav-settings"]').classes()).toContain("is-nav-active");
+    expect(wrapper.find(".user-row").exists()).toBe(true);
+    expect(wrapper.text()).toContain("退出登录");
+    authState.currentUser.systemAdmin = false;
+  });
+
+  it("keeps the account footer mounted across workspace switches", async () => {
+    resetRoute({ path: "/admin/users", fullPath: "/admin/users", params: {} });
+    authState.currentUser.systemAdmin = true;
+    routerMocks.push.mockReset();
+    const wrapper = mountShell();
+    await flushPromises();
+
+    const sidebar = wrapper.get(".app-sidebar").element;
+    const footer = wrapper.get(".side-footer").element;
+    expect(wrapper.get('[data-test="admin-nav-users"]').classes()).toContain("is-nav-active");
+
+    await wrapper.get('[data-test="switch-workspace"]').trigger("click");
+    expect(routerMocks.push).toHaveBeenCalledWith("/home");
+    resetRoute({ path: "/home", fullPath: "/home", params: {} });
+    await wrapper.get('[data-test="switch-workspace"]').trigger("click");
+    expect(wrapper.get(".app-sidebar").element).toBe(sidebar);
+    expect(wrapper.get(".side-footer").element).toBe(footer);
+    expect(wrapper.find(".admin-nav").exists()).toBe(false);
     authState.currentUser.systemAdmin = false;
   });
 });

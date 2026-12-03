@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.shitulelv.aicollab.agent.application.runtime.AgentRunEventIngestService;
 import com.shitulelv.aicollab.agent.application.view.AgentRunView;
+import com.shitulelv.aicollab.agent.application.view.AgentMessageView;
 import com.shitulelv.aicollab.agent.application.AgentApprovalService;
 import com.shitulelv.aicollab.agent.application.view.AgentApprovalView;
 import com.shitulelv.aicollab.agent.domain.model.AgentEventType;
@@ -11,6 +12,10 @@ import com.shitulelv.aicollab.agent.domain.model.AgentRunStatus;
 import com.shitulelv.aicollab.agent.infrastructure.repository.AgentEventRepository;
 import com.shitulelv.aicollab.agent.infrastructure.repository.AgentRepository;
 import com.shitulelv.aicollab.agent.job.AgentRunCompensationJob;
+import com.shitulelv.aicollab.collaboration.application.port.ProjectEventDraft;
+import com.shitulelv.aicollab.collaboration.application.service.ProjectEventPublicationService;
+import com.shitulelv.aicollab.common.exception.BusinessException;
+import com.shitulelv.aicollab.common.exception.ErrorCode;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -19,11 +24,15 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -149,21 +158,91 @@ class AgentRunControlPlanePostgresTest {
     }
 
     @Test
-    void automaticScenarioWithoutPageContextSupportsReadToolsAndRejectsWrites() {
+    void automaticScenarioWithoutPageContextAllowsApprovalWritesWithoutApplyingThem() throws Exception {
         AgentRunView run = claimFresh(seedQueuedRun(null, "OWNER"));
 
-        JsonNode scenario = context.buildContext(run).path("scenario");
+        JsonNode wireContext = context.buildContext(run);
+        exportPythonContextContract(wireContext);
+        JsonNode scenario = wireContext.path("scenario");
         assertThat(scenario.path("key").asText()).isEqualTo("PROJECT_RESEARCH");
-        assertThat(scenario.path("writeEnabled").asBoolean()).isFalse();
+        assertThat(scenario.path("writeEnabled").asBoolean()).isTrue();
 
         var read = tools.invoke(run, 0, "automatic-read", 1, 1, "get_project_overview",
                 json.createObjectNode());
         assertThat(read.status()).isEqualTo("OK");
+        assertThat(read.executed()).isTrue();
+        assertThat(jdbc.queryForObject("""
+                SELECT count(*) FROM agent_run_event
+                WHERE run_id=? AND type IN ('TOOL_CALL_COMPLETED','TOOL_CALL_FAILED')
+                """, Integer.class, run.id())).isEqualTo(1);
+        JsonNode startedPayload = json.readTree(jdbc.queryForObject("""
+                SELECT payload_json::text FROM agent_run_event
+                WHERE run_id=? AND type='TOOL_CALL_STARTED'
+                """, String.class, run.id()));
+        JsonNode completedPayload = json.readTree(jdbc.queryForObject("""
+                SELECT payload_json::text FROM agent_run_event
+                WHERE run_id=? AND type='TOOL_CALL_COMPLETED'
+                """, String.class, run.id()));
+        assertThat(startedPayload.path("toolCallId").asText()).isEqualTo("automatic-read");
+        assertThat(startedPayload.path("invocationId").asText()).isNotBlank();
+        assertThat(completedPayload.path("callId").asText()).isEqualTo("automatic-read");
+        assertThat(completedPayload.path("invocationId").asText())
+                .isEqualTo(startedPayload.path("invocationId").asText());
+        assertThat(completedPayload.path("status").asText()).isEqualTo("SUCCEEDED");
 
-        var write = tools.invoke(run, 0, "automatic-write", 2, 1, "create_task_after_approval",
-                json.createObjectNode().put("title", "只读场景不得写入"));
-        assertThat(write.status()).isEqualTo("REJECTED");
-        assertThat(write.result().path("code").asText()).isEqualTo("SKILL_WRITE_FORBIDDEN");
+        // 同一模型调用恢复重放只回放账本结果；不得再次执行工具或追加第二条完成事件。
+        var replayedRead = tools.invoke(run, 0, "automatic-read", 1, 1, "get_project_overview",
+                json.createObjectNode());
+        assertThat(replayedRead.status()).isEqualTo("OK");
+        assertThat(replayedRead.executed()).isFalse();
+        assertThat(jdbc.queryForObject("""
+                SELECT count(*) FROM agent_run_event
+                WHERE run_id=? AND type IN ('TOOL_CALL_COMPLETED','TOOL_CALL_FAILED')
+                """, Integer.class, run.id())).isEqualTo(1);
+
+        AgentRunView currentRun = repository.findRun(run.projectId(), run.id()).orElseThrow();
+        var write = tools.invoke(currentRun, 0, "automatic-write", 2, 1, "create_task_after_approval",
+                json.createObjectNode().put("title", "审批前不得写入"));
+        assertThat(write.status()).isEqualTo("PENDING_APPROVAL");
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM project_task WHERE project_id=? AND title=?",
+                Integer.class, run.projectId(), "审批前不得写入")).isZero();
+    }
+
+    @Test
+    void requestUserInputRejectsAnEmptyQuestionAndPersistsThePromptWhenPresent() {
+        AgentRunView invalidRun = claimFresh(seedQueuedRun());
+        AgentToolInvocationService.Outcome invalid = tools.invoke(invalidRun, 0,
+                "empty_user_question", 1, 1, "request_user_input",
+                json.createObjectNode().put("question", "  "));
+
+        assertThat(invalid.status()).isEqualTo("FAILED");
+        assertThat(repository.findRun(invalidRun.projectId(), invalidRun.id()).orElseThrow().status())
+                .isEqualTo(AgentRunStatus.RUNNING);
+        assertThat(jdbc.queryForObject("""
+                SELECT count(*) FROM agent_run_event WHERE run_id=? AND type='WAITING_FOR_USER_INPUT'
+                """, Integer.class, invalidRun.id())).isZero();
+
+        AgentRunView validRun = claimFresh(seedQueuedRun());
+        String question = "请补充任务截止日期。";
+        AgentToolInvocationService.Outcome waiting = tools.invoke(validRun, 0,
+                "valid_user_question", 1, 1, "request_user_input",
+                json.createObjectNode().put("question", question));
+
+        assertThat(waiting.status()).isEqualTo("PENDING_USER_INPUT");
+        assertThat(waiting.question()).isEqualTo(question);
+        assertThat(repository.findRun(validRun.projectId(), validRun.id()).orElseThrow().status())
+                .isEqualTo(AgentRunStatus.WAITING_FOR_USER_INPUT);
+        assertThat(jdbc.queryForObject("""
+                SELECT payload_json->>'question' FROM agent_run_event
+                WHERE run_id=? AND type='WAITING_FOR_USER_INPUT'
+                """, String.class, validRun.id())).isEqualTo(question);
+    }
+
+    /** Export the real Java context built from PostgreSQL so the worker contract gate validates it. */
+    private void exportPythonContextContract(JsonNode wireContext) throws Exception {
+        Path output = Path.of("target", "contracts", "agent-run-context-wire.json");
+        Files.createDirectories(output.getParent());
+        Files.writeString(output, json.writeValueAsString(wireContext), StandardCharsets.UTF_8);
     }
 
     @Test
@@ -179,7 +258,51 @@ class AgentRunControlPlanePostgresTest {
 
         JsonNode explicitScenario = context.buildContext(claimFresh(explicit)).path("scenario");
         assertThat(explicitScenario.path("key").asText()).isEqualTo("WEEKLY_REPORT");
-        assertThat(explicitScenario.path("writeEnabled").asBoolean()).isFalse();
+        assertThat(explicitScenario.path("writeEnabled").asBoolean()).isTrue();
+    }
+
+    @Test
+    void memberCannotSeeAnotherMembersPrivateApprovalProposal() {
+        AgentRunView run = claimFresh(seedQueuedRun("MEETING_TO_TASKS", "OWNER"));
+        var proposal = tools.invoke(run, 0, "private-proposal", 1, 1,
+                "create_task_after_approval", json.createObjectNode().put("title", "私有会话提案"));
+        assertThat(proposal.status()).isEqualTo("PENDING_APPROVAL");
+
+        UUID memberId = UUID.randomUUID();
+        jdbc.update("INSERT INTO app_user(id, username, password_hash, display_name) VALUES (?, ?, ?, ?)",
+                memberId, "member-" + memberId.toString().substring(0, 8), "test-hash", "成员 B");
+        jdbc.update("INSERT INTO project_member(project_id, user_id, role) VALUES (?, ?, 'MEMBER')",
+                run.projectId(), memberId);
+
+        assertThat(approvals.inbox(run.projectId(), memberId, null, null).items()).isEmpty();
+        assertThat(approvals.inbox(run.projectId(), run.requesterId(), null, null).items())
+                .hasSize(1);
+    }
+
+    @Test
+    void finalAnswerCommitsWhenProjectEventBrokerIsUnavailable() {
+        AgentRunView run = claimFresh(seedQueuedRun());
+        ProjectEventPublicationService original = (ProjectEventPublicationService)
+                ReflectionTestUtils.getField(finish, "projectEvents");
+        ProjectEventPublicationService unavailable = org.mockito.Mockito.mock(
+                ProjectEventPublicationService.class);
+        org.mockito.Mockito.doThrow(new BusinessException(ErrorCode.PROJECT_EVENT_PUBLISH_UNAVAILABLE))
+                .when(unavailable).publish(
+                        org.mockito.ArgumentMatchers.any(ProjectEventDraft.class),
+                        org.mockito.ArgumentMatchers.any(Runnable.class));
+        ReflectionTestUtils.setField(finish, "projectEvents", unavailable);
+        try {
+            assertThat(finish.finishSuccess(run.projectId(), run.id(), 0, WORKER,
+                    "MQ 不可用时仍保留的最终答案", json.createArrayNode(), 1,
+                    10L, 5L, null, null)).isPresent();
+            assertThat(repository.findRun(run.projectId(), run.id()).orElseThrow().status())
+                    .isEqualTo(AgentRunStatus.SUCCEEDED);
+            assertThat(jdbc.queryForObject(
+                    "SELECT content FROM agent_message WHERE run_id=? AND role='ASSISTANT'",
+                    String.class, run.id())).isEqualTo("MQ 不可用时仍保留的最终答案");
+        } finally {
+            ReflectionTestUtils.setField(finish, "projectEvents", original);
+        }
     }
 
     // ------------------------------------------------------------- 用例 1：认领竞争
@@ -367,6 +490,127 @@ class AgentRunControlPlanePostgresTest {
                 "重复收口", citations, 1, 0L, 0L, null, null)).isEmpty();
     }
 
+    @Test
+    void finishSuccessPersistsWorkerToolCountAndFiveHundredKContextWindow() {
+        AgentRunView run = seedQueuedRun();
+        internal.claim(run.projectId(), run.id(), WORKER, 0).orElseThrow();
+
+        var session = finish.finishSuccess(run.projectId(), run.id(), 0, WORKER,
+                "已基于项目风险和文档证据给出完整回答。", json.createArrayNode(),
+                4, 3, 12_000L, 2_000L, 0L,
+                "MODAO", "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+                98_000, 500_000, 0, null);
+
+        assertThat(session).isPresent();
+        AgentRunView finished = repository.findRun(run.projectId(), run.id()).orElseThrow();
+        assertThat(finished.toolCallsUsed()).isEqualTo(3);
+        assertThat(finished.contextWindowTokens()).isEqualTo(500_000);
+    }
+
+    @Test
+    void finishSuccessParsesPageNumberFromJsonMetadataText() {
+        AgentRunView run = seedQueuedRun();
+        internal.claim(run.projectId(), run.id(), WORKER, 0).orElseThrow();
+
+        UUID documentId = UUID.randomUUID();
+        UUID snapshotId = UUID.randomUUID();
+        UUID chunkId = UUID.randomUUID();
+        String contentHash = "b".repeat(64);
+        jdbc.update("""
+                INSERT INTO project_document(
+                    id, project_id, display_name, original_filename, mime_type,
+                    size_bytes, object_key, status, uploaded_by)
+                VALUES (?, ?, 'PITR 资料', 'pitr.pdf', 'application/pdf',
+                        512, ?, 'READY', ?)
+                """, documentId, run.projectId(), "agent-citation-test-" + documentId,
+                run.requesterId());
+        jdbc.update("""
+                INSERT INTO document_body(document_id, snapshot_id, original_content_hash, parse_version)
+                VALUES (?, ?, ?, 'citation-test')
+                """, documentId, snapshotId, contentHash);
+        jdbc.update("""
+                INSERT INTO document_body_chunk(
+                    id, document_id, chunk_no, heading, content, content_hash, metadata)
+                VALUES (?, ?, 1, '恢复目标', '恢复流程资料', ?, '{"pageNumber":7}'::jsonb)
+                """, chunkId, documentId, contentHash);
+
+        var citations = json.createArrayNode();
+        citations.addObject()
+                .put("documentId", documentId.toString())
+                .put("chunkNo", 1)
+                .put("contentHash", contentHash)
+                .put("bodySnapshotId", snapshotId.toString())
+                .put("quote", "恢复目标")
+                .put("similarity", 0.91);
+
+        assertThat(finish.finishSuccess(run.projectId(), run.id(), 0, WORKER,
+                "恢复前先核对归档。", citations, 2, 80L, 20L, "openai", "test-model"))
+                .isPresent();
+        assertThat(jdbc.queryForObject("""
+                SELECT citations_json -> 0 ->> 'pageNumber'
+                FROM agent_message WHERE run_id=? AND role='ASSISTANT'
+                """, String.class, run.id())).isEqualTo("7");
+        assertThat(jdbc.queryForObject("""
+                SELECT jsonb_typeof(citations_json -> 0 -> 'pageNumber')
+                FROM agent_message WHERE run_id=? AND role='ASSISTANT'
+                """, String.class, run.id())).isEqualTo("number");
+        assertThat(jdbc.queryForObject("SELECT status FROM agent_run WHERE id=?", String.class, run.id()))
+                .isEqualTo("SUCCEEDED");
+    }
+
+    @Test
+    void compactionAccountingAccumulatesAndContextOmitsSummarizedMessages() {
+        AgentRunView first = seedQueuedRun();
+        internal.claim(first.projectId(), first.id(), WORKER, 0).orElseThrow();
+        assertThat(finish.finishSuccess(first.projectId(), first.id(), 0, WORKER,
+                "第一轮总结", json.createArrayNode(), 1, 100L, 50L, 12L,
+                "openai", "test-model", 200, 128_000, 1, "第一轮压缩摘要"))
+                .isPresent();
+
+        UUID sessionId = first.sessionId();
+        assertThat(jdbc.queryForObject(
+                "SELECT compaction_count FROM agent_session WHERE id=?", Integer.class, sessionId))
+                .isEqualTo(1);
+        assertThat(jdbc.queryForObject(
+                "SELECT compaction_summary FROM agent_session WHERE id=?", String.class, sessionId))
+                .isEqualTo("第一轮压缩摘要");
+
+        AgentRunView second = repository.createRun(
+                first.projectId(), sessionId, first.requesterId(), "后续补充问题", false, null, null);
+        internal.claim(second.projectId(), second.id(), WORKER, 0).orElseThrow();
+        assertThat(finish.finishSuccess(second.projectId(), second.id(), 0, WORKER,
+                "第二轮回答", json.createArrayNode(), 1, 80L, 30L, 8L,
+                "openai", "test-model", 180, 128_000, 1, "第二轮压缩摘要"))
+                .isPresent();
+
+        assertThat(jdbc.queryForObject(
+                "SELECT compaction_count FROM agent_session WHERE id=?", Integer.class, sessionId))
+                .isEqualTo(2);
+        assertThat(jdbc.queryForObject(
+                "SELECT compaction_summary FROM agent_session WHERE id=?", String.class, sessionId))
+                .isEqualTo("第二轮压缩摘要");
+
+        AgentRunView third = repository.createRun(
+                first.projectId(), sessionId, first.requesterId(), "压缩后新增问题", false, null, null);
+        internal.claim(third.projectId(), third.id(), WORKER, 0).orElseThrow();
+        assertThat(finish.finishSuccess(third.projectId(), third.id(), 0, WORKER,
+                "压缩后的回答", json.createArrayNode(), 1, 60L, 20L, 4L,
+                "openai", "test-model", 120, 128_000, 0, null))
+                .isPresent();
+
+        assertThat(jdbc.queryForObject(
+                "SELECT compaction_count FROM agent_session WHERE id=?", Integer.class, sessionId))
+                .isEqualTo(2);
+        assertThat(jdbc.queryForObject(
+                "SELECT compaction_summary FROM agent_session WHERE id=?", String.class, sessionId))
+                .isEqualTo("第二轮压缩摘要");
+        List<AgentMessageView> activeMessages = repository.listMessagesForContext(
+                first.projectId(), sessionId, 40);
+        assertThat(activeMessages).extracting(AgentMessageView::content)
+                .containsExactly("压缩后新增问题", "压缩后的回答")
+                .doesNotContain("第一轮回答", "第二轮回答");
+    }
+
     // ---------------------------------------------------------- 用例 3：补偿扫描
 
     @Test
@@ -530,6 +774,41 @@ class AgentRunControlPlanePostgresTest {
         assertThat(jdbc.queryForObject(
                 "SELECT pending_resume::text FROM agent_run WHERE id=?", String.class, run.id()))
                 .isNull();
+    }
+
+    @Test
+    void pausedContinuationPersistsMessageAndResumePayloadWithoutChangingGoalState() throws Exception {
+        AgentRunView run = claimFresh(seedQueuedRun());
+        assertThat(internal.completeTerminal(run.projectId(), run.id(), 0, WORKER, "PAUSED"))
+                .get().extracting(AgentRunInternalService.CompleteOutcome::status)
+                .isEqualTo(AgentRunStatus.PAUSED);
+
+        String workingStateBefore = jdbc.queryForObject(
+                "SELECT working_state::text FROM agent_session WHERE id=?", String.class, run.sessionId());
+        AgentRunView queued = repository.requestResume(run.projectId(), run.id());
+        String continuation = "重点补上 K8s 和 SkyWalking 部分，继续吧";
+        UUID messageId = repository.recordPausedContinuation(
+                run.projectId(), run.sessionId(), run.id(), continuation);
+
+        assertThat(queued.status()).isEqualTo(AgentRunStatus.QUEUED);
+        assertThat(jdbc.queryForObject(
+                "SELECT content FROM agent_message WHERE id=? AND role='USER'", String.class, messageId))
+                .isEqualTo(continuation);
+        JsonNode pending = json.readTree(jdbc.queryForObject(
+                "SELECT pending_resume::text FROM agent_run WHERE id=?", String.class, run.id()));
+        assertThat(pending.path("kind").asText()).isEqualTo("PAUSED_CONTINUATION");
+        assertThat(pending.path("userMessageId").asText()).isEqualTo(messageId.toString());
+        assertThat(pending.path("userAnswer").asText()).isEqualTo(continuation);
+        assertThat(repository.hasPendingPausedContinuation(run.projectId(), run.id(), continuation)).isTrue();
+
+        String workingStateAfter = jdbc.queryForObject(
+                "SELECT working_state::text FROM agent_session WHERE id=?", String.class, run.sessionId());
+        assertThat(workingStateAfter).isEqualTo(workingStateBefore);
+        JsonNode workerContext = context.buildContext(repository.findRun(run.projectId(), run.id()).orElseThrow());
+        assertThat(workerContext.path("pendingResume").path("kind").asText())
+                .isEqualTo("PAUSED_CONTINUATION");
+        assertThat(workerContext.path("pendingResume").path("userMessageId").asText())
+                .isEqualTo(messageId.toString());
     }
 
     /** 崩溃接管：未派发的旧代 PENDING 行可被新代原子接管；已派发的不接管。 */

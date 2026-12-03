@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import AgentView from './AgentView.vue'
 
 // 正文流式展示的组件级回归：临时帧只驱动预览位置，最终回答只出现一次，
-// 失败/重试不混旧文本，工具轮正文让位给过渡说明。事件与帧均由测试手动驱动。
+// 失败/重试不混旧文本，多轮工具交接期间预览保持连续。事件与帧均由测试手动驱动。
 
 const mocks = vi.hoisted(() => ({
   route: { params: { projectId: 'project-1' }, query: {} as Record<string, unknown> },
@@ -23,6 +23,14 @@ const mocks = vi.hoisted(() => ({
   messages: vi.fn(),
   skills: vi.fn(),
   stream: vi.fn(),
+}))
+
+vi.mock('../ai/AiModelSelector.vue', () => ({
+  default: {
+    props: ['modelValue', 'disabled', 'disabledReason', 'contextTokensUsed', 'ariaLabel', 'placeholder'],
+    emits: ['update:modelValue'],
+    template: '<div data-test="agent-model-selector-stub" :data-disabled="String(disabled)" :data-model="modelValue ?? \'\'" />',
+  },
 }))
 
 vi.mock('vue-router', () => ({
@@ -147,7 +155,7 @@ const previewText = (wrapper: ReturnType<typeof mount>) =>
   wrapper.find('[data-test="agent-content-preview"]').text()
 
 describe('正文流式展示', () => {
-  it('至少两段正文增量在完整结果提交前依次进入预览，完整结果仍走持久事件', async () => {
+  it('多轮工具交接复用同一预览，不在模型调用之间卸载正文', async () => {
     const wrapper = await mountView()
     expect(handlers).not.toBeNull()
 
@@ -157,16 +165,32 @@ describe('正文流式展示', () => {
     await flushPromises()
     expect(wrapper.find('[data-test="agent-content-preview"]').exists()).toBe(true)
     expect(previewText(wrapper)).toContain('我先查看项目任务。')
+    expect(wrapper.get('[data-test="agent-stream-model"]').text()).toBe('test-model')
 
     handlers!.onContent!(frame('call-1', 2, '我先查看项目任务。发现两项延期，正在核对里程碑。'))
     await flushPromises()
     expect(previewText(wrapper)).toContain('发现两项延期')
 
-    // 提交：带工具的轮次正文成为过渡说明，预览让位
+    // 带工具的一轮结束后保留现有正文，下一轮开始时仍复用同一张预览卡片
     handlers!.onEvent(event(2, 'MODEL_COMPLETED', { modelCallId: 'call-1', stepSequence: 1, toolCallCount: 1, content: '我先查看项目任务。' }))
     await flushPromises()
-    expect(wrapper.find('[data-test="agent-content-preview"]').exists()).toBe(false)
-    expect(wrapper.text()).toContain('我先查看项目任务。')
+    expect(wrapper.find('[data-test="agent-content-preview"]').exists()).toBe(true)
+    expect(previewText(wrapper)).toContain('发现两项延期')
+
+    handlers!.onEvent(event(3, 'MODEL_STARTED', { modelCallId: 'call-2', model: 'test-model' }))
+    await flushPromises()
+    expect(wrapper.find('[data-test="agent-content-preview"]').exists()).toBe(true)
+    expect(previewText(wrapper)).toContain('发现两项延期')
+
+    // 新一轮的空初始快照也不能清掉上一轮正文；首个真实增量到达后平滑替换内容。
+    handlers!.onContent!(frame('call-2', 1, ''))
+    await flushPromises()
+    expect(wrapper.find('[data-test="agent-content-preview"]').exists()).toBe(true)
+    expect(previewText(wrapper)).toContain('发现两项延期')
+    handlers!.onContent!(frame('call-2', 2, '项目有两项延期，相关里程碑仍在推进。'))
+    await flushPromises()
+    expect(wrapper.find('[data-test="agent-content-preview"]').exists()).toBe(true)
+    expect(previewText(wrapper)).toContain('项目有两项延期')
     wrapper.unmount()
   })
 
@@ -198,6 +222,66 @@ describe('正文流式展示', () => {
     expect(answers).toHaveLength(1)
     expect(answers[0].text()).toContain('结论：进度正常。')
     wrapper.unmount()
+  })
+
+  it('成功终态在持久回答到达前保留预览，同一消息落库后原子交接', async () => {
+    const wrapper = await mountView()
+    try {
+      handlers!.onEvent(event(1, 'MODEL_STARTED', { modelCallId: 'call-1', model: 'test-model' }))
+      handlers!.onContent!(frame('call-1', 1, '结论：没有阻塞项。'))
+      await flushPromises()
+
+      handlers!.onEvent(event(2, 'MODEL_COMPLETED', { modelCallId: 'call-1', toolCallCount: 0 }))
+      handlers!.onEvent(event(3, 'RUN_SUCCEEDED', {}))
+      await flushPromises()
+      expect(wrapper.find('[data-test="agent-content-preview"]').exists()).toBe(true)
+
+      mocks.run.mockResolvedValue(response(detail('SUCCEEDED')))
+      mocks.messages.mockResolvedValue(response([
+        { id: 'm1', role: 'USER', content: '检查本周进度', sessionId: 'session-1', runId: 'run-1', citations: [], inferences: [], createdAt: '2026-10-06T10:00:00Z' },
+        { id: 'm2', role: 'ASSISTANT', content: '结论：没有阻塞项。', sessionId: 'session-1', runId: 'run-1', modelName: 'real-model', citations: [], inferences: [], createdAt: '2026-10-06T10:00:05Z' },
+      ]))
+      releaseStream!()
+      await flushPromises()
+
+      expect(wrapper.find('[data-test="agent-content-preview"]').exists()).toBe(false)
+      const answers = wrapper.findAll('.msg.assistant')
+      expect(answers).toHaveLength(1)
+      expect(answers[0].text()).toContain('结论：没有阻塞项。')
+      expect(answers[0].get('[data-test="agent-message-model"]').text()).toBe('real-model')
+    } finally { wrapper.unmount() }
+  })
+
+  it('持久回答先于终态事件到达时，成功事件同一周期释放预览', async () => {
+    mocks.messages.mockResolvedValue(response([
+      { id: 'm1', role: 'ASSISTANT', content: '已落库的回答', sessionId: 'session-1', runId: 'run-1', modelName: 'db-model', citations: [], inferences: [], createdAt: '2026-10-06T10:00:05Z' },
+    ]))
+    const wrapper = await mountView()
+    try {
+      expect(wrapper.find('.msg.assistant').text()).toContain('已落库的回答')
+      handlers!.onEvent(event(1, 'MODEL_STARTED', { modelCallId: 'call-1' }))
+      handlers!.onContent!(frame('call-1', 1, '已落库的回答'))
+      await flushPromises()
+      expect(wrapper.find('[data-test="agent-content-preview"]').exists()).toBe(true)
+
+      handlers!.onEvent(event(2, 'MODEL_COMPLETED', { modelCallId: 'call-1', toolCallCount: 0 }))
+      handlers!.onEvent(event(3, 'RUN_SUCCEEDED', {}))
+      await flushPromises()
+      expect(wrapper.find('[data-test="agent-content-preview"]').exists()).toBe(false)
+      expect(wrapper.findAll('.msg.assistant')).toHaveLength(1)
+    } finally { wrapper.unmount() }
+  })
+
+  it('legacy toolCalls 字段也能识别纯文本最终轮并等待持久回答', async () => {
+    const wrapper = await mountView()
+    try {
+      handlers!.onEvent(event(1, 'MODEL_STARTED', { modelCallId: 'call-1' }))
+      handlers!.onContent!(frame('call-1', 1, '兼容旧协议的回答。'))
+      handlers!.onEvent(event(2, 'MODEL_COMPLETED', { modelCallId: 'call-1', toolCalls: 0 }))
+      handlers!.onEvent(event(3, 'RUN_SUCCEEDED', {}))
+      await flushPromises()
+      expect(wrapper.find('[data-test="agent-content-preview"]').exists()).toBe(true)
+    } finally { wrapper.unmount() }
   })
 
   it('失败与自动重试：旧正文不冒充成功答案，重试新 call 不混旧文本，过期帧被忽略', async () => {
@@ -344,7 +428,7 @@ describe('控制标记不作为正文展示', () => {
   })
 })
 
-describe('右栏进度与流式光标实时更新', () => {
+describe('会话标题栏进度与流式光标实时更新', () => {
   it('模型与工具完成事件实时刷新步数、工具数与阶段提示，截断错误显示真实提示', async () => {
     const wrapper = await mountView()
     try {
@@ -376,7 +460,7 @@ describe('右栏进度与流式光标实时更新', () => {
         toolCallsUsed: 1,
       }))
       await flushPromises()
-      expect(wrapper.text()).toContain('已调用工具 1 次')
+      expect(wrapper.text()).toContain('工具调用 1 次')
 
       handlers!.onEvent(event(5, 'RUN_FAILED', {
         errorCode: 'AI_PROVIDER_OUTPUT_TRUNCATED',

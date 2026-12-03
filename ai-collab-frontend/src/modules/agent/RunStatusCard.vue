@@ -22,13 +22,10 @@ defineEmits<{ retry: [] }>()
       <i v-if="run.status === 'RUNNING'" class="live-dot" aria-hidden="true" />
       <span>运行 · {{ RUN_STATUS_LABEL[run.status] ?? run.status }}</span>
     </h2>
-    <el-alert
-      v-if="state && (state.severity === 'error' || state.severity === 'warning')"
-      :title="state.title"
-      :type="state.severity === 'error' ? 'error' : state.severity"
-      :closable="false"
-      show-icon
-    />
+    <p v-if="state && (state.severity === 'error' || state.severity === 'warning')"
+       class="status-note" :class="state.severity" role="status">
+      {{ state.title }}
+    </p>
     <div class="inspector-meta-lines">
       <span v-if="model" class="inspector-meta">模型 {{ model }}</span>
       <p class="inspector-meta">{{ ssePaused ? '实时更新已暂停' : sseLine }}</p>
@@ -54,13 +51,33 @@ defineEmits<{ retry: [] }>()
   height: 8px;
   border-radius: 50%;
   background: var(--color-primary);
-  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.16);
+  box-shadow: 0 0 0 3px rgba(36, 87, 168, 0.16);
   animation: status-pulse 1.4s ease-in-out infinite;
   flex: none;
 }
 .live-phase {
   color: var(--color-primary);
   font-weight: 500;
+}
+.status-note {
+  margin: 0;
+  padding: 8px 11px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  background: var(--color-surface);
+  color: var(--color-text-secondary);
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+.status-note.error {
+  border-color: var(--color-danger-border);
+  background: var(--color-danger-soft);
+  color: var(--color-danger);
+}
+.status-note.warning {
+  border-color: var(--color-border-strong);
+  background: var(--color-warning-soft);
+  color: var(--color-warning);
 }
 @keyframes status-pulse {
   0%, 100% { opacity: 1; }

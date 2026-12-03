@@ -45,8 +45,11 @@ public class TaskPlanController {
         return ResponseEntity.accepted().body(ApiResponse.success(commands.cancel(projectId, planId, userId(jwt))));
     }
     @PostMapping("/{planId}/retry-detail") public ResponseEntity<ApiResponse<?>> retry(
-            @PathVariable UUID projectId, @PathVariable UUID planId, @AuthenticationPrincipal Jwt jwt) {
-        return ResponseEntity.accepted().body(ApiResponse.success(commands.retryDetail(projectId, planId, userId(jwt))));
+            @PathVariable UUID projectId, @PathVariable UUID planId,
+            @RequestBody(required = false) PlanningModelSelectionRequest request,
+            @AuthenticationPrincipal Jwt jwt) {
+        return ResponseEntity.accepted().body(ApiResponse.success(commands.retryDetail(
+                projectId, planId, userId(jwt), request == null ? null : request.modelConfigId())));
     }
     @PostMapping("/{planId}/regenerate") public ResponseEntity<ApiResponse<?>> regenerate(
             @PathVariable UUID projectId, @PathVariable UUID planId, @AuthenticationPrincipal Jwt jwt) {

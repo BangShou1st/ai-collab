@@ -29,7 +29,7 @@ const displayedIssues = computed(() => {
 })
 
 const severityLabel = (s: string) => (s === 'HARD' ? '建议修复' : '改进建议')
-const severityColor = (s: string) => (s === 'HARD' ? 'var(--color-warning)' : 'var(--color-info)')
+const severityColor = (s: string) => (s === 'HARD' ? 'var(--color-warning)' : 'var(--color-text-secondary)')
 
 const formatIssue = (issue: ReflectIssue) => {
   const name = issue.targetTempKey ? props.targetNames[issue.targetTempKey] : null
@@ -102,10 +102,11 @@ function collapseIssues(): void {
 <style scoped>
 .reflect-panel {
   border: 1px solid var(--color-border);
-  border-radius: 8px;
+  border-radius: var(--radius-surface);
   padding: 14px 16px;
   margin-bottom: 16px;
-  background: var(--color-info-soft, rgba(37, 99, 235, 0.04));
+  background: var(--color-surface-raised);
+  box-shadow: var(--shadow-card);
 }
 .reflect-panel-header {
   display: flex;
@@ -116,7 +117,7 @@ function collapseIssues(): void {
 .title-main {
   font-size: 14px;
   font-weight: 700;
-  color: var(--color-text-primary, #1e293b);
+  color: var(--color-text);
   letter-spacing: -0.01em;
 }
 .reflect-panel-summary {
@@ -128,12 +129,8 @@ function collapseIssues(): void {
   font-size: 12.5px;
   font-weight: 600;
 }
-.hard-count {
-  color: var(--color-warning);
-}
-.soft-count {
-  color: var(--color-info);
-}
+.hard-count { color: var(--color-warning); }
+.soft-count { color: var(--color-text-secondary); }
 .issue-list {
   display: flex;
   flex-direction: column;
@@ -142,22 +139,19 @@ function collapseIssues(): void {
   display: flex;
   align-items: center;
   gap: 8px;
-  border: 0;
+  border: 1px solid var(--color-border);
   border-bottom: 1px solid var(--color-border);
-  border-left: 3px solid transparent;
   padding: 6px 8px;
-  background: transparent;
-  border-radius: 0;
+  margin-bottom: 4px;
+  background: var(--color-surface);
+  border-radius: var(--radius-control);
 }
 .issue-item:last-child {
+  margin-bottom: 0;
   border-bottom: 0;
 }
-.hard-item {
-  border-left-color: var(--color-warning);
-}
-.soft-item {
-  border-left-color: var(--color-info);
-}
+.hard-item { border-color: var(--color-warning); background: var(--color-warning-soft); }
+.soft-item { border-color: var(--color-border); background: var(--color-surface); }
 .issue-content {
   cursor: pointer;
   display: flex;
@@ -194,7 +188,7 @@ function collapseIssues(): void {
 }
 .toggle-btn {
   font-size: 12.5px;
-  color: var(--color-primary, #2563eb);
+  color: var(--color-primary);
   background: transparent;
   border: none;
   cursor: pointer;
@@ -207,7 +201,7 @@ function collapseIssues(): void {
   transition: background-color 0.15s ease, color 0.15s ease;
 }
 .toggle-btn:hover {
-  background: rgba(37, 99, 235, 0.08);
+  background: rgba(36, 87, 168, 0.08);
 }
 .toggle-btn:focus-visible {
   outline: 2px solid var(--color-primary);

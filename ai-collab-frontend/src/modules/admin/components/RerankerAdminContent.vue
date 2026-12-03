@@ -3,7 +3,6 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   CircleCheck,
-  CircleClose,
   Promotion,
   Refresh,
   RefreshLeft,
@@ -17,8 +16,10 @@ import {
   type CapabilityTestResponse,
 } from '../../../api/admin-capability-api'
 import { showApiError } from '../../../api/api-result'
+import EmptyState from '../../../shared/EmptyState.vue'
 
 const loading = ref(false)
+const loadFailed = ref(false)
 const busyKey = ref('')
 const profiles = ref<CapabilityProfileView[]>([])
 const assignments = ref<CapabilityAssignmentView[]>([])
@@ -75,6 +76,28 @@ function statusType(status: CapabilityProfileStatus): 'info' | 'warning' | 'succ
   return 'info'
 }
 
+const protocolLabels: Record<string, string> = {
+  LLAMACPP_RERANK: 'llama.cpp 重排',
+  OPENAI_COMPATIBLE: 'OpenAI 兼容',
+  COHERE: 'Cohere 重排',
+  JINA: 'Jina 重排',
+}
+
+const sourceLabels: Record<string, string> = {
+  LOCAL_FILE: '本地模型文件',
+  PROVIDER_DOCUMENT: '服务商元数据',
+  ADMIN_VERIFIED: '管理员核实',
+  UNVERIFIED: '待核实',
+}
+
+function protocolLabel(protocol: string): string {
+  return protocolLabels[protocol] ?? '自定义协议'
+}
+
+function sourceLabel(source: string): string {
+  return sourceLabels[source] ?? '来源未知'
+}
+
 function settingsSummary(profile: CapabilityProfileView): string {
   const settings = profile.settings || {}
   const values = Object.entries(settings)
@@ -85,6 +108,7 @@ function settingsSummary(profile: CapabilityProfileView): string {
 
 async function load(): Promise<void> {
   loading.value = true
+  loadFailed.value = false
   try {
     const [profileRes, assignmentRes] = await Promise.all([
       adminCapabilityApi.listProfiles(),
@@ -96,6 +120,7 @@ async function load(): Promise<void> {
       selectedProfileId.value = publishedProfiles.value[0]!.id
     }
   } catch (error) {
+    loadFailed.value = true
     showApiError(error, 'Reranker 管理数据加载')
   } finally {
     loading.value = false
@@ -138,17 +163,17 @@ async function runTest(): Promise<void> {
 async function publishProfile(profile: CapabilityProfileView): Promise<void> {
   try {
     await ElMessageBox.confirm(
-      `发布「${profile.modelDisplayName}」的 RERANK 能力后，可用于全局或项目用途绑定。`,
-      '发布 Reranker 能力',
+      `发布「${profile.modelDisplayName}」的重排能力后，可用于全局或项目用途绑定。`,
+      '发布重排能力',
       { confirmButtonText: '确认发布', cancelButtonText: '取消', type: 'warning' },
     )
     busyKey.value = `${profile.id}:publish`
-    await adminCapabilityApi.publish(profile.id, '管理员从 Reranker 管理页发布')
-    ElMessage.success('Reranker 能力已发布')
+    await adminCapabilityApi.publish(profile.id, '管理员从重排管理页发布')
+    ElMessage.success('重排能力已发布')
     await load()
   } catch (error) {
     if (error === 'cancel' || error === 'close') return
-    showApiError(error, '发布 Reranker 能力')
+    showApiError(error, '发布重排能力')
   } finally {
     busyKey.value = ''
   }
@@ -158,16 +183,16 @@ async function rollbackProfile(profile: CapabilityProfileView): Promise<void> {
   try {
     await ElMessageBox.confirm(
       `确认回滚「${profile.modelDisplayName}」的已发布能力吗？`,
-      '回滚 Reranker 能力',
+      '回滚重排能力',
       { confirmButtonText: '确认回滚', cancelButtonText: '取消', type: 'warning' },
     )
     busyKey.value = `${profile.id}:rollback`
-    await adminCapabilityApi.rollback(profile.id, '管理员从 Reranker 管理页回滚')
-    ElMessage.success('Reranker 能力已回滚')
+    await adminCapabilityApi.rollback(profile.id, '管理员从重排管理页回滚')
+    ElMessage.success('重排能力已回滚')
     await load()
   } catch (error) {
     if (error === 'cancel' || error === 'close') return
-    showApiError(error, '回滚 Reranker 能力')
+    showApiError(error, '回滚重排能力')
   } finally {
     busyKey.value = ''
   }
@@ -176,17 +201,17 @@ async function rollbackProfile(profile: CapabilityProfileView): Promise<void> {
 async function disableProfile(profile: CapabilityProfileView): Promise<void> {
   try {
     await ElMessageBox.confirm(
-      `确认停用「${profile.modelDisplayName}」的 RERANK 能力吗？已绑定的用途将回退。`,
-      '停用 Reranker 能力',
+      `确认停用「${profile.modelDisplayName}」的重排能力吗？已绑定的用途将回退。`,
+      '停用重排能力',
       { confirmButtonText: '确认停用', cancelButtonText: '取消', type: 'warning' },
     )
     busyKey.value = `${profile.id}:disable`
-    await adminCapabilityApi.disable(profile.id, '管理员从 Reranker 管理页停用')
-    ElMessage.success('Reranker 能力已停用')
+    await adminCapabilityApi.disable(profile.id, '管理员从重排管理页停用')
+    ElMessage.success('重排能力已停用')
     await load()
   } catch (error) {
     if (error === 'cancel' || error === 'close') return
-    showApiError(error, '停用 Reranker 能力')
+    showApiError(error, '停用重排能力')
   } finally {
     busyKey.value = ''
   }
@@ -194,16 +219,16 @@ async function disableProfile(profile: CapabilityProfileView): Promise<void> {
 
 async function bindGlobal(): Promise<void> {
   if (!selectedProfileId.value) {
-    ElMessage.warning('请选择已发布的 Reranker 能力')
+    ElMessage.warning('请选择已发布的重排能力')
     return
   }
   try {
     busyKey.value = 'assignment:bind'
-    await adminCapabilityApi.bindGlobal(selectedProfileId.value, '管理员从 Reranker 管理页绑定')
-    ElMessage.success('全局 RERANK 用途已绑定')
+    await adminCapabilityApi.bindGlobal(selectedProfileId.value, '管理员从重排管理页绑定')
+    ElMessage.success('全局知识检索重排已绑定')
     await load()
   } catch (error) {
-    showApiError(error, '绑定全局 RERANK 用途')
+    showApiError(error, '绑定全局重排用途')
   } finally {
     busyKey.value = ''
   }
@@ -214,17 +239,17 @@ async function removeAssignment(): Promise<void> {
   if (!assignment) return
   try {
     await ElMessageBox.confirm(
-      '确认解绑全局 RERANK 用途吗？系统将不再使用当前 Reranker 能力。',
-      '解绑全局 RERANK',
+      '确认解绑全局重排用途吗？系统将不再使用当前重排能力。',
+      '解绑全局重排',
       { confirmButtonText: '确认解绑', cancelButtonText: '取消', type: 'warning' },
     )
     busyKey.value = 'assignment:remove'
     await adminCapabilityApi.deleteAssignment(assignment.id)
-    ElMessage.success('全局 RERANK 用途已解绑')
+    ElMessage.success('全局重排用途已解绑')
     await load()
   } catch (error) {
     if (error === 'cancel' || error === 'close') return
-    showApiError(error, '解绑全局 RERANK 用途')
+    showApiError(error, '解绑全局重排用途')
   } finally {
     busyKey.value = ''
   }
@@ -235,17 +260,24 @@ onMounted(load)
 
 <template>
   <div v-loading="loading" class="reranker-admin">
+    <div v-if="loadFailed" class="inline-notice inline-notice--error" role="alert">
+      <div>
+        <strong>重排能力加载失败</strong>
+        <span>当前状态未知，请重试。</span>
+      </div>
+      <el-button size="small" @click="load">重试</el-button>
+    </div>
     <div class="toolbar">
       <div>
-        <h2>Reranker 能力管理</h2>
-        <p>只管理能力档案与用途绑定；检索重排由 Java 侧执行（启发式，或开启 configured-rerank 后使用已绑定的重排模型）。</p>
+        <h2>重排能力</h2>
+        <p>管理重排档案与全局用途绑定；未绑定或停用时回退到内置启发式排序。</p>
       </div>
       <el-button :icon="Refresh" @click="load">刷新</el-button>
     </div>
 
     <section class="summary-grid">
       <div class="summary-card">
-        <span>RERANK 档案</span>
+        <span>重排档案</span>
         <strong>{{ rerankProfiles.length }}</strong>
       </div>
       <div class="summary-card">
@@ -261,7 +293,7 @@ onMounted(load)
     <el-card class="assignment-card" shadow="never">
       <template #header>
         <div class="card-head">
-          <strong>全局 KNOWLEDGE_RERANK 用途</strong>
+          <strong>全局知识检索重排</strong>
           <el-tag v-if="boundProfile" type="success" size="small">{{
             boundProfile.modelDisplayName
           }}</el-tag>
@@ -275,7 +307,7 @@ onMounted(load)
           </div>
           <small>
             档案版本 v{{ globalAssignment.profileVersion }} · 状态
-            {{ globalAssignment.profileStatus || '未知' }} · 更新
+            {{ statusLabels[globalAssignment.profileStatus as CapabilityProfileStatus] || '未知' }} · 更新
             {{ new Date(globalAssignment.updatedAt).toLocaleString() }}
           </small>
         </div>
@@ -289,17 +321,17 @@ onMounted(load)
         </el-button>
       </div>
       <div v-else class="assignment-empty">
-        <span>尚未绑定全局 Reranker。发布能力后可在此启用。</span>
+        <span>尚未绑定全局重排。发布能力后可在此启用。</span>
         <div class="bind-row">
           <el-select
             v-model="selectedProfileId"
-            placeholder="选择已发布的 RERANK 档案"
+            placeholder="选择已发布的重排档案"
             style="width: 300px"
           >
             <el-option
               v-for="profile in publishedProfiles"
               :key="profile.id"
-              :label="`${profile.modelDisplayName} · ${profile.protocol}`"
+              :label="`${profile.modelDisplayName} · ${protocolLabel(profile.protocol)}`"
               :value="profile.id"
             />
           </el-select>
@@ -315,11 +347,11 @@ onMounted(load)
       </div>
     </el-card>
 
-    <div v-if="rerankProfiles.length === 0" class="empty-box">
-      <el-icon><CircleClose /></el-icon>
-      <p>暂无 RERANK 能力档案</p>
-      <small>请先在 AI 供应商配置中创建 Reranker Provider 与能力档案。</small>
-    </div>
+    <EmptyState
+      v-if="rerankProfiles.length === 0"
+      title="暂无重排能力档案"
+      description="请先在供应商配置中创建本地重排模型与能力档案，测试通过后即可发布。"
+    />
 
     <div v-else class="profile-list">
       <el-card
@@ -345,12 +377,12 @@ onMounted(load)
               </el-tag>
             </div>
             <div class="profile-sub">
-              {{ profile.providerName }} · {{ profile.modelKey }} · {{ profile.protocol }} · v{{
+              {{ profile.providerName }} · {{ profile.modelKey }} · {{ protocolLabel(profile.protocol) }} · v{{
                 profile.version
               }}
             </div>
           </div>
-          <el-tag type="info" size="small" effect="plain">{{ profile.source }}</el-tag>
+          <el-tag type="info" size="small" effect="plain">{{ sourceLabel(profile.source) }}</el-tag>
         </div>
 
         <div class="settings-line">
@@ -402,10 +434,10 @@ onMounted(load)
       </el-card>
     </div>
 
-    <el-dialog v-model="testVisible" title="Reranker 能力测试" width="640px" destroy-on-close>
+    <el-dialog v-model="testVisible" title="重排能力测试" width="640px" destroy-on-close>
       <div v-if="testProfile" class="test-profile">
         <strong>{{ testProfile.modelDisplayName }}</strong>
-        <span>{{ testProfile.protocol }} · {{ testProfile.providerName }}</span>
+        <span>{{ protocolLabel(testProfile.protocol) }} · {{ testProfile.providerName }}</span>
       </div>
       <el-form label-position="top">
         <el-form-item label="查询">
@@ -437,7 +469,7 @@ onMounted(load)
           <el-tag :type="testResult.outcome === 'PASS' ? 'success' : 'warning'">{{
             testResult.outcome
           }}</el-tag>
-          <span>总耗时 {{ testResult.totalMs }}ms · overhead {{ testResult.overheadMs }}ms</span>
+          <span>总耗时 {{ testResult.totalMs }}ms · 额外开销 {{ testResult.overheadMs }}ms</span>
         </div>
         <div class="score-list">
           <div
@@ -476,12 +508,12 @@ onMounted(load)
 .toolbar h2 {
   margin: 0 0 4px;
   font-size: 18px;
-  color: #111827;
+  color: var(--color-text);
 }
 .toolbar p {
   margin: 0;
   font-size: 12px;
-  color: #6b7280;
+  color: var(--color-text-secondary);
 }
 .summary-grid {
   display: grid;
@@ -490,8 +522,8 @@ onMounted(load)
   margin-bottom: 16px;
 }
 .summary-card {
-  background: #ffffff;
-  border: 1px solid var(--el-border-color-lighter, #e5e7eb);
+  background: var(--color-surface-raised);
+  border: 1px solid var(--el-border-color-lighter, var(--color-border));
   border-radius: 10px;
   padding: 14px 16px;
   display: flex;
@@ -500,16 +532,16 @@ onMounted(load)
 }
 .summary-card span {
   font-size: 12px;
-  color: #6b7280;
+  color: var(--color-text-secondary);
 }
 .summary-card strong {
   font-size: 20px;
-  color: #111827;
+  color: var(--color-text);
 }
 .assignment-card,
 .profile-card {
   border-radius: 12px;
-  border: 1px solid var(--el-border-color-lighter, #e5e7eb);
+  border: 1px solid var(--el-border-color-lighter, var(--color-border));
 }
 .assignment-card {
   margin-bottom: 16px;
@@ -535,11 +567,11 @@ onMounted(load)
 }
 .assignment-name {
   font-weight: 600;
-  color: #1f2937;
+  color: var(--color-text);
 }
 .assignment-row small,
 .assignment-empty {
-  color: #6b7280;
+  color: var(--color-text-secondary);
   font-size: 12px;
 }
 .assignment-empty {
@@ -554,22 +586,30 @@ onMounted(load)
   gap: 10px;
   flex-wrap: wrap;
 }
-.empty-box {
-  background: #ffffff;
-  border: 1px dashed #d1d5db;
-  border-radius: 12px;
-  padding: 40px 20px;
-  text-align: center;
-  color: #6b7280;
+.inline-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-surface);
+  background: var(--color-surface);
+  font-size: 12px;
 }
-.empty-box .el-icon {
-  font-size: 34px;
-  color: #9ca3af;
+.inline-notice--error {
+  border-color: var(--color-danger-border);
+  background: var(--color-danger-soft);
 }
-.empty-box p {
-  margin: 8px 0 2px;
-  color: #374151;
-  font-weight: 600;
+.inline-notice strong {
+  display: block;
+  color: var(--color-text);
+}
+.inline-notice span {
+  display: block;
+  margin-top: 2px;
+  color: var(--color-text-secondary);
 }
 .profile-list {
   display: flex;
@@ -581,11 +621,11 @@ onMounted(load)
 }
 .profile-title-row strong {
   font-size: 16px;
-  color: #111827;
+  color: var(--color-text);
 }
 .profile-sub {
   font-size: 12px;
-  color: #6b7280;
+  color: var(--color-text-secondary);
   margin-top: 4px;
 }
 .settings-line {
@@ -596,12 +636,12 @@ onMounted(load)
 }
 .settings-line span {
   font-size: 11px;
-  color: #6b7280;
+  color: var(--color-text-secondary);
 }
 .settings-line code {
   font-size: 12px;
-  color: #374151;
-  background: #f3f4f6;
+  color: var(--color-text-secondary);
+  background: var(--color-surface-raised);
   padding: 6px 8px;
   border-radius: 6px;
   overflow-wrap: anywhere;
@@ -614,11 +654,11 @@ onMounted(load)
   flex-direction: column;
   gap: 2px;
   margin-bottom: 12px;
-  color: #374151;
+  color: var(--color-text-secondary);
 }
 .test-profile span {
   font-size: 12px;
-  color: #6b7280;
+  color: var(--color-text-secondary);
 }
 .doc-list {
   display: flex;
@@ -632,7 +672,7 @@ onMounted(load)
   align-items: flex-start;
 }
 .test-result {
-  border-top: 1px solid #f3f4f6;
+  border-top: 1px solid var(--color-surface-raised);
   padding-top: 12px;
   display: flex;
   flex-direction: column;
@@ -640,7 +680,7 @@ onMounted(load)
 }
 .result-head {
   justify-content: space-between;
-  color: #4b5563;
+  color: var(--color-text-secondary);
   font-size: 12px;
 }
 .score-list {
@@ -651,11 +691,11 @@ onMounted(load)
 .score-row {
   display: flex;
   justify-content: space-between;
-  background: #f9fafb;
+  background: var(--color-surface-raised);
   border-radius: 6px;
   padding: 6px 10px;
   font-size: 12px;
-  color: #374151;
+  color: var(--color-text-secondary);
 }
 
 @media (max-width: 768px) {

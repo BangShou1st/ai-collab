@@ -5,6 +5,7 @@ import { ElMessage } from 'element-plus'
 import { showApiError } from '../../api/api-result'
 import { notificationLabel } from '../../shared/display-labels'
 import PageHeader from '../../shared/PageHeader.vue'
+import EmptyState from '../../shared/EmptyState.vue'
 import { notificationApi } from './notification-api'
 import { notificationTaskRoute } from './notification-task-route'
 import type { Notification } from './types'
@@ -104,15 +105,20 @@ onMounted(() => load())
 <template>
   <main class="workspace-page">
     <PageHeader
-      eyebrow="协作"
       title="通知中心"
+      description="查看协作通知，并处理尚未阅读的消息。"
     >
       <template #actions>
         <el-button :disabled="busy" @click="markAllAsRead">全部已读</el-button>
       </template>
     </PageHeader>
     <section v-loading="loading" class="notification-list">
-      <el-empty v-if="!loading && notifications.length === 0" description="暂无通知" :image-size="64" />
+      <EmptyState
+        v-if="!loading && notifications.length === 0"
+        compact
+        title="暂无通知"
+        description="任务分配、文档处理与项目动态会在这里提醒你。"
+      />
       <div
         v-for="notification in notifications"
         :key="notification.id"
@@ -150,21 +156,33 @@ onMounted(() => load())
 
 <style scoped>
 .notification-list {
-  padding: 0 24px;
+  display: grid;
+  gap: 8px;
 }
 
 .notification-item {
   overflow-wrap: anywhere;
-  padding: 16px;
-  margin-bottom: 8px;
+  padding: 14px 16px;
   border: 1px solid var(--color-border);
-  border-radius: 8px;
-  transition: all 0.2s;
+  border-radius: var(--radius-surface);
+  background: var(--color-surface);
+  transition: border-color 160ms ease, background-color 160ms ease;
 }
 
 .notification-item.unread {
-  background-color: var(--color-primary-soft);
-  border-color: #b3d8ff;
+  border-color: var(--color-border-strong);
+  background: var(--color-surface-raised);
+}
+
+.notification-item.unread .notification-title::before {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 7px;
+  border-radius: 50%;
+  background: var(--color-primary);
+  vertical-align: 1px;
 }
 
 .notification-header {
@@ -209,6 +227,12 @@ onMounted(() => load())
 
 .load-more {
   width: 100%;
-  margin-top: 16px;
+  margin-top: 8px;
+}
+
+@media (max-width: 640px) {
+  .notification-item {
+    padding: 12px;
+  }
 }
 </style>

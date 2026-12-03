@@ -5,7 +5,6 @@ import org.redisson.api.RedissonClient;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
@@ -22,10 +21,8 @@ import java.util.concurrent.TimeUnit;
  * 即不等待、看门狗续期。即使锁丢失（看门狗失联、Redis 故障切换），每条推进都是带 version 的条件更新，
  * 同一任务也只会被推进一次。</p>
  *
- * <p>只在 {@code memory.job.enabled=true} 时装配；关闭时既不扫描也不会建 Redisson 连接。</p>
  */
 @Component
-@ConditionalOnExpression("${memory.job.enabled:false} || ${knowledge.index.jobs-enabled:false}")
 public class AiTaskCompensationJob {
 
     public static final String LOCK_KEY = "aicollab:lock:ai-task-compensation";

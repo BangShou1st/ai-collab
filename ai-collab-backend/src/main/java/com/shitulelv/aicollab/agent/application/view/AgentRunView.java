@@ -52,7 +52,14 @@ public record AgentRunView(
          */
         boolean combinedBudgetSemantics,
         OffsetDateTime createdAt,
-        OffsetDateTime updatedAt) {
+        OffsetDateTime updatedAt,
+        long cachedInputTokens,
+        Integer contextTokensUsed,
+        Integer contextWindowTokens,
+        int compactionCount,
+        String activeSkillCode,
+        String injectedMemoryIdsJson,
+        String focusedDocumentIdsJson) {
 
     /** 本运行是否执行累计 token 上限（只有 v1 执行；v2 只统计）。 */
     public boolean enforcesCumulativeTokenLimits() {
@@ -82,6 +89,29 @@ public record AgentRunView(
                 stepsUsed, toolCallsUsed, childrenUsed, inputTokensUsed, outputTokensUsed,
                 inputTokensActual, outputTokensActual, tokenUsageEstimated, scheduled,
                 correctionAttempted, retryCount, errorCode, planJson, pageContextJson,
-                skillCode, version, AgentResourcePolicy.V1, false, createdAt, updatedAt);
+                skillCode, version, AgentResourcePolicy.V1, false, createdAt, updatedAt,
+                0L, null, null, 0, null, "[]", "[]");
+    }
+
+    /** 兼容 P4 规范构造器：Harness 新增诊断字段从默认值开始。 */
+    public AgentRunView(
+            UUID id, UUID sessionId, UUID projectId, UUID requesterId, UUID parentRunId,
+            String role, int depth, String goal, AgentRunStatus status,
+            int maxSteps, int maxToolCalls, int maxChildren,
+            Integer maxInputTokens, Integer maxOutputTokens,
+            int stepsUsed, int toolCallsUsed, int childrenUsed,
+            int inputTokensUsed, int outputTokensUsed,
+            long inputTokensActual, long outputTokensActual,
+            boolean tokenUsageEstimated, boolean scheduled, boolean correctionAttempted,
+            int retryCount, String errorCode, String planJson, String pageContextJson,
+            String skillCode, int version, int contextPolicyVersion,
+            boolean combinedBudgetSemantics, OffsetDateTime createdAt, OffsetDateTime updatedAt) {
+        this(id, sessionId, projectId, requesterId, parentRunId, role, depth, goal, status,
+                maxSteps, maxToolCalls, maxChildren, maxInputTokens, maxOutputTokens,
+                stepsUsed, toolCallsUsed, childrenUsed, inputTokensUsed, outputTokensUsed,
+                inputTokensActual, outputTokensActual, tokenUsageEstimated, scheduled,
+                correctionAttempted, retryCount, errorCode, planJson, pageContextJson,
+                skillCode, version, contextPolicyVersion, combinedBudgetSemantics,
+                createdAt, updatedAt, 0L, null, null, 0, null, "[]", "[]");
     }
 }

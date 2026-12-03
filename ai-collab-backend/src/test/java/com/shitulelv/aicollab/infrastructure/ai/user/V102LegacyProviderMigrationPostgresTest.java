@@ -76,8 +76,10 @@ class V102LegacyProviderMigrationPostgresTest {
                 UUID.randomUUID(), user, "Custom after V102",
                 personal.providerType(), "https://api.example.com", "/v1/chat/completions",
                 "encrypted-key", "custom-model", true, 0.2, 1200,
-                EnumSet.of(ModelCapability.CHAT), false, OffsetDateTime.now(), OffsetDateTime.now(), false));
+                EnumSet.of(ModelCapability.CHAT), false, OffsetDateTime.now(), OffsetDateTime.now(),
+                false, 0, 128_000));
         assertThat(saved.shared()).isFalse();
+        assertThat(saved.contextWindowTokens()).isEqualTo(128_000);
 
         UUID shared = UUID.randomUUID();
         jdbc.update("""
@@ -96,6 +98,7 @@ class V102LegacyProviderMigrationPostgresTest {
         assertThat(runtime.id()).isEqualTo(shared);
         assertThat(runtime.shared()).isTrue();
         assertThat(runtime.enabled()).isTrue();
+        assertThat(runtime.contextWindowTokens()).isNull();
     }
 
     private static UUID provider(JdbcTemplate jdbc, UUID user, String name, String legacyCode) {

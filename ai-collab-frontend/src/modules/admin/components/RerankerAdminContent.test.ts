@@ -128,7 +128,7 @@ describe('RerankerAdminContent', () => {
 
     expect(adminCapabilityApi.publish).toHaveBeenCalledWith(
       'profile-rerank',
-      '管理员从 Reranker 管理页发布',
+      '管理员从重排管理页发布',
     )
   })
 })

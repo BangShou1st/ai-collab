@@ -4,6 +4,7 @@ import { useRoute } from 'vue-router'
 import { authApi } from '../../api/auth-api'
 import { normalizeApiError } from '../../api/api-result'
 import AuthLayout from './components/AuthLayout.vue'
+import AuthNotice from './components/AuthNotice.vue'
 import './auth-card.css'
 
 type ViewState = 'form' | 'success' | 'invalid'
@@ -55,9 +56,6 @@ async function submit(): Promise<void> {
     <el-card class="auth-card auth-form-card" shadow="always">
       <template #header>
         <div class="card-header-block">
-          <p class="eyebrow card-eyebrow">
-            <span>SECURITY RECOVERY</span>
-          </p>
           <h1 class="card-title">重置密码</h1>
           <p class="subtitle card-subtitle">请为账号设置至少 8 位的新登录密码</p>
         </div>
@@ -65,12 +63,10 @@ async function submit(): Promise<void> {
 
       <!-- 链接无效或过期状态 -->
       <template v-if="view === 'invalid'">
-        <el-alert
+        <AuthNotice
+          tone="danger"
           title="重置链接无效或已过期"
           description="该链接可能已被使用或超过 30 分钟安全有效期。请重新申请密码重置。"
-          type="error"
-          :closable="false"
-          show-icon
         />
         <div class="actions auth-actions-group">
           <router-link to="/forgot-password">
@@ -84,12 +80,10 @@ async function submit(): Promise<void> {
 
       <!-- 重置成功状态 -->
       <template v-else-if="view === 'success'">
-        <el-alert
+        <AuthNotice
+          tone="success"
           title="密码已重置"
           description="密码重置成功！为保护账号安全，所有设备的登录会话已退出。请使用新密码重新登录。"
-          type="success"
-          :closable="false"
-          show-icon
         />
         <div class="actions auth-actions-group">
           <router-link to="/login">
@@ -121,19 +115,15 @@ async function submit(): Promise<void> {
           />
         </el-form-item>
 
-        <el-alert
+        <AuthNotice
           v-if="validationMessage"
+          tone="warning"
           :title="validationMessage"
-          type="warning"
-          :closable="false"
-          show-icon
         />
-        <el-alert
+        <AuthNotice
           v-if="errorMessage"
+          tone="danger"
           :title="errorMessage"
-          type="error"
-          :closable="false"
-          show-icon
         />
 
         <el-button

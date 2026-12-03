@@ -5,6 +5,11 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.shitulelv.aicollab.agent.application.runtime.AgentRunEventRedisPublisher;
 import com.shitulelv.aicollab.agent.domain.model.AgentEventType;
 import com.shitulelv.aicollab.agent.infrastructure.repository.AgentEventRepository;
+import com.shitulelv.aicollab.collaboration.application.port.ProjectEventDraft;
+import com.shitulelv.aicollab.collaboration.application.service.ProjectEventPublicationService;
+import com.shitulelv.aicollab.collaboration.domain.model.ProjectEventType;
+import com.shitulelv.aicollab.common.exception.BusinessException;
+import com.shitulelv.aicollab.common.exception.ErrorCode;
 import io.micrometer.core.instrument.MeterRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -12,6 +17,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -45,6 +51,8 @@ public class AgentRunFinishService {
     private final AgentRunEventRedisPublisher redisPublisher;
     private final ObjectMapper json;
     private final MeterRegistry meters;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ProjectEventPublicationService projectEvents;
 
     public AgentRunFinishService(JdbcTemplate jdbc, AgentEventRepository events,
             AgentRunEventRedisPublisher redisPublisher, ObjectMapper json, MeterRegistry meters) {
@@ -63,13 +71,44 @@ public class AgentRunFinishService {
     public Optional<UUID> finishSuccess(UUID projectId, UUID runId, long epoch, String workerId,
             String finalMessage, JsonNode citations, Integer stepsUsed,
             Long inputTokens, Long outputTokens, String modelProvider, String modelName) {
+        return finishSuccess(projectId, runId, epoch, workerId, finalMessage, citations,
+                stepsUsed, inputTokens, outputTokens, 0L, modelProvider, modelName,
+                null, null, null, null);
+    }
+
+    @Transactional
+    public Optional<UUID> finishSuccess(UUID projectId, UUID runId, long epoch, String workerId,
+            String finalMessage, JsonNode citations, Integer stepsUsed,
+            Long inputTokens, Long outputTokens, Long cachedTokens,
+            String modelProvider, String modelName, Integer contextTokensUsed,
+            Integer contextWindowTokens, Integer compactionCount, String compactionSummary) {
+        return finishSuccess(projectId, runId, epoch, workerId, finalMessage, citations,
+                stepsUsed, 0, inputTokens, outputTokens, cachedTokens, modelProvider,
+                modelName, contextTokensUsed, contextWindowTokens, compactionCount,
+                compactionSummary);
+    }
+
+    /**
+     * Worker 上报的 toolCallsUsed 是本 run 的完整已执行工具数（含 Python 进程内检索）。
+     * Java 已对回调工具逐次记账，这里取两者较大值，既补齐本地工具又不重复累计远程工具。
+     */
+    @Transactional
+    public Optional<UUID> finishSuccess(UUID projectId, UUID runId, long epoch, String workerId,
+            String finalMessage, JsonNode citations, Integer stepsUsed, Integer toolCallsUsed,
+            Long inputTokens, Long outputTokens, Long cachedTokens,
+            String modelProvider, String modelName, Integer contextTokensUsed,
+            Integer contextWindowTokens, Integer compactionCount, String compactionSummary) {
         // 1. 终态 CAS：终态与配额回填一次完成；0 行 = 旧 epoch / 已终态 / 非 RUNNING。
         int updated = jdbc.update("""
                 UPDATE agent_run SET status='SUCCEEDED',
                     steps_used=LEAST(max_steps, steps_used + ?),
-                    tool_calls_used=LEAST(max_tool_calls, tool_calls_used + ?),
+                    tool_calls_used=LEAST(max_tool_calls, GREATEST(tool_calls_used, COALESCE(?, 0))),
                     input_tokens_used=LEAST(max_input_tokens, input_tokens_used + COALESCE(?, 0)),
                     output_tokens_used=LEAST(max_output_tokens, output_tokens_used + COALESCE(?, 0)),
+                    cached_input_tokens=cached_input_tokens + COALESCE(?, 0),
+                    context_tokens_used=COALESCE(?, context_tokens_used),
+                    context_window_tokens=COALESCE(?, context_window_tokens),
+                    compaction_count=GREATEST(compaction_count, COALESCE(?, 0)),
                     model_provider=COALESCE(?, model_provider),
                     model_name=COALESCE(?, model_name),
                     finished_at=now(), lease_owner=NULL, lease_expires_at=NULL,
@@ -77,17 +116,38 @@ public class AgentRunFinishService {
                 WHERE project_id=? AND id=? AND status='RUNNING' AND claim_version=? AND lease_owner=?
                     AND NOT EXISTS (SELECT 1 FROM agent_tool_invocation
                                     WHERE run_id=? AND status='PENDING')
-                """, stepsUsed == null ? 0 : Math.max(0, stepsUsed), 0,
-                inputTokens, outputTokens, modelProvider, modelName,
+                """, stepsUsed == null ? 0 : Math.max(0, stepsUsed),
+                toolCallsUsed == null ? 0 : Math.max(0, toolCallsUsed),
+                inputTokens, outputTokens, cachedTokens == null ? 0L : Math.max(0L, cachedTokens),
+                contextTokensUsed, contextWindowTokens,
+                compactionCount == null ? 0 : Math.max(0, compactionCount),
+                modelProvider, modelName,
                 projectId, runId, epoch, workerId, runId);
         if (updated == 0) {
             return Optional.empty();
         }
         Map<String, Object> run = jdbc.queryForMap(
-                "SELECT session_id, depth FROM agent_run WHERE project_id=? AND id=?",
+                "SELECT session_id, requester_id, depth FROM agent_run WHERE project_id=? AND id=?",
                 projectId, runId);
         UUID sessionId = UUID.fromString(run.get("session_id").toString());
+        UUID requesterId = UUID.fromString(run.get("requester_id").toString());
         boolean childRun = ((Number) run.get("depth")).intValue() > 0;
+        int recordedCompactions = compactionCount == null ? 0 : Math.max(0, compactionCount);
+        boolean compacted = recordedCompactions > 0
+                && compactionSummary != null && !compactionSummary.isBlank();
+
+        jdbc.update("""
+                UPDATE agent_session SET
+                  aggregate_tokens_used=agent_capped_add(aggregate_tokens_used,
+                    max_aggregate_tokens, ?),
+                  compaction_summary=CASE WHEN ? THEN ? ELSE compaction_summary END,
+                  compaction_count=compaction_count + ?,
+                  compacted_at=CASE WHEN ? THEN now() ELSE compacted_at END,
+                  updated_at=now(), version=version+1
+                WHERE id=?
+                """, Math.max(0L, (inputTokens == null ? 0 : inputTokens))
+                        + Math.max(0L, (outputTokens == null ? 0 : outputTokens)),
+                compacted, compactionSummary, recordedCompactions, compacted, sessionId);
 
         // 2. 引用复核（READY/未封锁/连接器授权/身份逐项匹配），不匹配丢弃并计数。
         List<Map<String, Object>> verified = verifyCitations(projectId, citations);
@@ -128,6 +188,23 @@ public class AgentRunFinishService {
                 WHERE project_id=? AND id=? AND pending_resume IS NOT NULL
                 """, projectId, runId);
         redisPublisher.expireOnFinish(runId);
+
+        if (!childRun && projectEvents != null) {
+            try {
+                projectEvents.publish(new ProjectEventDraft(projectId, requesterId,
+                                ProjectEventType.AGENT_RUN_COMPLETED,
+                                "AGENT_RUN", runId,
+                                "Agent 完成了一次项目协作",
+                                Map.of("sessionId", sessionId.toString(),
+                                        "stepsUsed", stepsUsed == null ? 0 : stepsUsed)),
+                        () -> { });
+            } catch (BusinessException unavailable) {
+                if (unavailable.getErrorCode() != ErrorCode.PROJECT_EVENT_PUBLISH_UNAVAILABLE) {
+                    throw unavailable;
+                }
+                log.warn("项目事件 MQ 不可用，Agent 最终答案已落库，完成事件降级: runId={}", runId);
+            }
+        }
         return Optional.of(sessionId);
     }
 
@@ -186,7 +263,7 @@ public class AgentRunFinishService {
             Object heading = row.get("heading");
             view.put("heading", heading == null ? null : heading.toString());
             Object pageNumber = row.get("page_number");
-            view.put("pageNumber", pageNumber == null ? null : ((Number) pageNumber).intValue());
+            view.put("pageNumber", parsePageNumber(pageNumber));
             view.put("quote", truncate(item.path("quote").asText(null), 1000));
             view.put("similarity", item.hasNonNull("similarity")
                     && item.path("similarity").isNumber() ? item.path("similarity").asDouble() : 0.0);
@@ -196,6 +273,18 @@ public class AgentRunFinishService {
             verified.add(view);
         }
         return verified;
+    }
+
+    /** PostgreSQL JSON text extraction returns text even when the stored JSON value is numeric. */
+    private static Integer parsePageNumber(Object rawValue) {
+        if (rawValue == null) {
+            return null;
+        }
+        try {
+            return new BigDecimal(rawValue.toString()).intValueExact();
+        } catch (NumberFormatException | ArithmeticException invalidPageNumber) {
+            return null;
+        }
     }
 
     private void countRejected() {

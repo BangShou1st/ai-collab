@@ -41,7 +41,8 @@ public class UserAiProviderRepository {
                     rs.getObject("created_at", OffsetDateTime.class),
                     rs.getObject("updated_at", OffsetDateTime.class),
                     rs.getBoolean("shared"),
-                    rs.getLong("capability_config_version"));
+                    rs.getLong("capability_config_version"),
+                    rs.getObject("context_window_tokens", Integer.class));
         } catch (SQLException exception) {
             throw new IllegalStateException("Unable to map user AI provider", exception);
         }
@@ -49,6 +50,7 @@ public class UserAiProviderRepository {
     private static final String COLUMNS = """
             id, user_id, name, provider_type, base_url, api_path, encrypted_api_key,
             model_name, enabled, temperature, max_output_tokens, capabilities,
+            context_window_tokens,
             is_default, created_at, updated_at, FALSE AS shared, capability_config_version""";
 
     private final JdbcTemplate jdbc;
@@ -65,6 +67,7 @@ public class UserAiProviderRepository {
                 OR user_ai_provider.model_name IS DISTINCT FROM EXCLUDED.model_name
                 OR user_ai_provider.temperature IS DISTINCT FROM EXCLUDED.temperature
                 OR user_ai_provider.max_output_tokens IS DISTINCT FROM EXCLUDED.max_output_tokens
+                OR user_ai_provider.context_window_tokens IS DISTINCT FROM EXCLUDED.context_window_tokens
             """;
 
     public UserAiProviderRepository(JdbcTemplate jdbc) {
@@ -84,6 +87,24 @@ public class UserAiProviderRepository {
     public Optional<UserAiProvider> findByIdAndUserId(UUID id, UUID userId) {
         return jdbc.query("SELECT " + COLUMNS + " FROM user_ai_provider WHERE id = ? AND user_id = ?",
                 MAPPER, id, userId).stream().findFirst();
+    }
+
+    public Optional<UserAiProvider> findByNameAndUserId(String name, UUID userId) {
+        return jdbc.query("SELECT " + COLUMNS + " FROM user_ai_provider"
+                        + " WHERE name = ? AND user_id = ?",
+                MAPPER, name, userId).stream().findFirst();
+    }
+
+    public List<UserAiProvider> findAllByConnectionId(UUID connectionId) {
+        return jdbc.query("SELECT " + COLUMNS + " FROM user_ai_provider"
+                        + " WHERE connection_id = ? ORDER BY name",
+                MAPPER, connectionId);
+    }
+
+    public Optional<UserAiProvider> findByConnectionIdAndUserId(UUID connectionId, UUID userId) {
+        return jdbc.query("SELECT " + COLUMNS + " FROM user_ai_provider"
+                        + " WHERE connection_id = ? AND user_id = ? ORDER BY name LIMIT 1",
+                MAPPER, connectionId, userId).stream().findFirst();
     }
 
     public Optional<UserAiProvider> findDefaultByUserId(UUID userId) {
@@ -108,7 +129,8 @@ public class UserAiProviderRepository {
                     SELECT id, publisher_user_id AS user_id, name, provider_type, base_url, api_path,
                            encrypted_api_key, model_name, (enabled AND status = 'PUBLISHED') AS enabled,
                            temperature, max_output_tokens, capabilities, false AS is_default,
-                           created_at, updated_at, TRUE AS shared, capability_config_version
+                           created_at, updated_at, TRUE AS shared, capability_config_version,
+                           NULL::integer AS context_window_tokens
                     FROM shared_ai_provider
                     WHERE id = ? AND status = 'PUBLISHED' AND enabled = true
                     """, MAPPER, providerId).stream().findFirst();
@@ -118,7 +140,7 @@ public class UserAiProviderRepository {
                 SELECT p.id, p.user_id, p.name, p.provider_type, p.base_url, p.api_path,
                        p.encrypted_api_key, p.model_name, p.enabled, p.temperature,
                        p.max_output_tokens, p.capabilities, p.is_default, p.created_at, p.updated_at,
-                       FALSE AS shared, p.capability_config_version
+                       FALSE AS shared, p.capability_config_version, p.context_window_tokens
                 FROM user_model_purpose_assignment a
                 JOIN user_ai_provider p ON p.id = a.provider_id
                 WHERE a.user_id = ? AND a.purpose = ?
@@ -132,12 +154,34 @@ public class UserAiProviderRepository {
     }
 
     public UserAiProvider save(UserAiProvider value) {
+        UUID connectionId = jdbc.query("SELECT connection_id FROM user_ai_provider WHERE id=?",
+                (rs, row) -> rs.getObject(1, UUID.class), value.id()).stream().findFirst().orElse(null);
+        if (connectionId == null) {
+            connectionId = jdbc.queryForObject("""
+                    INSERT INTO ai_provider_connection(
+                        id, owner_user_id, scope, name, provider_type, base_url, api_path,
+                        api_key_encrypted, enabled, created_at, updated_at)
+                    VALUES (?,?,'PERSONAL',?,?,?,?,?,?,?,?)
+                    RETURNING id
+                    """, UUID.class, UUID.randomUUID(), value.userId(), value.name(),
+                    value.providerType().name(), value.baseUrl(), value.apiPath(),
+                    value.encryptedApiKey(), value.enabled(), value.createdAt(), value.updatedAt());
+        }
+        return save(value, connectionId);
+    }
+
+    /**
+     * 显式连接下的模型保存。连接是协议的权威来源；模型行保留同字段副本，
+     * 供既有探针/费用/运行快照路径无缝读取。
+     */
+    public UserAiProvider save(UserAiProvider value, UUID connectionId) {
         jdbc.update("""
                 INSERT INTO user_ai_provider (
                     id, user_id, name, provider_type, base_url, api_path, encrypted_api_key,
                     model_name, enabled, temperature, max_output_tokens, capabilities,
-                    is_default, created_at, updated_at, capability_config_version
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    context_window_tokens, is_default, created_at, updated_at, capability_config_version,
+                    connection_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT (id) DO UPDATE SET
                     user_id = EXCLUDED.user_id,
                     name = EXCLUDED.name,
@@ -150,7 +194,9 @@ public class UserAiProviderRepository {
                     temperature = EXCLUDED.temperature,
                     max_output_tokens = EXCLUDED.max_output_tokens,
                     capabilities = EXCLUDED.capabilities,
+                    context_window_tokens = EXCLUDED.context_window_tokens,
                     is_default = EXCLUDED.is_default,
+                    connection_id = EXCLUDED.connection_id,
                     capability_config_version = CASE WHEN """ + REQUEST_PARAMS_CHANGED + """
                         THEN user_ai_provider.capability_config_version + 1
                         ELSE user_ai_provider.capability_config_version END,
@@ -161,8 +207,8 @@ public class UserAiProviderRepository {
                 value.id(), value.userId(), value.name(), value.providerType().name(),
                 value.baseUrl(), value.apiPath(), value.encryptedApiKey(), value.modelName(),
                 value.enabled(), value.temperature(), value.maxOutputTokens(),
-                capabilityText(value.capabilities()), value.isDefault(),
-                value.createdAt(), value.updatedAt(), value.capabilityConfigVersion());
+                capabilityText(value.capabilities()), value.contextWindowTokens(), value.isDefault(),
+                value.createdAt(), value.updatedAt(), value.capabilityConfigVersion(), connectionId);
         return findById(value.id()).orElseThrow();
     }
 

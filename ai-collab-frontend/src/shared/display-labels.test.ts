@@ -46,9 +46,9 @@ describe('面向用户的中文显示映射', () => {
   it('keeps GLOBAL PAGE GEOMETRY CONTRACT tokens', () => {
     const tokensPath = path.resolve(__dirname, '../styles/tokens.css')
     const tokens = fs.readFileSync(tokensPath, 'utf8')
-    expect(tokens).toContain('--page-max-width: 1240px')
-    expect(tokens).toContain('--page-gutter: 40px')
-    expect(tokens).toContain('--page-top: 32px')
+    expect(tokens).toContain('--page-max-width: 1440px')
+    expect(tokens).toContain('--page-gutter: 24px')
+    expect(tokens).toContain('--page-top: 16px')
     expect(tokens).toContain('--sidebar-expanded: 248px')
     expect(tokens).toContain('--sidebar-collapsed: 72px')
     expect(tokens).toContain('--radius-card: 12px')

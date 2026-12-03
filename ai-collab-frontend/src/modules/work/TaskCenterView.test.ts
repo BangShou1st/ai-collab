@@ -68,6 +68,7 @@ const sampleTasks: Task[] = [
 
 const mocks = vi.hoisted(() => ({
   canManage: true,
+  editDialogVisible: false,
   openTask: vi.fn(),
   deleteTask: vi.fn(),
   updateStatus: vi.fn(),
@@ -83,10 +84,11 @@ vi.mock('./use-task-board-view', () => ({
     milestones: [{ id: 'm-1', name: '里程碑 1' }],
     tasks: ref(sampleTasks),
     selected: null,
+    editingTask: sampleTasks[0],
     comments: [],
     drawerVisible: false,
     createVisible: false,
-    editVisible: false,
+    editVisible: mocks.editDialogVisible,
     commentContent: '',
     loading: false,
     openingTaskId: '',
@@ -161,6 +163,10 @@ vi.mock('./use-task-board-view', () => ({
 
 const stubs = {
   ElButton: { template: '<button v-bind="$attrs"><slot /></button>' },
+  ElTooltip: {
+    props: ['content', 'disabled'],
+    template: '<span class="tooltip-stub" :data-content="content"><slot /></span>',
+  },
   ElDialog: { template: '<div v-if="$attrs.modelValue"><slot /></div>' },
   ElForm: { template: '<form><slot /></form>' },
   ElFormItem: { template: '<div><slot /></div>' },
@@ -168,7 +174,11 @@ const stubs = {
   ElInputNumber: { template: '<input type="number" />' },
   ElDatePicker: { template: '<input />' },
   ElTag: { template: '<span class="el-tag-stub"><slot /></span>' },
-  ElSelect: { template: '<select><slot /></select>' },
+  ElSelect: {
+    props: { clearable: { type: Boolean, default: false }, placeholder: String, modelValue: null },
+    emits: ['update:modelValue'],
+    template: '<div class="select-stub"><button type="button" class="select-trigger" aria-haspopup="listbox" :aria-label="$attrs[\'aria-label\']" :title="$attrs.title" @click="$emit(\'update:modelValue\', \'TODO\')">{{ modelValue || placeholder }} ▾</button><button v-if="clearable" type="button" class="select-clear" aria-label="清除选择" @click="$emit(\'update:modelValue\', null)">×</button><slot /></div>',
+  },
   ElOption: { template: '<option><slot /></option>' },
   ElAlert: { template: '<div><slot /></div>' },
   ElPagination: { template: '<nav class="pagination-stub" />' },
@@ -180,6 +190,9 @@ const stubs = {
   GanttView: { template: '<div class="gantt-view-stub">甘特图组件</div>' },
   CalendarView: { template: '<div class="calendar-view-stub">日历组件</div>' },
   DependencyGraphView: { template: '<div class="dependency-graph-stub">依赖图组件</div>' },
+  MilestoneView: {
+    template: '<div class="milestone-view-stub"><button data-test="btn-create-milestone">新建里程碑</button></div>',
+  },
 }
 
 function mountComponent() {
@@ -199,16 +212,17 @@ describe('TaskCenterView', () => {
     routeState.meta = {}
     routerMock.push.mockClear()
     mocks.canManage = true
+    mocks.editDialogVisible = false
     mocks.openTask.mockClear()
   })
 
-  it('renders unified task center header with all 5 view tabs', () => {
+  it('renders unified task center header with all 6 view tabs', () => {
     const wrapper = mountComponent()
     expect(wrapper.get('h1').text()).toBe('任务中心')
 
     const tabs = wrapper.findAll('.task-view-tab')
-    expect(tabs).toHaveLength(5)
-    expect(tabs.map(t => t.text())).toEqual(['看板', '列表', '甘特图', '日历', '任务依赖'])
+    expect(tabs).toHaveLength(6)
+    expect(tabs.map(t => t.text())).toEqual(['看板', '列表', '甘特图', '日历', '任务依赖', '里程碑'])
   })
 
   it('defaults to board view and renders Kanban columns', () => {
@@ -216,6 +230,18 @@ describe('TaskCenterView', () => {
     expect(wrapper.find('[data-test="board-view-container"]').exists()).toBe(true)
     expect(wrapper.find('[data-test="list-view-container"]').exists()).toBe(false)
     expect(wrapper.find('.task-view-tab.active').text()).toBe('看板')
+  })
+
+  it('shows the current status and makes the target-status dropdown and clear control clear', () => {
+    mocks.editDialogVisible = true
+    const wrapper = mountComponent()
+    const statusSelect = wrapper.get('[data-test="edit-target-status"]')
+
+    expect(wrapper.get('.edit-current-status').text()).toContain('当前状态：进行中')
+    expect(statusSelect.get('.select-trigger').attributes('aria-label')).toBe('目标状态')
+    expect(statusSelect.get('.select-trigger').attributes('aria-haspopup')).toBe('listbox')
+    expect(statusSelect.get('.select-trigger').attributes('title')).toBe('选择目标状态')
+    expect(statusSelect.get('.select-clear').attributes('aria-label')).toBe('清除选择')
   })
 
   it('switches to list view when list tab is clicked and updates route', async () => {
@@ -258,6 +284,35 @@ describe('TaskCenterView', () => {
     routeState.query = { view: 'dependency-graph' }
     await flushPromises()
     expect(wrapper.find('.dependency-graph-stub').exists()).toBe(true)
+  })
+
+  it('keeps the header action row stable and explains when batch actions are unavailable', () => {
+    routeState.query = { view: 'gantt' }
+    const wrapper = mountComponent()
+
+    expect(wrapper.find('[data-test="btn-create-task"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="btn-my-tasks"]').exists()).toBe(true)
+    expect(wrapper.get('[data-test="btn-batch-operation"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.find('.tooltip-stub').attributes('data-content')).toBe('批量操作请切换看板或列表')
+  })
+
+  it('opens milestones as a task center subview with the unified heading', async () => {
+    const wrapper = mountComponent()
+    await wrapper.get('[data-test="tab-milestones"]').trigger('click')
+
+    expect(routerMock.push).toHaveBeenCalledWith({
+      path: '/projects/project-1/tasks',
+      query: { view: 'milestones' },
+    })
+
+    routeState.query = { view: 'milestones' }
+    await flushPromises()
+
+    expect(wrapper.get('h1').text()).toBe('任务中心')
+    expect(wrapper.find('.milestone-view-stub').exists()).toBe(true)
+    expect(wrapper.find('[data-test="btn-create-task"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="btn-create-milestone"]').exists()).toBe(true)
+    expect(wrapper.find('.page-header .subtitle').text()).toContain('里程碑视图')
   })
 
   it('renders compact task table in list view with task details', async () => {

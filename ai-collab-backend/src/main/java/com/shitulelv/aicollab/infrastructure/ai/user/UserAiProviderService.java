@@ -27,8 +27,8 @@ import java.util.Optional;
 import java.util.UUID;
 
 /**
- * 个人 AI Provider 服务：Credential 归属永远是当前用户。
- * purpose 有 assignment 则用 assignment，否则用 is_default，都没有则未配置。
+ * 个人模型配置服务：显式业务请求通过 {@link #requireExplicit(UUID, UUID)} 解析并校验本次模型。
+ * {@code resolve(userId, purpose)} 仅为历史运行兼容路径保留，不用于新建的 Agent、RAG 或规划请求。
  */
 @Service
 public class UserAiProviderService {
@@ -38,6 +38,9 @@ public class UserAiProviderService {
     private final OutboundEndpointPolicy endpoints;
     private final Map<ModelProviderType, ModelProviderAdapter> adapters;
     private final com.shitulelv.aicollab.infrastructure.ai.shared.SharedAiProviderRepository sharedRepository;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private AiProviderConnectionRepository connections;
 
     @org.springframework.beans.factory.annotation.Autowired
     public UserAiProviderService(
@@ -221,10 +224,66 @@ public class UserAiProviderService {
         if (sharedRepository != null) {
             Optional<com.shitulelv.aicollab.infrastructure.ai.shared.SharedAiProvider> shared = sharedRepository.findChatCapableById(id);
             if (shared.isPresent() && shared.get().isPublished()) {
-                return shared.get().toRuntimeUserAiProvider();
+                return shared.get().toRuntimeUserAiProvider(sharedContextWindow(shared.get()));
             }
         }
         return require(userId, id);
+    }
+
+    /**
+     * 显式模型选择的服务端硬校验：模型存在、模型与所属连接均启用、调用者有权使用。
+     * 个人模型按 user_id 归属；共享模型必须仍处于 PUBLISHED + enabled。
+     */
+    public UserAiProvider requireExplicit(UUID userId, UUID modelConfigId) {
+        if (modelConfigId == null) {
+            throw new BusinessException(ErrorCode.AI_PROVIDER_UNAVAILABLE,
+                    "请先选择本次要使用的模型");
+        }
+        Optional<UserAiProvider> personal = repository.findByIdAndUserId(modelConfigId, userId);
+        if (personal.isPresent()) {
+            UserAiProvider provider = personal.get();
+            if (!provider.enabled()) {
+                throw new BusinessException(ErrorCode.AI_PROVIDER_UNAVAILABLE,
+                        "所选个人模型已停用，请重新选择");
+            }
+            requireConnectionEnabled(connections == null ? null
+                            : connections.findConnectionIdByProviderId(modelConfigId).orElse(null),
+                    "所选模型所属服务商连接已停用");
+            return provider;
+        }
+        if (sharedRepository != null) {
+            Optional<com.shitulelv.aicollab.infrastructure.ai.shared.SharedAiProvider> shared =
+                    sharedRepository.findChatCapableById(modelConfigId);
+            if (shared.isPresent() && shared.get().isPublished()) {
+                requireConnectionEnabled(
+                        connections == null ? null
+                                : connections.findConnectionIdBySharedProviderId(modelConfigId).orElse(null),
+                        "所选共享模型所属服务商连接已停用");
+                return shared.get().toRuntimeUserAiProvider(sharedContextWindow(shared.get()));
+            }
+        }
+        throw new BusinessException(ErrorCode.AI_PROVIDER_UNAVAILABLE,
+                "所选模型不存在、已停用或无权使用，请重新选择");
+    }
+
+    /**
+     * 共享模型本身不保存窗口声明；发布时只把源模型身份写入 source_provider_id。
+     * 运行时必须回读源配置，否则会丢失 500K 等显式窗口并退回 50K 保守回退。
+     */
+    private Integer sharedContextWindow(
+            com.shitulelv.aicollab.infrastructure.ai.shared.SharedAiProvider shared) {
+        if (shared == null || shared.sourceProviderId() == null) {
+            return null;
+        }
+        return repository.findById(shared.sourceProviderId())
+                .map(UserAiProvider::contextWindowTokens)
+                .orElse(null);
+    }
+
+    private void requireConnectionEnabled(UUID connectionId, String message) {
+        if (connections != null && connectionId != null && !connections.isEnabled(connectionId)) {
+            throw new BusinessException(ErrorCode.AI_PROVIDER_UNAVAILABLE, message);
+        }
     }
 
     public ChatCompletionResult test(UUID userId, UUID id) {
@@ -264,7 +323,8 @@ public class UserAiProviderService {
                 id, userId, request.name().strip(), request.providerType(), request.baseUrl().strip(),
                 request.apiPath().strip(), encrypted, request.modelName().strip(), request.enabled(),
                 request.temperature(), request.maxOutputTokens(),
-                EnumSet.copyOf(request.capabilities()), isDefault, createdAt, updatedAt, false);
+                EnumSet.copyOf(request.capabilities()), isDefault, createdAt, updatedAt,
+                false, 0, request.contextWindowTokens());
     }
 
     /** API Path 中唯一允许的占位符：由 GeminiModelAdapter 在出站前替换为模型 ID。 */

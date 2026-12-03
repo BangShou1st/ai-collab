@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
-import { ElMessage } from 'element-plus'
 import { showApiError } from '../../api/api-result'
 import { dashboardApi } from './dashboard-api'
 import { useProjectContextStore } from '../../stores/project-context-store'
@@ -17,6 +16,7 @@ import {
   auditEntityLabel,
 } from '../../shared/display-labels'
 import PageHeader from '../../shared/PageHeader.vue'
+import EmptyState from '../../shared/EmptyState.vue'
 import StatusBadge from '../../shared/StatusBadge.vue'
 import type { DashboardView } from './types'
 
@@ -26,14 +26,17 @@ const projectId = route.params.projectId as string
 
 const dashboard = ref<DashboardView | null>(null)
 const loading = ref(false)
+const loadError = ref(false)
 
 async function load(): Promise<void> {
   loading.value = true
+  loadError.value = false
   try {
     dashboard.value = (await dashboardApi.get(projectId)).data
     await projectCtx.loadProject(projectId)
   } catch (error) {
-    showApiError(error, '项目概览加载')
+    if (dashboard.value) showApiError(error, '项目概览加载')
+    else loadError.value = true
   } finally {
     loading.value = false
   }
@@ -89,15 +92,22 @@ onMounted(load)
 <template>
   <main class="workspace-page">
     <PageHeader
-      eyebrow="项目中心"
       title="项目概览"
+      description="查看项目进度、近期任务、文档与协作动态。"
     >
       <template #actions>
-        <el-button @click="load" :loading="loading">刷新</el-button>
+        <el-button v-if="dashboard" :loading="loading" @click="load">刷新</el-button>
       </template>
     </PageHeader>
 
     <div v-loading="loading" class="overview-stack">
+      <div v-if="loadError && !dashboard" class="page-load-error" role="alert">
+        <div class="page-load-error-copy">
+          <strong>项目概览暂时无法加载</strong>
+          <span>连接恢复后可以重试。</span>
+        </div>
+        <el-button size="small" :loading="loading" @click="load">重试</el-button>
+      </div>
       <template v-if="dashboard">
         <div class="inline-notice" role="status">
           <span class="status-dot" :class="healthState.tone === 'warning' ? 'wait' : healthState.tone === 'info' ? 'run' : 'done'" />
@@ -122,6 +132,7 @@ onMounted(load)
               <el-tag>{{ projectStatusLabel(dashboard.project.status) }}</el-tag>
             </div>
           </template>
+          <h3 class="project-name">{{ dashboard.project.name }}</h3>
           <p class="project-desc">{{ dashboard.project.description || '暂无项目描述' }}</p>
           <div class="info-grid">
             <div class="info-item">
@@ -218,7 +229,12 @@ onMounted(load)
               </template>
             </el-table-column>
           </el-table>
-          <el-empty v-else description="暂无任务" :image-size="60" />
+          <EmptyState
+            v-else
+            compact
+            title="暂无任务"
+            description="任务创建后会在这里显示最近更新。"
+          />
         </el-card>
 
         <!-- 最近文档 -->
@@ -240,7 +256,12 @@ onMounted(load)
               </template>
             </el-table-column>
           </el-table>
-          <el-empty v-else description="暂无文档" :image-size="60" />
+          <EmptyState
+            v-else
+            compact
+            title="暂无文档"
+            description="上传项目文档后，这里会列出最近上传记录。"
+          />
         </el-card>
 
         <!-- 最近动态 -->
@@ -262,7 +283,12 @@ onMounted(load)
               </template>
             </el-table-column>
           </el-table>
-          <el-empty v-else description="暂无动态" :image-size="60" />
+          <EmptyState
+            v-else
+            compact
+            title="暂无动态"
+            description="成员在项目中的操作会汇总到这里。"
+          />
         </el-card>
       </template>
     </div>
@@ -274,10 +300,27 @@ onMounted(load)
   margin-bottom: 16px;
 }
 
+.dashboard-section :deep(.el-card__header) {
+  padding: 14px 18px;
+}
+
+.dashboard-section :deep(.el-card__body) {
+  padding: 16px 18px;
+}
+
 .section-header {
   display: flex;
   justify-content: space-between;
   align-items: center;
+}
+
+.project-name {
+  margin: 0 0 6px;
+  color: var(--el-text-color-primary);
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
 }
 
 .project-desc {

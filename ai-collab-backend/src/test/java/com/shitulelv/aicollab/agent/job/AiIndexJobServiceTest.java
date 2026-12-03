@@ -31,7 +31,7 @@ class AiIndexJobServiceTest {
     void setUp() {
         repository = mock(AiJobRepository.class);
         published = new ArrayList<>();
-        service = new AiIndexJobService(repository, new AiJobProperties(false, 4, 60), published::add);
+        service = new AiIndexJobService(repository, new AiJobProperties(4, 60), published::add);
     }
 
     @Test

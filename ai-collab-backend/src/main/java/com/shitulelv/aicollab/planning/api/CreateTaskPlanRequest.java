@@ -21,7 +21,8 @@ public record CreateTaskPlanRequest(
         @NotNull LocalDate planDueDate,
         @Min(1) @Max(40) int maxTaskCount,
         @Size(max = 10) List<UUID> documentIds,
-        @Size(max = 20) List<SeedEvidenceInput> seedEvidence) {
+        @Size(max = 20) List<SeedEvidenceInput> seedEvidence,
+        @NotNull UUID modelConfigId) {
 
     @JsonCreator
     public CreateTaskPlanRequest(
@@ -32,7 +33,8 @@ public record CreateTaskPlanRequest(
             @JsonProperty("planDueDate") LocalDate planDueDate,
             @JsonProperty("maxTaskCount") int maxTaskCount,
             @JsonProperty("documentIds") List<UUID> documentIds,
-            @JsonProperty("seedEvidence") List<SeedEvidenceInput> seedEvidence) {
+            @JsonProperty("seedEvidence") List<SeedEvidenceInput> seedEvidence,
+            @JsonProperty("modelConfigId") UUID modelConfigId) {
         this.title = title;
         this.goal = goal;
         this.constraints = constraints;
@@ -41,6 +43,7 @@ public record CreateTaskPlanRequest(
         this.maxTaskCount = maxTaskCount;
         this.documentIds = documentIds;
         this.seedEvidence = seedEvidence == null ? List.of() : List.copyOf(seedEvidence);
+        this.modelConfigId = modelConfigId;
     }
 
     public CreateTaskPlanRequest(
@@ -52,5 +55,18 @@ public record CreateTaskPlanRequest(
             int maxTaskCount,
             List<UUID> documentIds) {
         this(title, goal, constraints, planStartDate, planDueDate, maxTaskCount, documentIds, List.of());
+    }
+
+    public CreateTaskPlanRequest(
+            String title,
+            String goal,
+            String constraints,
+            LocalDate planStartDate,
+            LocalDate planDueDate,
+            int maxTaskCount,
+            List<UUID> documentIds,
+            List<SeedEvidenceInput> seedEvidence) {
+        this(title, goal, constraints, planStartDate, planDueDate, maxTaskCount,
+                documentIds, seedEvidence, null);
     }
 }

@@ -72,7 +72,7 @@ class AiIndexTaskCallbackTest {
         store = mock(AiIndexJobStore.class);
         published = new ArrayList<>();
         SimpleMeterRegistry meters = new SimpleMeterRegistry();
-        service = new AiJobService(repository, new AiJobProperties(true, 3, 60),
+        service = new AiJobService(repository, new AiJobProperties(3, 60),
                 meters, json, published::add, CLOCK, store);
         AiTaskStreamPublisher publisher = mock(AiTaskStreamPublisher.class);
         mvc = MockMvcBuilders.standaloneSetup(new InternalAiTaskController(service, publisher))

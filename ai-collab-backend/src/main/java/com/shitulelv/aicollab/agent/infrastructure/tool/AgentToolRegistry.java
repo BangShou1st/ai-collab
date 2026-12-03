@@ -95,7 +95,7 @@ public class AgentToolRegistry {
             "list_task_plans", "get_task_plan", "get_task_plan_progress",
             "list_project_documents", "get_document_outline", "read_document_section",
             "search_project_knowledge",
-            "list_project_memories", "analyze_project_risks", "check_project_progress",
+            "list_project_memories", "get_project_memory", "analyze_project_risks", "check_project_progress",
             "list_recent_audit_summaries", "draft_weekly_report",
             DocumentResearchDelegateAgentTool.NAME);
 
@@ -109,6 +109,59 @@ public class AgentToolRegistry {
      */
     public List<AgentToolDefinition> definitionsFor(AgentExecutionContext context, AgentScenario scenario) {
         return definitionsFor(context, scenario, null);
+    }
+
+    /**
+     * 单一权威工具裁决：根运行按真实项目 RBAC 暴露全部内置工具 + 已启用的只读 MCP；
+     * 受限子运行只暴露 Scenario 授予的只读工具。写工具仍由执行端审批/受控写约束。
+     *
+     * <p>Context 下发与 tool-invocations 执行校验必须同时调用本方法/本方法的对象版本，
+     * 不再按 Scenario 白名单裁剪根运行（修复 SUPERVISOR 与通用 Agent 误过滤）。</p>
+     */
+    public List<AgentTool> resolveEffectiveToolObjects(
+            AgentExecutionContext context, AgentScenario scenario) {
+        AgentToolContext toolCtx = toToolContext(context);
+        boolean child = context.depth() > 0 || (scenario != null && scenario.childScope());
+        java.util.stream.Stream<AgentTool> internal = tools.values().stream()
+                .filter(tool -> allowed(tool, toolCtx))
+                .filter(tool -> !child || (!tool.writesBusinessData()
+                        && scenario != null && scenario.grantedTools().contains(tool.name())));
+        java.util.stream.Stream<AgentTool> external = child
+                ? java.util.stream.Stream.empty()
+                : providers.stream()
+                        .flatMap(provider -> provider.tools(context).stream())
+                        .filter(tool -> !tool.writesBusinessData());
+        return java.util.stream.Stream.concat(internal, external)
+                .collect(java.util.stream.Collectors.toMap(
+                        AgentTool::name, tool -> tool, (left, right) -> left,
+                        java.util.LinkedHashMap::new))
+                .values().stream()
+                .sorted(java.util.Comparator.comparing(AgentTool::name))
+                .toList();
+    }
+
+    public List<AgentToolDefinition> resolveEffectiveTools(
+            AgentExecutionContext context, AgentScenario scenario) {
+        return resolveEffectiveToolObjects(context, scenario).stream()
+                .map(AgentToolRegistry::definitionFor)
+                .toList();
+    }
+
+    public Optional<AgentTool> resolveEffectiveTool(
+            String name, AgentExecutionContext context, AgentScenario scenario) {
+        return resolveEffectiveToolObjects(context, scenario).stream()
+                .filter(tool -> tool.name().equals(name))
+                .findFirst();
+    }
+
+    public void checkEffectivePolicy(AgentTool tool, AgentExecutionContext context,
+            AgentScenario scenario) {
+        checkPolicy(tool, toToolContext(context));
+        boolean exposed = resolveEffectiveToolObjects(context, scenario).stream()
+                .anyMatch(candidate -> candidate.name().equals(tool.name()));
+        if (!exposed) {
+            throw new IllegalArgumentException("当前 Agent 运行未授权该工具");
+        }
     }
 
     public List<AgentToolDefinition> definitionsFor(

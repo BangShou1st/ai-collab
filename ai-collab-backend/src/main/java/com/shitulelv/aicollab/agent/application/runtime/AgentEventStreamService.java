@@ -201,12 +201,12 @@ public class AgentEventStreamService {
      */
     public SseEmitter subscribe(UUID projectId, UUID runId, UUID userId, long cursor) {
         access.requireMember(projectId, userId);
-        runs.findRun(projectId, runId)
+        runs.findRunOwned(projectId, runId, userId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.AGENT_RUN_NOT_FOUND));
         visibility.requireRun(projectId, runId);
 
         SseEmitter emitter = new SseEmitter(0L);
-        Subscription subscription = new Subscription(projectId, runId, emitter, cursor);
+        Subscription subscription = new Subscription(projectId, runId, userId, emitter, cursor);
         subscriptions.compute(runId, (ignored, existing) -> {
             CopyOnWriteArrayList<Subscription> list =
                     existing != null ? existing : new CopyOnWriteArrayList<>();
@@ -381,7 +381,7 @@ public class AgentEventStreamService {
         // 门禁内部是 5 条 `FOR SHARE` 查询，100 订阅 × N 帧会让 10 连接池彻底排队，
         // 反过来拖慢 worker 的内部回调（E4 实测：无订阅 2.77s vs 100 订阅 113s）。
         // 语义仍是"内容只在可见时投递"，只是把授权复核收敛到有界的时间窗。
-        if (!subscription.visibleNow(visibility)) {
+        if (!subscription.visibleNow(visibility, runs)) {
             close(subscription);
             return;
         }
@@ -458,7 +458,7 @@ public class AgentEventStreamService {
      */
     private void sendDurableBatch(Subscription subscription, List<AgentRunEventView> batch) {
         // 与正文帧共用同一有界可见性缓存：批级门禁也不再每批重开事务。
-        if (!subscription.visibleNow(visibility)) {
+        if (!subscription.visibleNow(visibility, runs)) {
             close(subscription);
             return;
         }
@@ -524,6 +524,7 @@ public class AgentEventStreamService {
     private static final class Subscription {
         private final UUID projectId;
         private final UUID runId;
+        private final UUID userId;
         private final SseEmitter emitter;
         private long lastSequence;
         private volatile boolean closed;
@@ -542,9 +543,11 @@ public class AgentEventStreamService {
         /** 外部唤醒代次。 */
         private final AtomicLong wakeupGeneration = new AtomicLong();
 
-        private Subscription(UUID projectId, UUID runId, SseEmitter emitter, long lastSequence) {
+        private Subscription(UUID projectId, UUID runId, UUID userId, SseEmitter emitter,
+                long lastSequence) {
             this.projectId = projectId;
             this.runId = runId;
+            this.userId = userId;
             this.emitter = emitter;
             this.lastSequence = lastSequence;
         }
@@ -557,12 +560,15 @@ public class AgentEventStreamService {
          * 为什么安全：订阅建立时已强制校验一次；缓存窗口 ≤5s，撤权最多延迟 5s 生效，
          * 且失败时立即关闭连接。</p>
          */
-        boolean visibleNow(AgentHistoryVisibilityService visibility) {
+        boolean visibleNow(AgentHistoryVisibilityService visibility, AgentRepository runs) {
             long now = System.currentTimeMillis();
             if (now - visibleCheckedAt < VISIBILITY_CACHE_MILLIS) {
                 return true;
             }
             try {
+                if (runs.findRunOwned(projectId, runId, userId).isEmpty()) {
+                    return false;
+                }
                 visibility.requireRun(projectId, runId);
                 visibleCheckedAt = now;
                 return true;

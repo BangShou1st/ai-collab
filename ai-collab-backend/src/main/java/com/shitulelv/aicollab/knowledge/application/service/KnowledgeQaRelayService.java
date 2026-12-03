@@ -66,7 +66,7 @@ import jakarta.annotation.PreDestroy;
  *
  * <p>已登记的语义边界（P3 汇报）：转发 token 不再包 {@code whileVisible}（可见集合在
  * finalize 前未知；落库侧防护完整保留）；泄漏终检命中 → worker error(CONTENT_BLOCKED)
- * 终止且不落库；断线/取消不落库（§8.2.2）；线程池容量沿用现状 2/2/32（契约 §2.2 只要求复核）。</p>
+ * 终止且不落库；断线/取消不落库（§8.2.2）；流式执行线程数有界为 16，队列容量 32。</p>
  */
 @Service
 public class KnowledgeQaRelayService {
@@ -74,7 +74,9 @@ public class KnowledgeQaRelayService {
     private static final Logger log = LoggerFactory.getLogger(KnowledgeQaRelayService.class);
 
     private static final int TOP_K = 8;
-    private static final int QA_DEADLINE_MS = 90_000;
+    private static final int QA_DEADLINE_MS = 180_000;
+    private static final int STREAM_EXECUTOR_THREADS = 16;
+    private static final int STREAM_EXECUTOR_QUEUE_CAPACITY = 32;
     private static final DateTimeFormatter HISTORY_TIME =
             DateTimeFormatter.ISO_OFFSET_DATE_TIME;
 
@@ -87,12 +89,18 @@ public class KnowledgeQaRelayService {
     private final KnowledgePersistenceService persistence;
     private final KnowledgeVisibilityGuard visibility;
     private final KnowledgeQaStreamClient client;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.shitulelv.aicollab.collaboration.application.service.CollaborationRateLimiter aiRateLimiter;
 
     @Autowired(required = false)
     private com.shitulelv.aicollab.system.application.service.SystemConfigService systemConfigService;
 
-    private final ExecutorService streamExecutor = new ThreadPoolExecutor(2, 2, 0,
-            TimeUnit.SECONDS, new java.util.concurrent.ArrayBlockingQueue<>(32), r -> {
+    @Autowired(required = false)
+    private com.shitulelv.aicollab.infrastructure.ai.user.UserAiProviderService modelProviders;
+
+    private final ExecutorService streamExecutor = new ThreadPoolExecutor(
+            STREAM_EXECUTOR_THREADS, STREAM_EXECUTOR_THREADS, 0,
+            TimeUnit.SECONDS, new java.util.concurrent.ArrayBlockingQueue<>(STREAM_EXECUTOR_QUEUE_CAPACITY), r -> {
         Thread t = new Thread(r, "knowledge-qa-relay-" + UUID.randomUUID());
         t.setDaemon(true);
         return t;
@@ -126,8 +134,10 @@ public class KnowledgeQaRelayService {
         String question = validateQuestion(request);
         List<UUID> documentIds = validateDocumentIds(request);
         validateInbound(projectId, sessionId, userId);
+        UUID modelConfigId = validateModel(userId, request);
 
-        RelayInbound inbound = buildInbound(projectId, sessionId, userId, question, documentIds);
+        RelayInbound inbound = buildInbound(projectId, sessionId, userId, question, documentIds,
+                modelConfigId);
         StringBuilder forwarded = new StringBuilder();
         KnowledgeQaModels.Finalize finalize = client.stream(
                 inbound.request(), event -> {
@@ -147,6 +157,7 @@ public class KnowledgeQaRelayService {
         String question = validateQuestion(request);
         List<UUID> documentIds = validateDocumentIds(request);
         validateInbound(projectId, sessionId, userId);
+        UUID modelConfigId = validateModel(userId, request);
 
         AtomicBoolean terminal = new AtomicBoolean(false);
         AtomicBoolean disconnected = new AtomicBoolean(false);
@@ -164,7 +175,7 @@ public class KnowledgeQaRelayService {
         Future<?> task;
         try {
             task = streamExecutor.submit(() -> runStream(projectId, sessionId, userId, question,
-                    documentIds, emitter, terminal, disconnected));
+                    documentIds, modelConfigId, emitter, terminal, disconnected));
         } catch (RejectedExecutionException busy) {
             sendErrorAndComplete(emitter, terminal, ErrorCode.AI_PROVIDER_UNAVAILABLE);
             return;
@@ -176,10 +187,11 @@ public class KnowledgeQaRelayService {
     }
 
     private void runStream(UUID projectId, UUID sessionId, UUID userId, String question,
-            List<UUID> documentIds, SseEmitter emitter, AtomicBoolean terminal,
+            List<UUID> documentIds, UUID modelConfigId, SseEmitter emitter, AtomicBoolean terminal,
             AtomicBoolean disconnected) {
         try {
-            RelayInbound inbound = buildInbound(projectId, sessionId, userId, question, documentIds);
+            RelayInbound inbound = buildInbound(projectId, sessionId, userId, question,
+                    documentIds, modelConfigId);
             StringBuilder forwarded = new StringBuilder();
             ReentrantLock forwardLock = new ReentrantLock();
 
@@ -209,8 +221,8 @@ public class KnowledgeQaRelayService {
                     view == null ? "-" : view.messageId(),
                     view == null || view.citations() == null ? 0 : view.citations().size());
         } catch (BusinessException error) {
-            log.warn("Knowledge QA relay stream failed requestId={} error={}",
-                    error.getErrorCode(), error.getMessage());
+            log.warn("Knowledge QA relay stream failed sessionId={} errorCode={} error={}",
+                    sessionId, error.getErrorCode(), error.getMessage());
             sendErrorAndComplete(emitter, terminal, error.getErrorCode(), error.getMessage());
         } catch (RuntimeException error) {
             log.warn("Knowledge QA relay stream failed unexpectedly", error);
@@ -240,10 +252,13 @@ public class KnowledgeQaRelayService {
             throw new BusinessException(ErrorCode.AI_PROVIDER_UNAVAILABLE, "AI 知识问答服务当前未开启");
         }
         rateLimiter.check(userId);
+        if (aiRateLimiter != null) {
+            aiRateLimiter.checkKnowledgeQa(userId);
+        }
     }
 
     private RelayInbound buildInbound(UUID projectId, UUID sessionId, UUID userId,
-            String question, List<UUID> documentIds) {
+            String question, List<UUID> documentIds, UUID modelConfigId) {
         // 可见集合（口径与 RemoteProjectKnowledgeSearch 一致：requested 交项目可见范围）
         Map<UUID, String> visible = new LinkedHashMap<>();
         List<DocumentEntity> entities = documents.listVisibleForRetrieval(
@@ -276,8 +291,21 @@ public class KnowledgeQaRelayService {
                 rerank.hasPublishedBinding(projectId)
                         ? KnowledgeSearchModels.Rerank.CONFIGURED.name()
                         : KnowledgeSearchModels.Rerank.HEURISTIC.name(),
-                QA_DEADLINE_MS);
+                QA_DEADLINE_MS, modelConfigId);
         return new RelayInbound(request, visible);
+    }
+
+    private UUID validateModel(UUID userId, KnowledgeQuestionRequest request) {
+        UUID id = request == null ? null : request.modelConfigId();
+        if (id != null) {
+            if (modelProviders == null) {
+                throw new BusinessException(ErrorCode.AI_PROVIDER_UNAVAILABLE,
+                        "知识问答模型服务尚未就绪");
+            }
+            // 服务端硬校验存在、模型/连接启用、调用者有权使用；worker 只消费该 ID。
+            modelProviders.requireExplicit(userId, id);
+        }
+        return id;
     }
 
     private record RelayInbound(KnowledgeQaModels.Request request, Map<UUID, String> visible) {

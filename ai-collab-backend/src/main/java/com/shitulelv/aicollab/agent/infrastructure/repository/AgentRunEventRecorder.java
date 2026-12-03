@@ -1459,9 +1459,27 @@ public class AgentRunEventRecorder {
             invocationMetrics(changedInvocations);
         }
         AgentRunView updatedRun = findRun(run.projectId(), run.id()).orElse(run);
+        String toolCallId = arguments.path("toolCallId").asText("");
+        String invocationId = arguments.path("invocationId").asText("");
+        if (!toolCallId.isBlank() && invocationId.isBlank()) {
+            invocationId = jdbc.queryForList("""
+                    SELECT invocation_id::text FROM agent_tool_invocation
+                    WHERE run_id=? AND tool_call_id=?
+                      AND turn_sequence=(SELECT max(sequence_no) FROM agent_step WHERE run_id=? AND type='MODEL_TURN')
+                    """, String.class, run.id(), toolCallId, run.id()).stream().findFirst().orElse("");
+        } else if (toolCallId.isBlank() && !invocationId.isBlank()) {
+            try {
+                toolCallId = jdbc.queryForList("""
+                        SELECT tool_call_id FROM agent_tool_invocation
+                        WHERE run_id=? AND invocation_id=?
+                        """, String.class, run.id(), UUID.fromString(invocationId)).stream().findFirst().orElse("");
+            } catch (IllegalArgumentException ignored) {
+                invocationId = "";
+            }
+        }
         event(run,isError ? "TOOL_CALL_FAILED" : "TOOL_CALL_COMPLETED",json.createObjectNode()
-                .put("callId",arguments.path("toolCallId").asText()).put("toolName",toolName)
-                .put("invocationId",jdbc.queryForList("SELECT invocation_id::text FROM agent_tool_invocation WHERE run_id=? AND tool_call_id=? AND turn_sequence=(SELECT max(sequence_no) FROM agent_step WHERE run_id=? AND type='MODEL_TURN')",String.class,run.id(),arguments.path("toolCallId").asText(),run.id()).stream().findFirst().orElse(""))
+                .put("callId",toolCallId).put("toolCallId",toolCallId).put("toolName",toolName)
+                .put("invocationId",invocationId)
                 .put("status",result.path("status").asText(isError ? "FAILED" : "SUCCEEDED"))
                 .put("effect",result.path("effect").asText())
                 .put("errorCode",result.path("error").isObject() ? result.path("error").path("code").asText() : result.path("error").asText())

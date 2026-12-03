@@ -12,7 +12,7 @@ import org.springframework.stereotype.Service;
 
 import java.util.UUID;
 
-/** Memory Job 的项目管理员入口；默认开关关闭时不接受新 Job。 */
+/** Memory Job 的项目管理员入口；抽取/索引任务能力默认常开。 */
 @Service
 public class AiJobAdminService {
 
@@ -32,9 +32,6 @@ public class AiJobAdminService {
     /** 管理员显式创建一次 Memory 提取任务；事务提交后派发到 Redis Stream，由 Python 认领。 */
     public AiJobView create(UUID projectId, UUID userId) {
         access.requireAdmin(projectId, userId);
-        if (!properties.enabled()) {
-            throw new BusinessException(ErrorCode.AGENT_MEMORY_JOB_DISABLED);
-        }
         return AiJobView.from(jobs.create(projectId, "{}", userId));
     }
 

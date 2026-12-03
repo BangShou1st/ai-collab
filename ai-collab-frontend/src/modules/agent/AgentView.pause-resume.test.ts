@@ -23,13 +23,21 @@ const mocks = vi.hoisted(() => ({
   stream: vi.fn(),
 }))
 
+vi.mock('../ai/AiModelSelector.vue', () => ({
+  default: {
+    props: ['modelValue', 'preferStoredSelection', 'disabled', 'disabledReason', 'contextTokensUsed', 'ariaLabel', 'placeholder'],
+    emits: ['update:modelValue'],
+    template: '<div data-test="agent-model-selector-stub" :data-disabled="String(disabled)" :data-model="modelValue ?? \'\'" @click="$emit(\'update:modelValue\', \'model-1\')" />',
+  },
+}))
+
 vi.mock('vue-router', () => ({
   useRoute: () => mocks.route,
   useRouter: () => ({ replace: mocks.replace }),
 }))
 
 vi.mock('element-plus', () => ({
-  ElMessage: { success: vi.fn(), error: vi.fn() },
+  ElMessage: { success: vi.fn(), error: vi.fn(), warning: vi.fn() },
   ElMessageBox: { prompt: vi.fn(), confirm: vi.fn() },
 }))
 
@@ -97,6 +105,7 @@ const stubs = {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  localStorage.setItem('ai-collab:last-model-config-id', 'model-1')
   mocks.sessions.mockResolvedValue(response([{
     id: 'session-1', projectId: 'project-1', creatorId: 'user-1', title: '项目检查',
     status: 'ACTIVE', version: 0, createdAt: '2026-07-30T00:00:00Z', updatedAt: '2026-07-30T00:00:00Z',
@@ -105,6 +114,7 @@ beforeEach(() => {
   mocks.messages.mockResolvedValue(response([]))
   mocks.skills.mockResolvedValue(response([]))
   mocks.runApprovals.mockResolvedValue(response([]))
+  mocks.latestRun.mockResolvedValue(response(detail('RUNNING')))
   mocks.runEvents.mockResolvedValue(response([]))
   mocks.run.mockResolvedValue(response(detail('RUNNING')))
   mocks.continueRun.mockResolvedValue(response({ ...runBase, status: 'QUEUED' }))
@@ -117,6 +127,8 @@ const mountView = async () => {
     global: { directives: { loading: () => undefined }, stubs },
   })
   await flushPromises()
+  // Existing-session tests explicitly choose a model; historical sessions do not inherit the draft preference.
+  await wrapper.get('[data-test="agent-model-selector"]').trigger('click')
   return wrapper
 }
 
@@ -126,8 +138,9 @@ describe('暂停与输入续跑交互', () => {
     mocks.run.mockResolvedValue(response(detail('PAUSED', '2026-10-06T08:00:00Z')))
     const wrapper = await mountView()
 
-    expect(wrapper.find('[data-test="agent-paused-banner"]').exists()).toBe(true)
-    expect(wrapper.find('[data-test="agent-paused-banner"]').text()).toContain('已暂停，进度已保留')
+    expect(wrapper.get('[data-test="agent-run-progress"]').text()).toContain('运行 · 已暂停')
+    expect(wrapper.find('[data-test="agent-paused-banner"]').exists()).toBe(false)
+    expect((wrapper.find('textarea').element as HTMLTextAreaElement).placeholder).toContain('继续')
     expect(wrapper.find('[data-test="agent-pause"]').exists()).toBe(false)
     // 暂停后 SSE 不活跃是正常状态：不发起无意义重连
     expect(mocks.stream).not.toHaveBeenCalled()
@@ -140,25 +153,34 @@ describe('暂停与输入续跑交互', () => {
     const wrapper = await mountView()
 
     expect(wrapper.find('[data-test="agent-pause"]').exists()).toBe(true)
+    expect(wrapper.get('[data-test="agent-pause"]').attributes('aria-label')).toBe('暂停 Agent')
+    expect(wrapper.get('[data-test="agent-pause"]').classes()).toContain('pause-action')
+    expect(wrapper.findAll('.composer-send button')).toHaveLength(1)
+    expect(wrapper.get('[data-test="agent-run-progress"]').element.closest('.conversation-head')).not.toBeNull()
+    expect(wrapper.get('[data-test="agent-run-progress"] strong').classes()).toContain('sr-only')
+    expect(wrapper.find('[data-test="agent-main-state"]').exists()).toBe(false)
     const streamsBeforePause = mocks.stream.mock.calls.length
     await wrapper.find('[data-test="agent-pause"]').trigger('click')
     await flushPromises()
 
     expect(mocks.pause).toHaveBeenCalledWith('project-1', 'run-1')
-    expect(wrapper.find('[data-test="agent-paused-banner"]').exists()).toBe(true)
+    expect(mocks.cancel).not.toHaveBeenCalled()
+    expect(wrapper.get('[data-test="agent-run-progress"]').text()).toContain('运行 · 已暂停')
+    expect(wrapper.find('[data-test="agent-paused-banner"]').exists()).toBe(false)
     // 已确认暂停后不再新增执行流订阅
     expect(mocks.stream.mock.calls.length).toBe(streamsBeforePause)
     wrapper.unmount()
   })
 
-  it('正在暂停（意图已受理、尚未确认）显示区分中的状态，不提供第二个暂停', async () => {
+  it('正在暂停（意图已受理、尚未确认）显示状态并禁用唯一暂停按钮', async () => {
     mocks.latestRun.mockResolvedValue(response(detail('RUNNING', '2026-10-06T08:00:00Z')))
     mocks.run.mockResolvedValue(response(detail('RUNNING', '2026-10-06T08:00:00Z')))
     const wrapper = await mountView()
 
-    expect(wrapper.find('[data-test="agent-pausing-banner"]').exists()).toBe(true)
-    expect(wrapper.find('[data-test="agent-pausing-banner"]').text()).toContain('正在暂停，当前步骤完成后保留进度')
-    expect(wrapper.find('[data-test="agent-pause"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="agent-pausing-banner"]').exists()).toBe(false)
+    expect(wrapper.get('[data-test="agent-run-progress"]').text()).toContain('运行 · 正在暂停')
+    expect(wrapper.find('.live-phase-chip').exists()).toBe(false)
+    expect(wrapper.get('[data-test="agent-pause"]').attributes('disabled')).toBeDefined()
     wrapper.unmount()
   })
 
@@ -279,7 +301,7 @@ describe('输入续跑响应的页面作用域（F2）', () => {
     } finally { wrapper.unmount() }
   })
 
-  it('切回原会话后（恢复代次已变化）迟到续跑响应仍不生效', async () => {
+  it('切回原会话后，迟到续跑响应只清理原会话已提交草稿', async () => {
     mocks.sessions.mockResolvedValue(response([sessionOf('session-1', '会话一'), sessionOf('session-2', '会话二')]))
     mocks.latestRun.mockResolvedValue(response(detail('PAUSED', '2026-10-06T08:00:00Z')))
     let resolveSubmit!: (value: unknown) => void
@@ -294,13 +316,17 @@ describe('输入续跑响应的页面作用域（F2）', () => {
       await input.setValue('B里输入的草稿')
       await wrapper.findAll('button.session')[0].trigger('click')
       await flushPromises()
-      expect((input.element as HTMLTextAreaElement).value).toBe('B里输入的草稿')
+      expect((input.element as HTMLTextAreaElement).value).toBe('继续')
       resolveSubmit(response({ ...runBase, status: 'QUEUED', pauseRequestedAt: null }))
       await flushPromises()
-      // 响应已过期：草稿保留、不重启订阅、不把已暂停视图改成恢复中
-      expect((input.element as HTMLTextAreaElement).value).toBe('B里输入的草稿')
+      // 原会话的已提交问题被清理；B 的未发送草稿不受影响。
+      expect((input.element as HTMLTextAreaElement).value).toBe('')
       expect(mocks.stream).not.toHaveBeenCalled()
-      expect(wrapper.find('[data-test="agent-paused-banner"]').exists()).toBe(true)
+      expect(wrapper.get('[data-test="agent-run-progress"]').text()).toContain('运行 · 已暂停')
+      expect(wrapper.find('[data-test="agent-paused-banner"]').exists()).toBe(false)
+      await wrapper.findAll('button.session')[1].trigger('click')
+      await flushPromises()
+      expect((input.element as HTMLTextAreaElement).value).toBe('B里输入的草稿')
     } finally { wrapper.unmount() }
   })
 
@@ -429,10 +455,10 @@ describe('同一运行旧控制回包的顺序核对（F4）', () => {
       consume({ runId: 'run-1', sequence: 4, type: 'RUN_PAUSE_REQUESTED', createdAt: '2026-10-06T08:00:01Z', payload: {} })
       consume({ runId: 'run-1', sequence: 5, type: 'RUN_PAUSED', createdAt: '2026-10-06T08:00:02Z', payload: {} })
       await flushPromises()
-      expect(wrapper.find('[data-test="agent-paused-banner"]').exists()).toBe(true)
+      expect(wrapper.get('[data-test="agent-run-progress"]').text()).toContain('运行 · 已暂停')
       resolvePause(response(detail('RUNNING', '2026-10-06T08:00:00Z')))
       await flushPromises()
-      expect(wrapper.find('[data-test="agent-paused-banner"]').exists()).toBe(true)
+      expect(wrapper.get('[data-test="agent-run-progress"]').text()).toContain('运行 · 已暂停')
       expect(wrapper.find('[data-test="agent-pausing-banner"]').exists()).toBe(false)
       expect(signals[0]?.aborted).toBe(false)
     } finally { wrapper.unmount() }

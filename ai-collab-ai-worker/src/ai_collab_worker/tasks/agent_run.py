@@ -21,6 +21,7 @@ checkpoint/日志；heartbeat cancel/pause 由 stream 框架代办，本处理�
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import uuid
 from collections.abc import Mapping
@@ -51,9 +52,7 @@ from ai_collab_worker.contract.agent_run import (
     AgentHeartbeatResponse,
     AgentRunContext,
     CitationWire,
-    CompleteModelInfo,
     CompleteRequest,
-    CompleteTokenUsage,
     FailRequest,
     PendingResume,
     PendingResumeKind,
@@ -70,6 +69,7 @@ from ai_collab_worker.tasks.stream import (
 
 if TYPE_CHECKING:
     from langchain_core.runnables import RunnableConfig
+    from redis.asyncio import Redis
 
     from ai_collab_worker.retrieval.pipeline import KnowledgeSearchPipeline
 
@@ -80,6 +80,8 @@ ERROR_CONTEXT_INVALID: Final[str] = "AGENT_CONTEXT_INVALID"
 ERROR_RUNTIME_UNAVAILABLE: Final[str] = "AGENT_RUNTIME_UNAVAILABLE"
 ERROR_COMPLETE_FAILED: Final[str] = "AGENT_COMPLETE_FAILED"
 ERROR_INTERNAL: Final[str] = "AGENT_INTERNAL"
+CANCEL_KEY_PREFIX: Final[str] = "ai:agent:cancel:"
+CANCEL_POLL_SECONDS: Final[float] = 0.2
 
 COMPLETE_ATTEMPTS: Final[int] = 3
 COMPLETE_BACKOFF_SECONDS: Final[float] = 0.5
@@ -173,6 +175,7 @@ class AgentRunHandler:
         runtime_db: AgentRuntimeDatabase,
         search_pipeline: KnowledgeSearchPipeline | None = None,
         worker_id: str,
+        redis: Redis | None = None,
     ) -> None:
         self._settings = settings
         self._java = java
@@ -181,6 +184,7 @@ class AgentRunHandler:
         self._runtime_db = runtime_db
         self._search_pipeline = search_pipeline
         self._worker_id = worker_id
+        self._redis = redis
 
     async def __call__(self, context: TaskContext) -> Mapping[str, object]:
         try:
@@ -229,6 +233,7 @@ class AgentRunHandler:
             user_id=_as_uuid(graph_context.user_id),
             project_id=_as_uuid(graph_context.project_id),
             token_fn=lambda: context.token,
+            model_config_id=graph_context.model_config_id,
         )
         config = cast(
             "RunnableConfig",
@@ -239,16 +244,46 @@ class AgentRunHandler:
         )
         entry = await self._entry(graph_context, run_id, saver)
         emitter.start()
+        graph_task = asyncio.create_task(graph.ainvoke(entry, config=config))
+        watcher = (
+            asyncio.create_task(self._watch_cancel(run_id, graph_task, context))
+            if self._redis is not None
+            else None
+        )
         try:
-            result = await graph.ainvoke(entry, config=config)
+            result = await graph_task
         except asyncio.CancelledError:
             await self._on_cancel(context)
             if context.abandoned or not (context.cancel_requested or context.pause_requested):
                 raise  # 停机取消：不回调、不 ACK
             return {"outcome": "canceled" if context.cancel_requested else "paused"}
         finally:
+            if watcher is not None:
+                watcher.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await watcher
             await emitter.aclose()
         return await self._finalize(context, result)
+
+    async def _watch_cancel(
+        self, run_id: str, graph_task: asyncio.Task[Any], context: TaskContext
+    ) -> None:
+        """毫秒级取消：轮询 Redis cancel key，命中后立即取消 astream 任务。"""
+
+        from redis.exceptions import RedisError
+
+        assert self._redis is not None
+        while not graph_task.done():
+            try:
+                if await self._redis.exists(CANCEL_KEY_PREFIX + run_id):
+                    context.cancel_requested = True
+                    graph_task.cancel()
+                    return
+            except (RedisError, OSError):
+                # Redis 抖动时退让给 heartbeat 取消信号，避免误判。
+                await asyncio.sleep(1.0)
+                continue
+            await asyncio.sleep(CANCEL_POLL_SECONDS)
 
     async def _entry(self, graph_context: AgentRunContext, run_id: str, saver: Any) -> Any:
         """入口三分支：resume（pendingResume）/ 崩溃恢复（input=None）/ 全新。"""
@@ -316,13 +351,17 @@ class AgentRunHandler:
             final_message=final_message or None,
             citations=_citations_of(state.get("citations")) if final_message is not None else (),
             steps_used=int(state.get("steps_used", 0)),
-            tokens=CompleteTokenUsage(
-                input=int(state.get("input_tokens", 0)),
-                output=int(state.get("output_tokens", 0)),
-            ),
-            model=CompleteModelInfo(
-                provider=str(state.get("model_provider") or ""),
-                name=str(state.get("model_name") or ""),
+            tool_calls_used=int(state.get("tool_calls_used", 0)),
+            input_tokens=int(state.get("input_tokens", 0)),
+            output_tokens=int(state.get("output_tokens", 0)),
+            cached_tokens=int(state.get("cached_tokens", 0)),
+            model_provider=str(state.get("model_provider") or ""),
+            model_name=str(state.get("model_name") or ""),
+            context_tokens_used=int(state.get("context_tokens_used", 0)),
+            context_window_tokens=int(state.get("context_window_tokens", 0)),
+            compaction_count=int(state.get("compaction_count", 0)),
+            compaction_summary=(
+                str(state.get("compaction_summary")) if state.get("compaction_summary") else None
             ),
         )
         for attempt in range(1, COMPLETE_ATTEMPTS + 1):
@@ -372,15 +411,25 @@ def _pending_payload(pending: PendingResume) -> dict[str, Any]:
 def _citations_of(raw: object) -> tuple[CitationWire, ...]:
     if not isinstance(raw, list | tuple):
         return ()
-    citations: list[CitationWire] = []
+    # 与 Java 最终复核的 50 条上限对齐。后读到的正文证据通常更具体，
+    # 因此按最新有效读取保序去重，再保留末尾 50 条，避免早期检索结果挤掉正文引用。
+    citations: dict[tuple[str, int, str, str | None], CitationWire] = {}
     for item in raw:
         if not isinstance(item, Mapping):
             continue
         try:
-            citations.append(CitationWire.model_validate(dict(item)))
+            citation = CitationWire.model_validate(dict(item))
         except Exception:
             continue  # 引用形状违规不阻断收口
-    return tuple(citations)
+        identity = (
+            citation.document_id,
+            citation.chunk_no,
+            citation.content_hash,
+            citation.body_snapshot_id,
+        )
+        citations.pop(identity, None)
+        citations[identity] = citation
+    return tuple(list(citations.values())[-50:])
 
 
 def _as_uuid(value: str) -> uuid.UUID:

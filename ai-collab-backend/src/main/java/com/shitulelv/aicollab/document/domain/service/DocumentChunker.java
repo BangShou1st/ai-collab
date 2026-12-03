@@ -246,10 +246,18 @@ public class DocumentChunker {
             if (!inCodeBlock) {
                 boolean markdownHeading = trimmed.matches("^#{1,6}\\s+.+");
                 boolean legalClauseHeading = trimmed.matches("^(第[0-9一二三四五六七八九十百]+[条章节款]|条款\\s*[0-9]+).*");
+                // 纯文本/RST 原文常把正文按 ~72 列硬换行，任意短行都可能是正文首行。
+                // 因此推断标题只认强信号：RST 下划线、缩进定义或编号条款；
+                // 不再用“下一行以标点结尾”之类的弱信号，否则会把正文首行当标题切碎。
                 boolean inferredHeading = !trimmed.isBlank()
                         && trimmed.codePointCount(0, trimmed.length()) <= 80
-                        && !trimmed.matches(".*[。！？.!?；;]$")
-                        && offset > bodyStart;
+                        && !trimmed.matches(".*[。！？.!?；:：,，]$")
+                        && !trimmed.matches("^[-=*+>#|`].*")
+                        && !trimmed.matches("^\\.\\.\\s+.*")
+                        && !trimmed.contains("::")
+                        && offset > bodyStart
+                        && isParagraphStart(text, bodyStart, offset)
+                        && isStrongHeadingFollow(text, offset + line.length() + 1);
 
                 if (markdownHeading || legalClauseHeading || (inferredHeading && text.substring(bodyStart, Math.min(offset, text.length())).endsWith("\n\n"))) {
                     flush(result, currentHeading, text, bodyStart, Math.min(offset, text.length()));
@@ -271,6 +279,23 @@ public class DocumentChunker {
         if (!content.isBlank()) {
             result.add(new Section(heading, content, start + raw.indexOf(content)));
         }
+    }
+
+    /** 前一段必须以空行结束，避免把硬换行的正文行当成新章节。 */
+    private static boolean isParagraphStart(String text, int bodyStart, int offset) {
+        if (offset <= bodyStart) return false;
+        int end = Math.min(offset, text.length());
+        return text.substring(bodyStart, end).endsWith("\n\n");
+    }
+
+    /** 只有下划线或缩进定义这类强信号才把上一行当标题；硬换行正文不算。 */
+    private static boolean isStrongHeadingFollow(String text, int nextLineOffset) {
+        if (nextLineOffset >= text.length()) return true;
+        String rest = text.substring(nextLineOffset);
+        int lineEnd = rest.indexOf('\n');
+        String next = (lineEnd < 0 ? rest : rest.substring(0, lineEnd)).trim();
+        if (next.matches("^[=\\-~^\"'#*+]{3,}$")) return true;
+        return rest.startsWith("  ") || rest.startsWith("\t");
     }
 
     private static int chooseStructuralEnd(String content, int start) {

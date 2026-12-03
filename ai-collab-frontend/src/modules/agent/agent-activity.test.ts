@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { groupAgentActivities, reduceAgentActivities } from './agent-activity'
+import { groupAgentActivities, reduceAgentActivities, toolCallCountOf } from './agent-activity'
 import type { AgentRunEvent } from './types'
 
 function evt(seq: number, type: AgentRunEvent['type'], payload: Record<string, unknown> = {}): AgentRunEvent {
@@ -7,6 +7,59 @@ function evt(seq: number, type: AgentRunEvent['type'], payload: Record<string, u
 }
 
 describe('reduceAgentActivities', () => {
+  it('does not count an unstarted proposal as a failed operation after run success', () => {
+    const list = reduceAgentActivities([
+      evt(1, 'TOOL_CALL_PROPOSED', { callId: 'proposal-1', toolName: 'create_task_after_approval' }),
+      evt(2, 'RUN_SUCCEEDED'),
+    ])
+
+    expect(list).toHaveLength(0)
+    expect(list.some(row => row.status === 'failed')).toBe(false)
+  })
+
+  it.each([
+    ['APPROVAL_APPROVED', 'done', '提案已批准并执行', '已批准'],
+    ['APPROVAL_REJECTED', 'failed', '提案已拒绝', '已拒绝'],
+    ['APPROVAL_EXPIRED', 'failed', '提案已过期', '已过期'],
+  ] as const)('closes the matching open write proposal when approval becomes %s', (type, status, detail, approvalTitle) => {
+    const list = reduceAgentActivities([
+      evt(1, 'TOOL_CALL_PROPOSED', { callId: 'write-call', toolName: 'create_task_after_approval' }),
+      evt(2, 'APPROVAL_REQUESTED', { approvalId: 'approval-1' }),
+      evt(3, 'TOOL_CALL_PROPOSED', { callId: 'read-call', toolName: 'list_tasks' }),
+      evt(4, type, { approvalId: 'approval-1' }),
+    ])
+    const proposal = list.find(row => row.key === 'tool:write-call')
+    const unrelated = list.find(row => row.key === 'tool:read-call')
+    const approval = list.find(row => row.key === 'approval:approval-1')
+
+    expect(proposal?.status).toBe(status)
+    expect(proposal?.detail).toBe(detail)
+    expect(unrelated?.status).toBe('running')
+    expect(approval?.title).toBe(approvalTitle)
+  })
+
+  it('reads tool calls from both toolCallCount and legacy toolCalls payloads', () => {
+    expect(toolCallCountOf({ toolCallCount: 2 })).toBe(2)
+    expect(toolCallCountOf({ toolCalls: 3 })).toBe(3)
+    expect(toolCallCountOf({ toolCalls: [{}, {}] })).toBe(2)
+    expect(toolCallCountOf({ toolCallCount: 0, toolCalls: 2 })).toBe(0)
+    expect(toolCallCountOf({})).toBe(0)
+    expect(toolCallCountOf(null)).toBe(0)
+  })
+  it('narrates a tool turn when only the legacy toolCalls field is present', () => {
+    const list = reduceAgentActivities([
+      evt(1, 'MODEL_COMPLETED', { toolCalls: 1, content: '我先核对任务。' }),
+      evt(2, 'TOOL_CALL_COMPLETED', { callId: 'c1', toolName: 'list_tasks' }),
+    ])
+    expect(list).toHaveLength(2)
+    expect(list[0].kind).toBe('narration')
+    expect(list[0].detail).toBe('我先核对任务。')
+  })
+  it('does not narrate a legacy text-only final turn', () => {
+    expect(reduceAgentActivities([
+      evt(1, 'MODEL_COMPLETED', { toolCalls: 0, content: '最终结论' }),
+    ])).toHaveLength(0)
+  })
   it('aggregates same callId lifecycle into one activity', () => {
     const list = reduceAgentActivities([
       evt(1, 'TOOL_CALL_STARTED', { callId: 'c1', toolName: 'list_tasks' }),
@@ -16,6 +69,67 @@ describe('reduceAgentActivities', () => {
     expect(list[0].title).toBe('读取项目任务')
     expect(list[0].status).toBe('done')
     expect(list[0].count).toBe(18)
+  })
+  it('merges proposal callId with invocationId and collapses a repeated completion event', () => {
+    const list = reduceAgentActivities([
+      evt(1, 'TOOL_CALL_PROPOSED', { callId: 'model-call-7', toolName: 'get_project_overview' }),
+      evt(2, 'TOOL_CALL_STARTED', { invocationId: 'invocation-7', toolName: 'get_project_overview' }),
+      evt(3, 'TOOL_CALL_COMPLETED', {
+        callId: 'model-call-7', invocationId: 'invocation-7', toolName: 'get_project_overview', status: 'SUCCEEDED',
+      }),
+      evt(4, 'TOOL_CALL_COMPLETED', { invocationId: 'invocation-7', toolName: 'get_project_overview', status: 'SUCCEEDED' }),
+    ])
+
+    expect(list).toHaveLength(1)
+    expect(list[0].title).toBe('读取项目概览')
+    expect(list[0].status).toBe('done')
+    expect(list[0].raw).toHaveLength(4)
+  })
+  it('keeps worker and backend lifecycle events for one invocation in a single successful row', () => {
+    const list = reduceAgentActivities([
+      evt(1, 'TOOL_CALL_PROPOSED', { callId: 'provider-call-8', toolName: 'get_project_overview' }),
+      evt(2, 'TOOL_CALL_STARTED', {
+        invocationId: 'ledger-invocation-8', toolCallId: 'provider-call-8', toolName: 'get_project_overview',
+      }),
+      evt(3, 'TOOL_CALL_STARTED', { toolCallId: 'provider-call-8', toolName: 'get_project_overview' }),
+      evt(4, 'TOOL_CALL_COMPLETED', { toolCallId: 'provider-call-8', toolName: 'get_project_overview', status: 'SUCCEEDED' }),
+      evt(5, 'TOOL_CALL_COMPLETED', {
+        callId: 'provider-call-8', invocationId: 'ledger-invocation-8',
+        toolName: 'get_project_overview', status: 'SUCCEEDED',
+      }),
+    ])
+
+    expect(list).toHaveLength(1)
+    expect(list[0].status).toBe('done')
+    expect(list[0].raw).toHaveLength(5)
+  })
+  it('reconciles legacy duplicate lifecycles without collapsing repeated calls to the same tool', () => {
+    const list = reduceAgentActivities([
+      evt(1, 'TOOL_CALL_STARTED', { invocationId: 'legacy-invocation-1', toolName: 'get_project_overview' }),
+      evt(2, 'TOOL_CALL_COMPLETED', { callId: '', invocationId: '', toolName: 'get_project_overview', status: 'SUCCEEDED' }),
+      evt(3, 'TOOL_CALL_STARTED', { invocationId: 'legacy-invocation-2', toolName: 'get_project_overview' }),
+      evt(4, 'TOOL_CALL_COMPLETED', { callId: '', invocationId: '', toolName: 'get_project_overview', status: 'SUCCEEDED' }),
+      evt(5, 'TOOL_CALL_PROPOSED', { toolCallId: 'provider-call-1', toolName: 'get_project_overview' }),
+      evt(6, 'TOOL_CALL_STARTED', { toolCallId: 'provider-call-1', toolName: 'get_project_overview' }),
+      evt(7, 'TOOL_CALL_COMPLETED', { toolCallId: 'provider-call-1', toolName: 'get_project_overview', status: 'OK' }),
+      evt(8, 'TOOL_CALL_PROPOSED', { toolCallId: 'provider-call-2', toolName: 'get_project_overview' }),
+      evt(9, 'TOOL_CALL_STARTED', { toolCallId: 'provider-call-2', toolName: 'get_project_overview' }),
+      evt(10, 'TOOL_CALL_COMPLETED', { toolCallId: 'provider-call-2', toolName: 'get_project_overview', status: 'OK' }),
+    ])
+
+    expect(list).toHaveLength(2)
+    expect(list.map(activity => activity.status)).toEqual(['done', 'done'])
+    expect(list.map(activity => activity.raw)).toHaveLength(2)
+    expect(list.map(activity => activity.raw.length)).toEqual([5, 5])
+  })
+  it('keeps distinct calls to the same read tool separate', () => {
+    const list = reduceAgentActivities([
+      evt(1, 'TOOL_CALL_COMPLETED', { callId: 'model-call-1', toolName: 'get_project_overview' }),
+      evt(2, 'TOOL_CALL_COMPLETED', { callId: 'model-call-2', toolName: 'get_project_overview' }),
+    ])
+
+    expect(list).toHaveLength(2)
+    expect(list[0].key).not.toBe(list[1].key)
   })
   it('shows running verb while in progress', () => {
     const list = reduceAgentActivities([evt(1, 'TOOL_CALL_STARTED', { callId: 'c1', toolName: 'list_tasks' })])
@@ -293,6 +407,22 @@ describe('auto-retry review regressions (20261006)', () => {
       evt(5, 'WAITING_FOR_USER_INPUT'),
     ])
     expect(rows.some((row) => row.key === 'waiting:input')).toBe(true)
+  })
+
+  it('shows the actual clarification question instead of a generic input banner', () => {
+    const question = '请确认任务负责人和截止日期。'
+    const waiting = reduceAgentActivities([
+      evt(1, 'TOOL_CALL_STARTED', { callId: 'input-call', toolName: 'request_user_input' }),
+      evt(2, 'WAITING_FOR_USER_INPUT', { question }),
+    ]).find(row => row.key === 'waiting:input')
+
+    expect(waiting?.detail).toBe(question)
+  })
+
+  it('provides a useful fallback when a legacy waiting event has no question', () => {
+    const waiting = reduceAgentActivities([evt(1, 'WAITING_FOR_USER_INPUT')])
+      .find(row => row.key === 'waiting:input')
+    expect(waiting?.detail).toContain('Agent 尚未给出具体问题')
   })
 
   it('R2: closes the earlier retry row once the next attempt failed again', () => {

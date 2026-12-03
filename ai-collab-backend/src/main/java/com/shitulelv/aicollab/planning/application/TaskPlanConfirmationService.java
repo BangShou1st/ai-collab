@@ -2,6 +2,9 @@ package com.shitulelv.aicollab.planning.application;
 
 import com.shitulelv.aicollab.common.exception.BusinessException;
 import com.shitulelv.aicollab.common.exception.ErrorCode;
+import com.shitulelv.aicollab.collaboration.application.port.ProjectEventDraft;
+import com.shitulelv.aicollab.collaboration.application.service.ProjectEventPublicationService;
+import com.shitulelv.aicollab.collaboration.domain.model.ProjectEventType;
 import com.shitulelv.aicollab.planning.domain.PlanTask;
 import com.shitulelv.aicollab.planning.domain.PlanningRequestHash;
 import com.shitulelv.aicollab.planning.domain.TaskPlanDraft;
@@ -40,6 +43,8 @@ public class TaskPlanConfirmationService {
     private final TaskPlanActionPolicy actionPolicy;
     private final NotificationApplicationService notifications;
     private final DashboardCacheService dashboardCache;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ProjectEventPublicationService projectEvents;
 
     public TaskPlanConfirmationService(ProjectAccessGuard access, TaskPlanRepository repository,
                                        JdbcTemplate jdbc, PlatformTransactionManager manager,
@@ -223,6 +228,8 @@ public class TaskPlanConfirmationService {
                 Map.of("milestoneCount", milestoneIds.size(),
                         "taskCount", taskIds.size(),
                         "dependencyCount", dependencies));
+        publishConfirmedEvent(projectId, planId, actor, milestoneIds.size(), taskIds.size(),
+                dependencies);
         dashboardCache.evictAfterCommit(projectId);
         notifications.create(projectId, plan.createdBy(),
                 "PLAN_CONFIRMED", "AI 规划已确认",
@@ -269,5 +276,23 @@ public class TaskPlanConfirmationService {
                     projectId, actor, action, planId, auditFailure);
         }
     }
+
+    private void publishConfirmedEvent(UUID projectId, UUID planId, UUID actor,
+            int milestones, int tasks, int dependencies) {
+        if (projectEvents == null) return;
+        try {
+            projectEvents.publish(new ProjectEventDraft(projectId, actor,
+                    ProjectEventType.TASK_PLAN_CONFIRMED, "AI_TASK_PLAN", planId,
+                    "确认并落地了 AI 任务规划",
+                    Map.of("milestoneCount", milestones, "taskCount", tasks,
+                            "dependencyCount", dependencies)), () -> { });
+        } catch (BusinessException unavailable) {
+            if (unavailable.getErrorCode() != ErrorCode.PROJECT_EVENT_PUBLISH_UNAVAILABLE) {
+                throw unavailable;
+            }
+            log.warn("项目事件 MQ 不可用，规划确认事件仅保留本地审计: planId={}", planId);
+        }
+    }
+
     private record Claim(UUID id, Map<String, Object> replay) {}
 }

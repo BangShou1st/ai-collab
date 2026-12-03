@@ -7,6 +7,7 @@ import com.shitulelv.aicollab.common.exception.BusinessException;
 import com.shitulelv.aicollab.common.exception.ErrorCode;
 import org.springframework.stereotype.Service;
 
+import java.time.Duration;
 import java.util.UUID;
 
 /**
@@ -14,8 +15,11 @@ import java.util.UUID;
  */
 @Service
 public class AgentCancellationService {
+    public static final String CANCEL_KEY_PREFIX = "ai:agent:cancel:";
     private final AgentRepository repository;
     private final java.util.concurrent.ConcurrentMap<UUID, Thread> running = new java.util.concurrent.ConcurrentHashMap<>();
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private org.springframework.data.redis.core.StringRedisTemplate redis;
 
     public AutoCloseable register(UUID runId) {
         Thread thread = Thread.currentThread();
@@ -26,6 +30,13 @@ public class AgentCancellationService {
     public void interrupt(UUID runId) {
         Thread thread = running.get(runId);
         if (thread != null) thread.interrupt();
+        try {
+            if (redis != null) {
+                redis.opsForValue().set(CANCEL_KEY_PREFIX + runId, "1", Duration.ofHours(2));
+            }
+        } catch (RuntimeException ignored) {
+            // Redis 不可用时仍保留 DB cancel_requested_at + 本地线程中断。
+        }
     }
 
     public AgentCancellationService(AgentRepository repository) {

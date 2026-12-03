@@ -18,21 +18,25 @@ from ai_collab_worker.contract.planning import (
     PlanTask,
     RepairScope,
 )
-from ai_collab_worker.models.kernel import Completion
+from ai_collab_worker.models.kernel import CallScope, Completion
 from ai_collab_worker.planning.pipeline import PlanningPipeline
 from ai_collab_worker.planning.sources import PlanningRetriever
 from ai_collab_worker.prompts.store import PromptStore
 
 ROOT = Path(__file__).resolve().parents[2]
+MODEL_ID = uuid.UUID("44444444-4444-4444-8444-444444444444")
 
 
 class FakeKernel:
     def __init__(self, responses: list[str]) -> None:
         self._responses = list(responses)
         self.prompts: list[tuple[str, str]] = []
+        self.scopes: list[CallScope] = []
 
-    async def complete(self, scope: object, *, system_prompt: str, user_prompt: str) -> Completion:
-        _ = scope
+    async def complete(
+        self, scope: CallScope, *, system_prompt: str, user_prompt: str
+    ) -> Completion:
+        self.scopes.append(scope)
         self.prompts.append((system_prompt, user_prompt))
         if not self._responses:
             raise AssertionError("unexpected model call")
@@ -232,6 +236,95 @@ async def _full_generation_runs_skeleton_detail_reflect() -> None:
     assert result.metrics.prompt_tokens == 33
     assert result.diagnostics["stages"] == ["SKELETON", "DETAIL", "REFLECT"]
     assert [item[0] for item in seen][:2] == ["SKELETON", "SKELETON"]
+
+
+def test_hard_reflect_issue_repairs_with_json_serializable_scope() -> None:
+    asyncio.run(_hard_reflect_issue_repairs_with_json_serializable_scope())
+
+
+async def _hard_reflect_issue_repairs_with_json_serializable_scope() -> None:
+    import json
+
+    kernel = FakeKernel(
+        [
+            json.dumps(SKELETON, ensure_ascii=False),
+            json.dumps(DETAIL, ensure_ascii=False),
+            json.dumps(
+                {
+                    "issues": [
+                        {
+                            "severity": "HARD",
+                            "targetType": "TASK",
+                            "targetTempKey": "t1",
+                            "field": "description",
+                            "suggestion": "补齐任务说明",
+                        }
+                    ]
+                },
+                ensure_ascii=False,
+            ),
+            '{"milestonePatches":[],"taskPatches":[{"tempKey":"t1","description":"修复后的任务说明"}]}',
+            '{"issues":[]}',
+        ]
+    )
+    pipeline = PlanningPipeline(
+        java=FakeJava(),  # type: ignore[arg-type]
+        kernel=kernel,  # type: ignore[arg-type]
+        prompt_store=PromptStore(ROOT / "prompts"),
+        retriever=PlanningRetriever(None),
+        worker_id="test-worker",
+    )
+
+    async def progress(stage: Any, completed: int, total: int, message: str) -> None:
+        _ = stage, completed, total, message
+
+    result = await pipeline.generate(
+        context(), epoch=3, token_fn=lambda: "token", progress=progress
+    )
+
+    assert result.draft is not None
+    assert result.draft.tasks[0].description == "修复后的任务说明"
+    assert result.diagnostics["stages"] == [
+        "SKELETON",
+        "DETAIL",
+        "REFLECT",
+        "REPAIR",
+        "REFLECT",
+    ]
+    assert '{"t1": ["description"]}' in kernel.prompts[3][1]
+
+
+def test_model_config_id_is_forwarded_to_planning_lease() -> None:
+    asyncio.run(_model_config_id_is_forwarded_to_planning_lease())
+
+
+async def _model_config_id_is_forwarded_to_planning_lease() -> None:
+    import json
+
+    kernel = FakeKernel(
+        [
+            json.dumps(SKELETON, ensure_ascii=False),
+            json.dumps(DETAIL, ensure_ascii=False),
+            '{"issues":[]}',
+        ]
+    )
+    pipeline = PlanningPipeline(
+        java=FakeJava(),  # type: ignore[arg-type]
+        kernel=kernel,  # type: ignore[arg-type]
+        prompt_store=PromptStore(ROOT / "prompts"),
+        retriever=PlanningRetriever(None),
+        worker_id="test-worker",
+    )
+    planning_context = context().model_copy(update={"model_config_id": MODEL_ID})
+    await pipeline.generate(
+        planning_context,
+        epoch=3,
+        token_fn=lambda: "token",
+        progress=lambda *_args: asyncio.sleep(0),
+    )
+
+    assert kernel.scopes
+    assert all(scope.model_config_id == MODEL_ID for scope in kernel.scopes)
 
 
 def test_retry_detail_uses_base_skeleton() -> None:

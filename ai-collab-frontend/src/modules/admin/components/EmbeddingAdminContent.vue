@@ -3,10 +3,12 @@ import { onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Refresh, VideoPlay } from '@element-plus/icons-vue'
 import { showApiError } from '../../../api/api-result'
+import EmptyState from '../../../shared/EmptyState.vue'
 import { embeddingAdminApi, type SystemEmbeddingConfig, type IndexGeneration } from '../embedding-admin-api'
 
 const config = ref<SystemEmbeddingConfig | null>(null)
 const loading = ref(false)
+const loadFailed = ref(false)
 const saving = ref(false)
 const testing = ref(false)
 const reindexing = ref(false)
@@ -33,6 +35,7 @@ const form = reactive({
 
 async function load(): Promise<void> {
   loading.value = true
+  loadFailed.value = false
   try {
     const [cfgRes, genRes] = await Promise.all([
       embeddingAdminApi.get(),
@@ -52,6 +55,7 @@ async function load(): Promise<void> {
       })
     }
   } catch (error) {
+    loadFailed.value = true
     showApiError(error, 'Embedding 配置加载')
   } finally {
     loading.value = false
@@ -153,17 +157,25 @@ onMounted(load)
 <template>
   <div v-loading="loading" class="embedding-wrapper">
     <!-- 警告栏 -->
-    <el-alert
+    <div
       v-if="config && config.staleChunks > 0"
-      type="warning"
-      show-icon
-      :closable="false"
-      title="存在旧模型索引"
-      description="旧索引与新模型不兼容，请先构建新索引再激活。"
-      class="alert-margin"
-    />
+      class="inline-notice inline-notice--warning"
+      role="status"
+    >
+      <div>
+        <strong>存在旧模型索引</strong>
+        <span>旧索引与新模型不兼容，请先构建新索引再激活。</span>
+      </div>
+    </div>
+    <div v-if="loadFailed" class="inline-notice inline-notice--error" role="alert">
+      <div>
+        <strong>向量配置加载失败</strong>
+        <span>当前状态未知，请重试。</span>
+      </div>
+      <el-button size="small" @click="load">重试</el-button>
+    </div>
 
-    <div class="action-topbar">
+    <div v-if="!loadFailed" class="action-topbar">
       <el-button :icon="Refresh" @click="load">刷新状态</el-button>
       <el-button :loading="testing" :icon="VideoPlay" @click="testConnection">测试连接与探测维度</el-button>
       <el-button type="warning" :disabled="form.dimensions < 1" :loading="reindexing" @click="reindex">
@@ -172,19 +184,19 @@ onMounted(load)
       <el-button type="primary" :loading="saving" @click="save">保存配置</el-button>
     </div>
 
-    <div class="embedding-cards">
+    <div v-if="!loadFailed" class="embedding-cards">
       <el-card class="box-card" shadow="never">
         <template #header><strong>系统 Embedding 配置</strong></template>
         <el-form label-position="top">
           <div class="form-grid">
-            <el-form-item label="Provider 类型">
+            <el-form-item label="接入协议">
               <el-select v-model="form.provider" @change="selectProvider">
                 <el-option label="OpenAI 兼容协议" value="OPENAI_COMPATIBLE" />
                 <el-option label="Ollama 本地部署" value="OLLAMA" />
               </el-select>
             </el-form-item>
 
-            <el-form-item label="模型名称（Model ID）">
+            <el-form-item label="模型 ID">
               <el-input v-model="form.modelName" placeholder="如 text-embedding-3-small 或 bge-m3" />
             </el-form-item>
 
@@ -209,7 +221,13 @@ onMounted(load)
 
       <el-card class="box-card" shadow="never">
         <template #header><strong>知识库索引代际</strong></template>
-        <el-table :data="generations" empty-text="暂无历史代际记录">
+        <EmptyState
+          v-if="generations.length === 0"
+          compact
+          title="暂无索引代际"
+          description="首次构建候选索引后，会在这里显示进度与激活状态。"
+        />
+        <el-table v-else :data="generations">
           <el-table-column prop="modelName" label="模型" min-width="140" />
           <el-table-column label="状态" width="160">
             <template #default="{ row }">
@@ -241,8 +259,34 @@ onMounted(load)
 .embedding-wrapper {
   padding-top: 12px;
 }
-.alert-margin {
-  margin-bottom: 16px;
+.inline-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-surface);
+  background: var(--color-surface);
+  font-size: 12px;
+}
+.inline-notice--warning {
+  border-color: var(--color-warning);
+  background: var(--color-warning-soft);
+}
+.inline-notice--error {
+  border-color: var(--color-danger-border);
+  background: var(--color-danger-soft);
+}
+.inline-notice strong {
+  display: block;
+  color: var(--color-text);
+}
+.inline-notice span {
+  display: block;
+  margin-top: 2px;
+  color: var(--color-text-secondary);
 }
 .action-topbar {
   display: flex;
@@ -257,7 +301,7 @@ onMounted(load)
 }
 .box-card {
   border-radius: 12px;
-  border: 1px solid var(--el-border-color-lighter, #e5e7eb);
+  border: 1px solid var(--el-border-color-lighter, var(--color-border));
 }
 .form-grid {
   display: grid;

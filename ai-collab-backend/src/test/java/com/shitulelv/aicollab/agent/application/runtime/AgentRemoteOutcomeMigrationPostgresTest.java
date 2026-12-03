@@ -36,8 +36,15 @@ class AgentRemoteOutcomeMigrationPostgresTest {
         var sessionId = UUID.randomUUID();
         jdbc.update("INSERT INTO agent_session(id,project_id,creator_id,title) VALUES (?,?,?,'Upgrade')",
                 sessionId, project, user);
-        var run = repository.createRun(project, sessionId, user, "Upgrade", false, "ITERATION_PLANNING", null);
-        jdbc.update("UPDATE agent_run SET status='RUNNING',lease_expires_at=now()+interval '6 minutes',claim_version=1 WHERE id=?", run.id());
+        UUID runId = UUID.randomUUID();
+        jdbc.update("""
+                INSERT INTO agent_run(id,session_id,project_id,requester_id,goal,status,scheduled,
+                    skill_code,page_context_json,max_steps,max_tool_calls,max_children,budget_semantics,
+                    context_policy_version,max_input_tokens,max_output_tokens,claim_version)
+                VALUES (?,?,?,?,'Upgrade','QUEUED',false,'ITERATION_PLANNING',NULL,
+                    12,8,3,'SEPARATED',2,NULL,NULL,0)
+                """, runId, sessionId, project, user);
+        jdbc.update("UPDATE agent_run SET status='RUNNING',lease_expires_at=now()+interval '6 minutes',claim_version=1 WHERE id=?", runId);
         var started = new ModelToolCall("started", "list_tasks", json.createObjectNode());
         var pending = new ModelToolCall("not-started", "list_tasks", json.createObjectNode());
         var timeout = new ModelToolCall("old-timeout", "list_tasks", json.createObjectNode());
@@ -52,27 +59,29 @@ class AgentRemoteOutcomeMigrationPostgresTest {
                 SELECT ?,COALESCE(max(sequence_no),0)+1,'MODEL_TURN',?::jsonb,'',0,0,false,'PROVIDER',1,'fake','fake'
                 FROM agent_step WHERE run_id=?
                 RETURNING sequence_no
-                """, Integer.class, run.id(), turnJson, run.id());
-        jdbc.update("UPDATE agent_run SET steps_used=steps_used+1, version=version+1 WHERE id=?", run.id());
+                """, Integer.class, runId, turnJson, runId);
+        jdbc.update("UPDATE agent_run SET steps_used=steps_used+1, version=version+1 WHERE id=?", runId);
         var calls = List.of(started, pending, timeout);
+        Map<String, UUID> invocationIds = new HashMap<>();
         for (int ordinal = 0; ordinal < calls.size(); ordinal++) {
             var call = calls.get(ordinal);
             UUID invocationId = UUID.nameUUIDFromBytes(
-                    (run.id() + ":" + seq + ":" + ordinal).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    (runId + ":" + seq + ":" + ordinal).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            invocationIds.put(call.id(), invocationId);
             jdbc.update("""
                     INSERT INTO agent_tool_invocation(run_id,turn_sequence,ordinal,invocation_id,tool_call_id,tool_name,arguments_json,status)
                     VALUES (?,?,?,?,?,?,?::jsonb,'PENDING')
-                    """, run.id(), seq, ordinal, invocationId, call.id(), call.name(), call.arguments().toString());
+                    """, runId, seq, ordinal, invocationId, call.id(), call.name(), call.arguments().toString());
         }
-        run = repository.findRun(project, run.id()).orElseThrow();
-        new AgentEventRepository(jdbc, json).append(project, run.id(), AgentEventType.TOOL_CALL_STARTED,
-                json.createObjectNode().put("invocationId", repository.invocationId(run, started).toString())
+        new AgentEventRepository(jdbc, json).append(project, runId, AgentEventType.TOOL_CALL_STARTED,
+                json.createObjectNode().put("invocationId", invocationIds.get(started.id()).toString())
                         .put("callId", started.id()).put("toolName", started.name()));
-        new AgentEventRepository(jdbc, json).append(project, run.id(), AgentEventType.TOOL_CALL_STARTED,
-                json.createObjectNode().put("invocationId", repository.invocationId(run, timeout).toString()));
+        new AgentEventRepository(jdbc, json).append(project, runId, AgentEventType.TOOL_CALL_STARTED,
+                json.createObjectNode().put("invocationId", invocationIds.get(timeout.id()).toString()));
         jdbc.update("UPDATE agent_tool_invocation SET status='FAILED',result_json='{\"status\":\"FAILED\",\"retryable\":true,\"error\":\"TOOL_EXECUTION_TIMEOUT\"}'::jsonb WHERE invocation_id=?",
-                repository.invocationId(run, timeout));
+                invocationIds.get(timeout.id()));
         Flyway.configure().dataSource(ds).load().migrate();
+        var run = repository.findRun(project, runId).orElseThrow();
         assertThat(repository.dispatchedUnsafe(run, started)).isTrue();
         assertThat(repository.dispatchedUnsafe(run, pending)).isFalse();
         assertThat(repository.knownInvocationResult(run, timeout).orElseThrow().path("status").asText()).isEqualTo("UNKNOWN");
@@ -81,9 +90,9 @@ class AgentRemoteOutcomeMigrationPostgresTest {
         assertThatThrownBy(() -> tx.executeWithoutResult(s -> repository.recordInvocationDispatch(current, started,
                 AgentToolExecutionSafety.UNCONFIRMABLE_SIDE_EFFECT))).isInstanceOf(IllegalStateException.class);
         tx.executeWithoutResult(s -> repository.recordFailure(current, "RECOVERY", true));
-        assertThat(jdbc.queryForList("SELECT status FROM agent_tool_invocation WHERE run_id=? ORDER BY ordinal", String.class, run.id()))
+        assertThat(jdbc.queryForList("SELECT status FROM agent_tool_invocation WHERE run_id=? ORDER BY ordinal", String.class, runId))
                 .containsExactly("UNKNOWN", "SKIPPED", "UNKNOWN");
-        assertThat(repository.findRun(project, run.id()).orElseThrow().status().name()).isEqualTo("FAILED");
+        assertThat(repository.findRun(project, runId).orElseThrow().status().name()).isEqualTo("FAILED");
         assertThat(jdbc.queryForObject("SELECT dispatch_claim_version FROM agent_tool_invocation WHERE invocation_id=?", Integer.class,
                 repository.invocationId(run, started))).isEqualTo(-1);
     }

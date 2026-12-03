@@ -154,13 +154,11 @@ class Settings(BaseSettings):
         le=30_000,
         description="query plan 服务端 deadline 上限；实际取 min(请求 deadlineMs, 本值)。",
     )
-    qa_plan_enabled: bool = Field(
-        default=True,
-        description=(
-            "问答 COMPLEX 路由的进程内 query plan 增强（P3 契约 §2.4：Java 侧 "
-            "query.plan.enabled 语义随进程内化迁移到此处；staging 部署前置检查 "
-            "§6.3 要求其生效）。关闭时 COMPLEX 直接使用本地规则结果。"
-        ),
+    qa_search_deadline_ms: int = Field(
+        default=8000,
+        ge=1,
+        le=60_000,
+        description="知识问答内部检索 deadline（毫秒）；大语料库/PDF 手册可上调，默认保持契约 8s。",
     )
     memory_job_deadline_ms: int = Field(
         default=60_000,
@@ -197,10 +195,6 @@ class Settings(BaseSettings):
         ge=10_000,
         le=900_000,
         description="单个规划 attempt 的总 deadline（毫秒）；超时上报可重试失败。",
-    )
-    planning_reflect_enabled: bool = Field(
-        default=True,
-        description="规划细节完成后是否执行反思与受限补丁修复。",
     )
 
     @field_validator("redis_url")

@@ -14,6 +14,10 @@ import com.shitulelv.aicollab.agent.domain.policy.AgentApprovalPolicy;
 import com.shitulelv.aicollab.agent.domain.tool.*;
 import com.shitulelv.aicollab.agent.infrastructure.repository.AgentApprovalRepository;
 import com.shitulelv.aicollab.agent.infrastructure.tool.AgentToolRegistry;
+import com.shitulelv.aicollab.collaboration.application.port.ProjectActorSource;
+import com.shitulelv.aicollab.collaboration.application.port.ProjectEventDraft;
+import com.shitulelv.aicollab.collaboration.application.service.ProjectEventPublicationService;
+import com.shitulelv.aicollab.collaboration.domain.model.ProjectEventType;
 import com.shitulelv.aicollab.common.exception.BusinessException;
 import com.shitulelv.aicollab.common.exception.ErrorCode;
 import com.shitulelv.aicollab.infrastructure.ai.ChatCompletionResult;
@@ -21,6 +25,7 @@ import com.shitulelv.aicollab.infrastructure.ai.turn.ModelTurnResult;
 import com.shitulelv.aicollab.infrastructure.ai.turn.ModelToolCall;
 import com.shitulelv.aicollab.infrastructure.ai.turn.ModelUsage;
 import com.shitulelv.aicollab.project.domain.policy.ProjectAccessGuard;
+import com.shitulelv.aicollab.project.domain.model.ProjectRole;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -30,6 +35,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -56,6 +62,8 @@ public class AgentApprovalService {
     /** 工具账本收口（与审批同一事务；字段注入保持构造器形状）。 */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.shitulelv.aicollab.agent.application.internal.AgentInvocationLedger invocationLedger;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ProjectEventPublicationService projectEvents;
 
     public AgentApprovalService(
             AgentApprovalRepository approvals, AgentToolRegistry tools,
@@ -133,6 +141,17 @@ public class AgentApprovalService {
         JsonNode arguments = tool.normalize(context, patch);
         JsonNode diff = tool.diff(context, arguments);
         String argumentsHash = policy.contentHash(canonical(arguments));
+        Optional<AgentApprovalView> duplicate =
+                approvals.findPendingByRunToolArguments(
+                        run.projectId(), run.id(), call.name(), argumentsHash);
+        if (duplicate.isPresent()) {
+            AgentApprovalView known = duplicate.get();
+            AgentProposalOutcome outcome = new AgentProposalOutcome(
+                    known, AgentProposalOutcome.Operation.UPDATED,
+                    known.arguments(), known.arguments(), known.diff());
+            bindInvocation(invocationId, outcome);
+            return outcome;
+        }
         AgentProposalOutcome outcome = createProposal(run, call, arguments, diff, argumentsHash, family, turn);
         bindInvocation(invocationId, outcome);
         proposalEvent(run,outcome);
@@ -141,6 +160,21 @@ public class AgentApprovalService {
     private void proposalEvent(AgentRunView run,AgentProposalOutcome outcome) {
         events.append(run.projectId(),run.id(),outcome.operation()==AgentProposalOutcome.Operation.CREATED ? AgentEventType.APPROVAL_REQUESTED : AgentEventType.APPROVAL_UPDATED,
                 json.createObjectNode().put("approvalId",outcome.approval().id().toString()).put("revision",outcome.approval().revision()).put("status","RUNNING"));
+        if (projectEvents != null) {
+            try {
+                projectEvents.publish(new ProjectEventDraft(run.projectId(), run.requesterId(),
+                        ProjectEventType.AGENT_APPROVAL_PROPOSED, "AGENT_APPROVAL",
+                        outcome.approval().id(), "Agent 提交了一个待审批提案",
+                        Map.of("runId", run.id().toString(),
+                                "toolName", outcome.approval().toolName())), () -> { });
+            } catch (BusinessException unavailable) {
+                if (unavailable.getErrorCode() != ErrorCode.PROJECT_EVENT_PUBLISH_UNAVAILABLE) {
+                    throw unavailable;
+                }
+                log.warn("项目事件 MQ 不可用，审批提案事件仅保留本地审计: approvalId={}",
+                        outcome.approval().id());
+            }
+        }
     }
 
     private void bindInvocation(UUID invocationId, AgentProposalOutcome outcome) {
@@ -306,22 +340,31 @@ public class AgentApprovalService {
     }
 
     public List<AgentApprovalView> list(UUID projectId, UUID userId, String status) {
-        access.requireMember(projectId, userId);
+        ProjectRole role = access.requireMember(projectId, userId);
         return approvals.list(projectId, status).stream()
-                .filter(approval -> visibility.visibleRun(projectId, approval.runId())).toList();
+                .filter(approval -> canViewInboxEntry(projectId, userId, role, approval)).toList();
     }
 
     public AgentApprovalInboxView inbox(
             UUID projectId, UUID userId, String status, OffsetDateTime updatedSince) {
-        access.requireMember(projectId, userId);
+        ProjectRole role = access.requireMember(projectId, userId);
         List<AgentApprovalView> visible = approvals.list(projectId, status, updatedSince).stream()
-                .filter(approval -> visibility.visibleRun(projectId, approval.runId())).toList();
+                .filter(approval -> canViewInboxEntry(projectId, userId, role, approval)).toList();
         OffsetDateTime maxUpdatedAt = visible.stream()
                 .map(AgentApprovalView::updatedAt)
                 .filter(java.util.Objects::nonNull)
                 .max(OffsetDateTime::compareTo)
                 .orElse(null);
         return new AgentApprovalInboxView(visible, OffsetDateTime.now(clock), maxUpdatedAt);
+    }
+
+    private boolean canViewInboxEntry(UUID projectId, UUID userId, ProjectRole role,
+            AgentApprovalView approval) {
+        if (!visibility.visibleRun(projectId, approval.runId())) {
+            return false;
+        }
+        return role.isAdminOrOwner()
+                || visibility.visibleRunCreatedBy(projectId, approval.runId(), userId);
     }
 
     /**
@@ -388,7 +431,9 @@ public class AgentApprovalService {
         }
 
         // 执行写操作
-        AgentToolResult result = writeTool.execute(toolCtx, approval.arguments());
+        AgentToolResult result = ProjectActorSource.with(
+                ProjectActorSource.AGENT_APPROVED,
+                () -> writeTool.execute(toolCtx, approval.arguments()));
         AgentApprovalView resolved = approvals.approve(
                 approval, approverId, idempotencyKey, json.valueToTree(result));
         // 账本收口与业务写同一事务：恢复重发的同一 invocationId 回放业务结果，

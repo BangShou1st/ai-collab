@@ -22,7 +22,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from ai_collab_worker.api.knowledge_qa import KnowledgeQaService
+from ai_collab_worker.api.knowledge_qa import KnowledgeQaService, _stream_with_heartbeats
 from ai_collab_worker.config import Settings
 from ai_collab_worker.contract.knowledge_search import (
     KnowledgeSearchResponse,
@@ -57,6 +57,7 @@ PROJECT_ID = uuid.UUID("22222222-2222-4222-8222-222222222222")
 SESSION_ID = uuid.UUID("33333333-3333-4333-8333-333333333333")
 DOC_A = uuid.UUID("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
 SNAP_ID = uuid.UUID("55555555-5555-4555-8555-555555555555")
+MODEL_ID = uuid.UUID("44444444-4444-4444-8444-444444444444")
 
 SYSTEM_BODY = "你是知识库助手。\n时间：{{ timeContext }}\n"
 USER_BODY = "<QUESTION>{{ question }}</QUESTION>\n<SOURCES>{{ sources }}</SOURCES>"
@@ -385,6 +386,20 @@ def test_happy_path_streams_tokens_then_finalize(tmp_path: Path) -> None:
     assert submitted[0]["status"] == "SUCCESS"
 
 
+def test_model_config_id_is_forwarded_to_chat_lease(tmp_path: Path) -> None:
+    app, lease_calls, _submitted, _reporter = _app_with_stub(tmp_path)
+    with TestClient(app) as client:
+        res = client.post(
+            "/v1/knowledge/qa:stream",
+            headers={"Authorization": f"Bearer {_token()}"},
+            json=_body(modelConfigId=str(MODEL_ID)),
+        )
+    assert res.status_code == 200
+    assert len(lease_calls) == 1
+    assert lease_calls[0].purpose is LeasePurpose.KNOWLEDGE_CHAT
+    assert lease_calls[0].model_config_id == MODEL_ID
+
+
 def test_capabilities_exposes_frozen_constants(tmp_path: Path) -> None:
     app, _calls, _submitted, _reporter = _app_with_stub(tmp_path)
     with TestClient(app) as client:
@@ -481,3 +496,38 @@ def test_leak_mid_stream_aborts_with_content_blocked(tmp_path: Path) -> None:
 
 
 _ = pytest
+
+
+def test_sse_heartbeat_is_sent_while_upstream_stream_is_idle() -> None:
+    async def delayed_event() -> Any:
+        await asyncio.sleep(0.035)
+        yield b"event: finalize\ndata: {}\n\n"
+
+    async def collect() -> list[bytes]:
+        return [
+            event async for event in _stream_with_heartbeats(delayed_event(), interval_seconds=0.01)
+        ]
+
+    frames = asyncio.run(collect())
+
+    assert frames[-1] == b"event: finalize\ndata: {}\n\n"
+    assert frames.count(b": keep-alive\n\n") >= 2
+
+
+def test_sse_heartbeat_cleanup_cancels_pending_upstream_read() -> None:
+    async def main() -> bool:
+        canceled = asyncio.Event()
+
+        async def never_finishes() -> Any:
+            try:
+                await asyncio.Event().wait()
+                yield b"unreachable"
+            finally:
+                canceled.set()
+
+        stream = _stream_with_heartbeats(never_finishes(), interval_seconds=0.01)
+        assert await anext(stream) == b": keep-alive\n\n"
+        await stream.aclose()
+        return canceled.is_set()
+
+    assert asyncio.run(main())

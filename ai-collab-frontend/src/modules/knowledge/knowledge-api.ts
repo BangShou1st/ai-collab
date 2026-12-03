@@ -37,10 +37,11 @@ export const knowledgeApi = {
       ),
     )
   },
-  async createSession(projectId: string): Promise<ApiResult<KnowledgeSession>> {
+  async createSession(projectId: string, title: string): Promise<ApiResult<KnowledgeSession>> {
     return apiResultFromResponse(
       await httpClient.post<ApiResponse<KnowledgeSession>>(
         `/projects/${projectId}/knowledge/sessions`,
+        { title },
       ),
     )
   },
@@ -70,6 +71,7 @@ export const knowledgeApi = {
     sessionId: string,
     question: string,
     documentIds: string[],
+    modelConfigId: string,
     callbacks: StreamCallbacks,
     signal?: AbortSignal,
   ): Promise<void> {
@@ -80,7 +82,7 @@ export const knowledgeApi = {
         headers: {
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({ question, documentIds }),
+        body: JSON.stringify({ question, documentIds, modelConfigId }),
         signal,
       }
     )

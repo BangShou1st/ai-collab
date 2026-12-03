@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { milestoneStatusLabel, taskPriorityLabel, taskStatusLabel } from './display-labels'
-const props = defineProps<{ diff: Record<string, unknown> }>()
-interface Row { field: string; before: string; after: string }
+const props = withDefaults(defineProps<{ diff: Record<string, unknown>; showRawDetails?: boolean }>(), {
+  showRawDetails: true,
+})
+interface Row { key: string; field: string; before: string; after: string }
 const FIELD_LABELS: Record<string, string> = {
   title: '标题', name: '名称', status: '状态', priority: '优先级',
   assignee: '负责人', assigneeId: '负责人', assigneeName: '负责人', assigneeDisplayName: '负责人',
@@ -39,6 +41,24 @@ function text(v: unknown): string {
 function label(field: string): string {
   return FIELD_LABELS[field] ?? field
 }
+function hasReadableValue(value: unknown): boolean {
+  if (value && typeof value === 'object') {
+    const object = value as Record<string, unknown>
+    if ('before' in object || 'after' in object) {
+      return hasReadableValue(object.before) || hasReadableValue(object.after)
+    }
+    return ['title', 'name', 'label', 'displayName'].some(key => hasReadableValue(object[key]))
+  }
+  return text(value) !== '—'
+}
+function hiddenByReadableNames(fields: Record<string, unknown>, field: string): boolean {
+  if (field === 'assigneeId') {
+    return ['assignee', 'assigneeName', 'assigneeDisplayName']
+      .some(key => hasReadableValue(fields[key]))
+  }
+  if (field === 'milestoneId') return hasReadableValue(fields.milestoneName ?? fields.milestone)
+  return false
+}
 function localize(field: string, value: string): string {
   if (value === '—' || value === '未设置') return value
   if (field === 'status' || field === '状态') {
@@ -58,7 +78,9 @@ const rows = computed<Row[]>(() => {
   const after = (d.after && typeof d.after === 'object' ? d.after : null) as Record<string, unknown> | null
   if (before || after) {
     // UPDATE 后 after 只含变更字段：只遍历 after；CREATE 则展示 after 有意义字段。
-    const keys = Object.keys(after ?? before ?? {}).filter((k) => !HIDDEN_FIELDS.has(k))
+    const fields = { ...before, ...after }
+    const keys = Object.keys(after ?? before ?? {}).filter((k) =>
+      !HIDDEN_FIELDS.has(k) && !hiddenByReadableNames(fields, k))
     const out: Row[] = []
     for (const k of keys) {
       const b = before?.[k]
@@ -66,32 +88,33 @@ const rows = computed<Row[]>(() => {
       if (before && after && same(b, a)) continue
       const field = label(k)
       const beforeText = b === null || b === undefined ? (after ? '未设置' : '—') : text(b)
-      out.push({ field, before: localize(field, beforeText), after: localize(field, text(a)) })
+      out.push({ key: k, field, before: localize(field, beforeText), after: localize(field, text(a)) })
       if (out.length >= 12) break
     }
     return out
   }
   const fields = (d.fields ?? d.changes ?? d) as Record<string, unknown>
   if (!fields || typeof fields !== 'object') return []
-  return Object.entries(fields).filter(([k]) => !HIDDEN_FIELDS.has(k)).slice(0, 12).map(([field, change]) => {
+  return Object.entries(fields).filter(([k]) =>
+    !HIDDEN_FIELDS.has(k) && !hiddenByReadableNames(fields, k)).slice(0, 12).map(([field, change]) => {
     if (change && typeof change === 'object' && ('before' in (change as object) || 'after' in (change as object))) {
       const c = change as Record<string, unknown>
       const name = label(field)
-      return { field: name, before: localize(name, text(c.before)), after: localize(name, text(c.after)) }
+      return { key: field, field: name, before: localize(name, text(c.before)), after: localize(name, text(c.after)) }
     }
     const name = label(field)
-    return { field: name, before: '未设置', after: localize(name, text(change)) }
+    return { key: field, field: name, before: '未设置', after: localize(name, text(change)) }
   })
 })
 </script>
 <template>
   <div class="semantic-diff">
-    <div v-for="row in rows" :key="row.field" class="semantic-diff__row">
+    <div v-for="row in rows" :key="row.key" class="semantic-diff__row" :data-field-key="row.key">
       <div class="semantic-diff__field">{{ row.field }}</div>
       <div class="semantic-diff__change"><span class="before">{{ row.before }}</span><span class="arrow">→</span><span class="after">{{ row.after }}</span></div>
     </div>
     <div v-if="rows.length === 0" class="semantic-diff__empty">无字段级变更摘要</div>
-    <details class="semantic-diff__raw"><summary>技术详情</summary><pre>{{ JSON.stringify(diff, null, 2) }}</pre></details>
+    <details v-if="props.showRawDetails" class="semantic-diff__raw"><summary>技术详情</summary><pre>{{ JSON.stringify(diff, null, 2) }}</pre></details>
   </div>
 </template>
 <style scoped>
@@ -99,8 +122,8 @@ const rows = computed<Row[]>(() => {
 .semantic-diff__field { font-size: 12px; color: var(--ac-meta, var(--color-text-secondary)); }
 .semantic-diff__change { display: flex; gap: 8px; align-items: baseline; font-size: 13px; }
 .semantic-diff__change .before { color: var(--color-text-secondary); text-decoration: line-through; }
-.semantic-diff__change .arrow { color: #9ca3af; }
+.semantic-diff__change .arrow { color: var(--color-text-muted); }
 .semantic-diff__change .after { font-weight: 600; }
 .semantic-diff__raw { margin-top: 4px; font-size: 12px; }
-.semantic-diff__raw pre { max-height: 180px; overflow: auto; background: #0f172a; color: var(--color-border); padding: 8px; border-radius: 8px; }
+.semantic-diff__raw pre { max-height: 180px; overflow: auto; background: var(--color-text); color: var(--color-border); padding: 8px; border-radius: 8px; }
 </style>

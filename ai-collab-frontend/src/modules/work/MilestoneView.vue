@@ -4,6 +4,7 @@ import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { showApiError } from '../../api/api-result'
 import { formatDate, milestoneStatusLabel } from '../../shared/display-labels'
+import EmptyState from '../../shared/EmptyState.vue'
 import PageHeader from '../../shared/PageHeader.vue'
 import {
   isEndDateDisabled,
@@ -16,6 +17,7 @@ import type { Project } from '../project/types'
 import { workApi } from './work-api'
 import type { Milestone, MilestoneStatus } from './types'
 
+const props = withDefaults(defineProps<{ embedded?: boolean }>(), { embedded: false })
 const route = useRoute()
 const projectId = route.params.projectId as string
 const project = ref<Project | null>(null)
@@ -135,55 +137,69 @@ onMounted(load)
 </script>
 
 <template>
-  <main class="workspace-page">
+  <main class="workspace-page milestone-page" :class="{ 'embedded-view': props.embedded }">
     <PageHeader
-      eyebrow="项目进度"
-      title="里程碑"
-      :context="project?.name"
-    >
-      <template #actions>
+      v-if="!props.embedded"
+      title="任务中心"
+      description="里程碑视图：管理阶段目标、目标日期和关联任务进度。"
+    />
+    <section class="milestone-content">
+      <div class="milestone-toolbar">
+        <span>阶段目标</span>
         <el-button v-if="canManage" type="primary" @click="openEditor()">新建里程碑</el-button>
-      </template>
-    </PageHeader>
-    <el-table v-loading="loading" :data="milestones" empty-text="暂无里程碑">
-      <el-table-column prop="name" label="名称" min-width="180" />
-      <el-table-column label="状态" width="130">
-        <template #default="{ row }">{{ milestoneStatusLabel(row.status) }}</template>
-      </el-table-column>
-      <el-table-column label="开始日期" width="120">
-        <template #default="{ row }">{{ formatDate(row.startDate) }}</template>
-      </el-table-column>
-      <el-table-column label="截止日期" width="120">
-        <template #default="{ row }">{{ formatDate(row.endDate) }}</template>
-      </el-table-column>
-      <el-table-column label="目标日期" width="120">
-        <template #default="{ row }">{{ formatDate(row.targetDate) }}</template>
-      </el-table-column>
-      <el-table-column v-if="canManage" label="操作" width="220">
-        <template #default="{ row }">
-          <el-button text :disabled="Boolean(deletingId)" @click="openEditor(row)">编辑</el-button>
-          <router-link :to="`/projects/${projectId}/agent?milestone=${row.id}`"><el-button text type="primary">交给 Agent</el-button></router-link>
-          <el-button
-            text
-            type="danger"
-            :loading="deletingId === row.id"
-            :disabled="Boolean(deletingId)"
-            @click="remove(row)"
-          >
-            删除
-          </el-button>
-        </template>
-      </el-table-column>
-    </el-table>
-    <p v-if="project?.role === 'MEMBER'" class="readonly-note">成员仅可查看里程碑。</p>
-    <el-dialog v-model="dialogVisible" :title="editing ? '编辑里程碑' : '新建里程碑'">
+      </div>
+      <EmptyState
+        v-if="!loading && milestones.length === 0"
+        compact
+        title="暂无里程碑"
+        description="用里程碑标记阶段目标，再在任务中心归集任务。"
+      >
+        <el-button v-if="canManage" type="primary" size="small" @click="openEditor()">
+          新建里程碑
+        </el-button>
+      </EmptyState>
+      <el-table v-else v-loading="loading" :data="milestones" empty-text="">
+        <el-table-column prop="name" label="名称" min-width="180" />
+        <el-table-column label="状态" width="130">
+          <template #default="{ row }">{{ milestoneStatusLabel(row.status) }}</template>
+        </el-table-column>
+        <el-table-column label="开始日期" width="120">
+          <template #default="{ row }">{{ formatDate(row.startDate) }}</template>
+        </el-table-column>
+        <el-table-column label="截止日期" width="120">
+          <template #default="{ row }">{{ formatDate(row.endDate) }}</template>
+        </el-table-column>
+        <el-table-column label="目标日期" width="120">
+          <template #default="{ row }">{{ formatDate(row.targetDate) }}</template>
+        </el-table-column>
+        <el-table-column v-if="canManage" label="操作" width="220">
+          <template #default="{ row }">
+            <el-button text :disabled="Boolean(deletingId)" @click="openEditor(row)">编辑</el-button>
+            <router-link :to="`/projects/${projectId}/agent?milestone=${row.id}`"><el-button text type="primary">交给 Agent</el-button></router-link>
+            <el-button
+              text
+              type="danger"
+              :loading="deletingId === row.id"
+              :disabled="Boolean(deletingId)"
+              @click="remove(row)"
+            >
+              删除
+            </el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+      <p v-if="project?.role === 'MEMBER'" class="readonly-note">成员仅可查看里程碑。</p>
+    </section>
+    <el-dialog v-model="dialogVisible" :title="editing ? '编辑里程碑' : '新建里程碑'" width="620px">
       <el-form label-position="top" @submit.prevent="save">
         <el-form-item label="名称"><el-input v-model="form.name" :maxlength="100" /></el-form-item>
         <el-form-item label="描述">
           <el-input v-model="form.description" type="textarea" :maxlength="1000" show-word-limit />
         </el-form-item>
-        <el-form-item label="开始日期"><el-date-picker v-model="form.startDate" value-format="YYYY-MM-DD" :disabled-date="startDateDisabled" /></el-form-item>
-        <el-form-item label="截止日期"><el-date-picker v-model="form.endDate" value-format="YYYY-MM-DD" :disabled-date="endDateDisabled" /></el-form-item>
+        <div class="form-row">
+          <el-form-item label="开始日期"><el-date-picker v-model="form.startDate" value-format="YYYY-MM-DD" :disabled-date="startDateDisabled" /></el-form-item>
+          <el-form-item label="截止日期"><el-date-picker v-model="form.endDate" value-format="YYYY-MM-DD" :disabled-date="endDateDisabled" /></el-form-item>
+        </div>
         <el-form-item label="目标日期"><el-date-picker v-model="form.targetDate" value-format="YYYY-MM-DD" :disabled-date="targetDateDisabled" /></el-form-item>
         <el-form-item label="状态">
           <el-select v-model="form.status">
@@ -196,21 +212,75 @@ onMounted(load)
           </el-select>
         </el-form-item>
         <el-form-item label="排序"><el-input-number v-model="form.sortOrder" :min="0" /></el-form-item>
-        <el-alert
-          v-if="validationMessage"
-          :title="validationMessage"
-          type="warning"
-          :closable="false"
-        />
+        <div v-if="validationMessage" class="form-message" role="alert">
+          {{ validationMessage }}
+        </div>
+      </el-form>
+      <template #footer>
+        <el-button @click="dialogVisible = false">取消</el-button>
         <el-button
           type="primary"
-          native-type="submit"
           :loading="saving"
           :disabled="Boolean(validationMessage) || saving"
+          @click="save"
         >
           保存
         </el-button>
-      </el-form>
+      </template>
     </el-dialog>
   </main>
 </template>
+
+<style scoped>
+.milestone-page.embedded-view {
+  width: 100%;
+  max-width: none;
+  margin: 0;
+  padding: 0;
+}
+
+.milestone-content {
+  min-width: 0;
+  overflow-x: auto;
+  padding: 14px 16px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+  background: var(--color-surface);
+}
+
+.milestone-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+  color: var(--color-text);
+  font-size: 14px;
+  font-weight: 650;
+}
+
+.form-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 14px;
+}
+
+.form-message {
+  margin: 0 0 14px;
+  padding: 9px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  background: var(--color-surface-raised);
+  color: var(--color-text-secondary);
+  font-size: 13px;
+}
+
+@media (max-width: 760px) {
+  .milestone-content {
+    padding: 10px;
+  }
+  .form-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+</style>

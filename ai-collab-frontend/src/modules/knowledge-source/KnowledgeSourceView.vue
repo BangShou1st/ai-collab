@@ -8,6 +8,9 @@ import { projectApi } from '../project/project-api'
 import type { Project } from '../project/types'
 import { useAuthStore } from '../../stores/auth-store'
 import PageHeader from '../../shared/PageHeader.vue'
+import EmptyState from '../../shared/EmptyState.vue'
+import SemanticNotice from '../document/SemanticNotice.vue'
+import { documentStatusLabel, documentStatusType } from '../../shared/display-labels'
 import {
   connectorApi,
   type ConnectorConnection,
@@ -73,9 +76,6 @@ const folderHint = computed(() => {
     ? `已识别文件夹 Token：${parsedFolder.value.token}`
     : '将使用输入的原始 folderToken'
 })
-const projectManagedConnections = computed(() =>
-  availableConnections.value.filter(connection => connection.visibility === 'PROJECT'))
-
 const statusLabel: Record<string, string> = {
   ACTIVE: '正常', BLOCKED: '已阻断（需重新验证）',
   REFRESHING: '正在刷新', REFRESH_UNCERTAIN: '刷新结果未知，请重新授权',
@@ -394,65 +394,88 @@ defineExpose({ createForm, parsedFolder, submitCreate, startAuthorization, creat
 <template>
   <main class="workspace-page knowledge-source-page">
     <PageHeader
-      eyebrow="项目知识库"
       title="飞书知识源"
       description="把已授权的飞书文件夹同步到项目知识库；平台保存的是文本副本，原文请在飞书中打开。"
-      :context="project?.name"
     >
       <template #actions>
       <el-button type="primary" @click="openCreate">添加飞书文件夹</el-button>
       </template>
     </PageHeader>
 
-    <section v-if="grants.some(grant => grant.status !== 'REVOKED')" class="connections">
+    <section v-if="grants.some(grant => grant.status !== 'REVOKED')" class="panel connections">
       <h3>我的飞书授权</h3>
-      <div v-for="grant in grants.filter(item => item.status !== 'REVOKED')" :key="grant.id">
-        {{ sources.filter(source => source.connectionId === grant.connectionId).map(source => source.name).join('、') || '飞书连接' }} ·
-        {{ statusLabel[grant.status] || grant.status }}
+      <div
+        v-for="grant in grants.filter(item => item.status !== 'REVOKED')"
+        :key="grant.id"
+        class="grant-row"
+      >
+        <div class="grant-copy">
+          <strong>{{ sources.filter(source => source.connectionId === grant.connectionId).map(source => source.name).join('、') || '飞书连接' }}</strong>
+          <span>{{ statusLabel[grant.status] || '状态未知' }}</span>
+        </div>
         <el-button text type="danger" @click="disconnectAuthorization(grant)">断开并清理</el-button>
       </div>
     </section>
 
-    <el-table v-loading="loading" :data="sources" data-test="source-list">
-      <el-table-column prop="name" label="名称" min-width="160" />
-      <el-table-column label="状态" width="180">
-        <template #default="{ row }">
-          <el-tag :type="row.status === 'ACTIVE' ? 'success' : 'danger'">{{ statusLabel[row.status] ?? row.status }}</el-tag>
-        </template>
-      </el-table-column>
-      <el-table-column prop="documentCount" label="已同步文档" width="110" />
-      <el-table-column label="最近验证" width="170">
-        <template #default="{ row }">{{ formatTime(row.lastVerifiedAt) }}</template>
-      </el-table-column>
-      <el-table-column label="最近同步" width="170">
-        <template #default="{ row }">{{ formatTime(row.lastSyncedAt) }}</template>
-      </el-table-column>
-      <el-table-column label="最近同步结果" min-width="220">
-        <template #default="{ row }">
-          <template v-if="row.lastJob">
-            <el-tag size="small" :type="row.lastJob.status === 'SUCCESS' ? 'success' : row.lastJob.status === 'RUNNING' ? 'primary' : 'danger'">
-              {{ statusLabel[row.lastJob.status] ?? row.lastJob.status }}
-            </el-tag>
-            <span class="job-summary">
-              新增/更新 {{ row.lastJob.updated }} · 跳过 {{ row.lastJob.skipped }} · 失败 {{ row.lastJob.failed }} · 移除 {{ row.lastJob.removed }}
-            </span>
-            <div v-if="row.lastJob.errorSummary" class="job-error">{{ row.lastJob.errorSummary }}</div>
+    <section class="panel source-panel">
+      <div class="panel-head">
+        <h2>知识源</h2>
+        <p>文件夹同步后的文档会进入项目知识库，供检索与问答使用。</p>
+      </div>
+      <EmptyState
+        v-if="!loading && sources.length === 0"
+        compact
+        title="还没有飞书知识源"
+        description="添加已授权的飞书文件夹，把其中的文档同步到项目知识库。"
+      >
+        <el-button v-if="canManageConnections" type="primary" size="small" @click="openCreate">
+          添加飞书文件夹
+        </el-button>
+      </EmptyState>
+      <el-table v-else v-loading="loading" :data="sources" data-test="source-list">
+        <el-table-column prop="name" label="名称" min-width="160" />
+        <el-table-column label="状态" width="180">
+          <template #default="{ row }">
+            <el-tag :type="row.status === 'ACTIVE' ? 'success' : 'danger'">{{ statusLabel[row.status] ?? '状态未知' }}</el-tag>
           </template>
-          <span v-else>尚未同步</span>
-        </template>
-      </el-table-column>
-      <el-table-column label="操作" width="220" fixed="right">
-        <template #default="{ row }">
-          <el-button size="small" type="primary" :loading="syncingIds.includes(row.id)" @click="sync(row)">同步</el-button>
-          <el-button size="small" @click="openDocuments(row)">已同步文档</el-button>
-        </template>
-      </el-table-column>
-    </el-table>
+        </el-table-column>
+        <el-table-column prop="documentCount" label="已同步文档" width="110" />
+        <el-table-column label="最近验证" width="170">
+          <template #default="{ row }">{{ formatTime(row.lastVerifiedAt) }}</template>
+        </el-table-column>
+        <el-table-column label="最近同步" width="170">
+          <template #default="{ row }">{{ formatTime(row.lastSyncedAt) }}</template>
+        </el-table-column>
+        <el-table-column label="最近同步结果" min-width="220">
+          <template #default="{ row }">
+            <template v-if="row.lastJob">
+              <el-tag size="small" :type="row.lastJob.status === 'SUCCESS' ? 'success' : row.lastJob.status === 'RUNNING' ? 'primary' : 'danger'">
+                {{ statusLabel[row.lastJob.status] ?? '状态未知' }}
+              </el-tag>
+              <span class="job-summary">
+                新增/更新 {{ row.lastJob.updated }} · 跳过 {{ row.lastJob.skipped }} · 失败 {{ row.lastJob.failed }} · 移除 {{ row.lastJob.removed }}
+              </span>
+              <div v-if="row.lastJob.errorSummary" class="job-error">{{ row.lastJob.errorSummary }}</div>
+            </template>
+            <span v-else>尚未同步</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" width="220" fixed="right">
+          <template #default="{ row }">
+            <el-button size="small" type="primary" :loading="syncingIds.includes(row.id)" @click="sync(row)">同步</el-button>
+            <el-button size="small" @click="openDocuments(row)">已同步文档</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+    </section>
 
-    <el-dialog v-model="createDialog" title="添加飞书文件夹知识源" width="520">
-      <el-alert type="info" :closable="false" class="hint">
-        应用身份读取应用已授权的文件夹；用户身份用你的飞书权限读取。可随时切换，项目数据相互隔离。
-      </el-alert>
+    <el-dialog v-model="createDialog" title="添加飞书文件夹知识源" width="560px">
+      <SemanticNotice
+        tone="info"
+        title="应用身份与用户身份均可读取"
+        description="应用身份读取应用已授权的文件夹；用户身份使用你的飞书权限读取。可随时切换，项目数据相互隔离。"
+        class="hint"
+      />
       <el-form label-width="120px">
         <el-form-item label="连接" required>
           <el-select v-model="createForm.connectionId" placeholder="选择飞书应用连接" style="width: 100%" @change="createForm.userAuthorizationId = ''">
@@ -503,13 +526,16 @@ defineExpose({ createForm, parsedFolder, submitCreate, startAuthorization, creat
             <el-button text @click="refreshAuthorizations">刷新授权状态</el-button>
           </div>
           <div v-for="grant in grants.filter(g => g.connectionId === createForm.connectionId && g.status !== 'REVOKED')" :key="grant.id">
-            授权状态：{{ statusLabel[grant.status] || grant.status }}
+            授权状态：{{ statusLabel[grant.status] || '状态未知' }}
             <el-button text type="danger" @click="disconnectAuthorization(grant)">断开并清理</el-button>
           </div>
         </el-form-item>
         <el-form-item label="文件夹链接" required>
-          <el-input v-model="createForm.folderToken" data-test="folder-input"
-                    placeholder="粘贴完整飞书文件夹链接（https://xxx.feishu.cn/drive/folder/xxx），或直接输入原始 folderToken" />
+          <el-input
+            v-model="createForm.folderToken"
+            data-test="folder-input"
+            placeholder="粘贴完整飞书文件夹链接（https://xxx.feishu.cn/drive/folder/xxx），或直接输入原始 folderToken"
+          />
           <div v-if="folderHint" class="hint-text">{{ folderHint }}</div>
           <div v-if="folderError" class="folder-error" data-test="folder-error">{{ folderError }}</div>
         </el-form-item>
@@ -531,8 +557,11 @@ defineExpose({ createForm, parsedFolder, submitCreate, startAuthorization, creat
       </template>
     </el-dialog>
 
-    <section v-if="canManageConnections && availableConnections.length > 0" class="connections">
-      <h3>本项目可用连接</h3>
+    <section v-if="canManageConnections && availableConnections.length > 0" class="panel connections">
+      <div class="panel-head">
+        <h2>本项目可用连接</h2>
+        <p>系统级共享连接由管理员维护；本项目专属连接仅用于当前项目。</p>
+      </div>
       <el-table :data="availableConnections" size="small" data-test="project-connections">
         <el-table-column prop="name" label="名称" min-width="140" />
         <el-table-column label="类型" width="110">
@@ -576,26 +605,35 @@ defineExpose({ createForm, parsedFolder, submitCreate, startAuthorization, creat
       </div>
     </section>
 
-    <el-drawer v-model="docsDrawer" :title="`已同步文档 · ${currentSource?.name ?? ''}`" size="480">
+    <el-drawer v-model="docsDrawer" :title="`已同步文档 · ${currentSource?.name ?? ''}`" size="min(480px, 100vw)">
       <div v-loading="docsLoading">
+        <EmptyState
+          v-if="!docsLoading && documents.length === 0"
+          compact
+          title="尚未同步任何文档"
+          description="返回列表点击“同步”，或确认该文件夹内已有可读取的文档。"
+        />
         <div v-for="doc in documents" :key="doc.id" class="doc-row">
           <div class="doc-title">
-            {{ doc.title ?? doc.externalKey }}
-            <el-tag v-if="doc.status !== 'ACTIVE'" size="small" type="warning">{{ doc.status }}</el-tag>
-            <el-tag v-else-if="doc.documentStatus && doc.documentStatus !== 'READY'" size="small">
-              {{ doc.documentStatus === 'READY' ? '已索引' : doc.documentStatus }}
+            <span class="doc-name">{{ doc.title ?? doc.externalKey }}</span>
+            <el-tag v-if="doc.status === 'BLOCKED'" size="small" type="warning">已阻断</el-tag>
+            <el-tag v-else-if="doc.status === 'REMOVED'" size="small" type="info">已移除</el-tag>
+            <el-tag v-else-if="doc.documentStatus" size="small" :type="documentStatusType(doc.documentStatus)">
+              {{ documentStatusLabel(doc.documentStatus) }}
             </el-tag>
           </div>
           <a v-if="doc.sourceUrl" :href="doc.sourceUrl" target="_blank" rel="noopener noreferrer">在飞书中打开</a>
           <el-button v-if="doc.documentId" text type="primary" @click="downloadIndexed(doc)">下载已索引文本</el-button>
         </div>
-        <el-empty v-if="!docsLoading && documents.length === 0" description="尚未同步任何文档" />
       </div>
     </el-drawer>
 
-    <section v-if="isSystemAdmin" class="connections">
-      <div class="connections-header">
-        <h3>飞书应用连接（系统管理员）</h3>
+    <section v-if="isSystemAdmin" class="panel connections">
+      <div class="panel-head connections-header">
+        <div>
+          <h2>飞书应用连接</h2>
+          <p>仅系统管理员可见。App Secret 加密保存，创建后不再回显。</p>
+        </div>
         <el-button size="small" type="primary" @click="connectionDialog = true">新增连接</el-button>
       </div>
       <el-table :data="connections" size="small">
@@ -603,7 +641,7 @@ defineExpose({ createForm, parsedFolder, submitCreate, startAuthorization, creat
         <el-table-column prop="appId" label="App ID" min-width="180" />
         <el-table-column label="状态" width="110">
           <template #default="{ row }">
-            <el-tag :type="row.status === 'ACTIVE' ? 'success' : 'danger'">{{ row.status }}</el-tag>
+            <el-tag :type="row.status === 'ACTIVE' ? 'success' : 'danger'">{{ row.status === 'ACTIVE' ? '正常' : '凭据失效' }}</el-tag>
           </template>
         </el-table-column>
         <el-table-column label="最近验证" width="170">
@@ -618,10 +656,13 @@ defineExpose({ createForm, parsedFolder, submitCreate, startAuthorization, creat
       </el-table>
     </section>
 
-    <el-dialog v-model="connectionDialog" title="新增飞书应用连接" width="480">
-      <el-alert type="info" :closable="false" class="hint">
-        App Secret 仅用于调用飞书官方接口，将以加密形式存储，不会回显。
-      </el-alert>
+    <el-dialog v-model="connectionDialog" title="新增飞书应用连接" width="480px">
+      <SemanticNotice
+        tone="info"
+        title="凭据仅用于调用飞书官方接口"
+        description="App Secret 将以加密形式存储，不会回显。"
+        class="hint"
+      />
       <el-form label-width="100px">
         <el-form-item label="名称" required>
           <el-input v-model="connectionForm.name" maxlength="100" placeholder="如：社团主应用" />
@@ -636,21 +677,30 @@ defineExpose({ createForm, parsedFolder, submitCreate, startAuthorization, creat
       <template #footer>
         <el-button @click="connectionDialog = false">取消</el-button>
         <el-button
-                   type="primary" :loading="connectionSubmitting"
-                   :disabled="!connectionForm.name || !connectionForm.appId || !connectionForm.appSecret"
-                   @click="submitConnection">验证并保存</el-button>
+          type="primary"
+          :loading="connectionSubmitting"
+          :disabled="!connectionForm.name || !connectionForm.appId || !connectionForm.appSecret"
+          @click="submitConnection"
+        >
+          验证并保存
+        </el-button>
       </template>
     </el-dialog>
 
     <el-dialog
-               v-model="eventDialog" title="配置飞书撤权事件" width="520"
-               @closed="eventForm.encryptKey = ''; eventForm.verificationToken = ''">
-      <el-alert type="info" :closable="false" class="hint">
-        配置步骤：<br />
-        1. 在飞书后台订阅「用户令牌撤销」事件；<br />
-        2. 请求地址填后端地址加 <code v-if="eventConnection">/api/v1/connector/events/{{ eventConnection.id }}</code>。<br />
-        凭据加密保存，不会回显；更换凭据后需重新授权，已有数据不会删除。
-      </el-alert>
+      v-model="eventDialog"
+      title="配置飞书撤权事件"
+      width="520px"
+      @closed="eventForm.encryptKey = ''; eventForm.verificationToken = ''"
+    >
+      <SemanticNotice
+        tone="info"
+        title="配置飞书撤权事件"
+        description="在飞书后台订阅「用户令牌撤销」事件，并把请求地址填为下方后端地址。凭据加密保存，更换后需重新授权，已有数据不会删除。"
+        class="hint"
+      >
+        <code v-if="eventConnection" class="event-endpoint">/api/v1/connector/events/{{ eventConnection.id }}</code>
+      </SemanticNotice>
       <el-form label-width="150px">
         <el-form-item label="Encrypt Key" required>
           <el-input v-model="eventForm.encryptKey" type="password" show-password />
@@ -662,9 +712,13 @@ defineExpose({ createForm, parsedFolder, submitCreate, startAuthorization, creat
       <template #footer>
         <el-button @click="eventDialog = false">取消</el-button>
         <el-button
-                   type="primary" :loading="eventSubmitting"
-                   :disabled="eventForm.encryptKey.length < 16 || eventForm.verificationToken.length < 16"
-                   @click="submitEventConfig">加密保存</el-button>
+          type="primary"
+          :loading="eventSubmitting"
+          :disabled="eventForm.encryptKey.length < 16 || eventForm.verificationToken.length < 16"
+          @click="submitEventConfig"
+        >
+          加密保存
+        </el-button>
       </template>
     </el-dialog>
   </main>
@@ -672,7 +726,20 @@ defineExpose({ createForm, parsedFolder, submitCreate, startAuthorization, creat
 
 <style scoped>
 .knowledge-source-page { display: flex; flex-direction: column; gap: 16px; }
-.connections h3 { margin: 0 0 8px; font-size: 15px; }
+.panel {
+  padding: 16px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+  background: var(--color-surface);
+}
+.panel-head { display: grid; gap: 4px; margin-bottom: 12px; }
+.panel-head h2 { margin: 0; font-size: 15px; font-weight: 650; }
+.panel-head p { margin: 0; color: var(--color-text-secondary); font-size: 12.5px; line-height: 1.55; }
+.grant-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 9px 0; border-top: 1px solid var(--color-border); }
+.grant-row:first-of-type { border-top: 0; padding-top: 2px; }
+.grant-copy { display: grid; gap: 2px; min-width: 0; }
+.grant-copy strong { font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+.grant-copy span { color: var(--color-text-secondary); font-size: 12px; }
 .job-summary { margin-left: 8px; color: var(--el-text-color-secondary); font-size: 12px; }
 .job-error { color: var(--el-color-danger); font-size: 12px; margin-top: 2px; word-break: break-all; }
 .hint { margin-bottom: 12px; }
@@ -683,8 +750,15 @@ defineExpose({ createForm, parsedFolder, submitCreate, startAuthorization, creat
 .auth-confirm :deep(.el-checkbox) { white-space: normal; display: flex; align-items: flex-start; height: auto; }
 .auth-confirm :deep(.el-checkbox__label) { word-break: break-word; line-height: 20px; }
 .folder-error { color: var(--el-color-danger); font-size: 12px; margin-top: 4px; }
-.doc-row { display: flex; justify-content: space-between; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--el-border-color-lighter); gap: 8px; }
-.doc-title { display: flex; align-items: center; gap: 6px; }
-.connections-header { display: flex; justify-content: space-between; align-items: center; margin-top: 8px; }
-.connections-header h3 { margin: 0; font-size: 15px; }
+.doc-row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--color-border); gap: 8px; }
+.doc-row:last-child { border-bottom: 0; }
+.doc-title { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.doc-name { min-width: 0; overflow-wrap: anywhere; }
+.connections-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+.event-endpoint { display: inline-block; margin-top: 2px; padding: 2px 6px; border: 1px solid var(--color-border); border-radius: 4px; background: var(--color-surface-raised); font-size: 11.5px; overflow-wrap: anywhere; }
+@media (max-width: 640px) {
+  .panel { padding: 12px; }
+  .connections-header { flex-direction: column; align-items: stretch; }
+  .doc-row { align-items: flex-start; flex-direction: column; }
+}
 </style>

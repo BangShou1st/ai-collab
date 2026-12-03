@@ -69,6 +69,35 @@ class ResumeIntentRecognizerTest {
     }
 
     @Test
+    void scopedContinuationInstructionCanResumeSamePausedRun() {
+        String[] continuations = {
+                "重点补上 K8s 和 SkyWalking 部分，继续吧",
+                "继续，重点补充监控告警章节",
+                "优先补齐剩余的部署步骤，接着做",
+        };
+        for (String input : continuations) {
+            assertThat(ResumeIntentRecognizer.classify(input))
+                    .as("同一目标内的聚焦补充应作为续跑指令: %s", input)
+                    .isEqualTo(ResumeIntentRecognizer.Intent.RESUME_WITH_INSTRUCTION);
+        }
+    }
+
+    @Test
+    void scopedContinuationDoesNotAcceptNewGoalsOrQuestions() {
+        String[] unsafe = {
+                "重点补上另一个项目，继续吧",
+                "重点创建新任务，继续吧",
+                "继续，优先补上新项目的内容",
+                "重点补上 K8s，继续吗？",
+        };
+        for (String input : unsafe) {
+            assertThat(ResumeIntentRecognizer.classify(input))
+                    .as("新目标或询问不得直接续跑: %s", input)
+                    .isEqualTo(ResumeIntentRecognizer.Intent.AMBIGUOUS);
+        }
+    }
+
+    @Test
     void unrelatedContentIsNotRoutedToResume() {
         String[] unrelated = {
                 "", "   ", "检查本周风险，并给出来源", "整理项目进度",

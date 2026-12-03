@@ -8,7 +8,6 @@ import org.redisson.api.RLock;
 import org.redisson.api.RedissonClient;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
@@ -29,7 +28,6 @@ import java.util.concurrent.TimeUnit;
  * </ol>
  */
 @Component
-@ConditionalOnExpression("${planning.enabled:false}")
 public class PlanningAttemptCompensationJob {
 
     public static final String LOCK_KEY = "aicollab:lock:planning-attempt-compensation";

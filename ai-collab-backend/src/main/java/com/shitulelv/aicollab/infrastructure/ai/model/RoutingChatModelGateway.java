@@ -18,8 +18,8 @@ import java.util.Map;
 import java.util.function.Consumer;
 
 /**
- * 用户级模型路由网关。
- * 根据 AiInvocationContext(userId + purpose) 解析调用者个人模型配置，projectId 仅为业务上下文。
+ * Java 管理面模型探针使用的 Chat 网关。生产 RAG、Agent 与规划请求由 Python Worker 按显式
+ * modelConfigId 租借模型；本网关保留已绑定 Provider 快照的探针和历史兼容调用。
  */
 @Component
 @Primary

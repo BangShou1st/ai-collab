@@ -1,164 +1,76 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
-import { ArrowDown } from '@element-plus/icons-vue'
+import { computed, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { showApiError } from '../../api/api-result'
 import { useAuthStore } from '../../stores/auth-store'
 import PageHeader from '../../shared/PageHeader.vue'
 import EmptyState from '../../shared/EmptyState.vue'
-import { userAiApi, type AiPurpose, type ProviderProfile, type SharedAiProviderItem, type UserAiProvider } from './user-ai-api'
+import {
+  userAiApi,
+  type AiProviderConnection,
+  type AiProviderModel,
+  type AiProviderModelPayload,
+  type ProviderProfile,
+  type SharedAiProviderItem,
+} from './user-ai-api'
 import { loadProviderProfiles } from './provider-profiles'
 import ProviderFormDialog from './ProviderFormDialog.vue'
-import CapabilitySuitePanel from './CapabilitySuitePanel.vue'
-import {
-  AI_PURPOSES,
-  READINESS_LABELS,
-  purposeReadiness,
-  probeResultsFromViews,
-  resolvePurposeStatuses,
-  type ProbeMode,
-  type ProbeResultState,
-  type PurposeReadiness,
-  type PurposeStatus,
-} from './ai-purpose-status'
+import ModelFormDialog from './ModelFormDialog.vue'
+import ProviderConnectionGroup from './ProviderConnectionGroup.vue'
+import { capabilityLabel, providerTypeLabel } from './capability-labels'
 
 const auth = useAuthStore()
-const providers = ref<UserAiProvider[]>([])
+const connections = ref<AiProviderConnection[]>([])
 const sharedProviders = ref<SharedAiProviderItem[]>([])
-const loading = ref(false)
-/** 配置加载失败：状态未知，不得显示为“未配置”。 */
-const loadFailed = ref(false)
 const profiles = ref<ProviderProfile[]>([])
-const dialogVisible = ref(false)
-const editing = ref<UserAiProvider | null>(null)
-const purposesFailed = ref(false)
-/** 落库探针结果（providerId → 各模式最新结论，含 STALE 判定）。 */
-const persistedProbes = reactive<Record<string, Record<ProbeMode, ProbeResultState | null>>>({})
-const overrides = reactive<Record<AiPurpose, string>>({
-  KNOWLEDGE_CHAT: '',
-  PLANNING: '',
-  AGENT: '',
-})
-/** 后端已确认的用途覆盖；本地选择器（overrides）保存失败时回滚到这里。 */
-const confirmedOverrides = reactive<Record<AiPurpose, string>>({
-  KNOWLEDGE_CHAT: '',
-  PLANNING: '',
-  AGENT: '',
-})
-const purposeSaving = reactive<Record<AiPurpose, boolean>>({
-  KNOWLEDGE_CHAT: false,
-  PLANNING: false,
-  AGENT: false,
-})
-/** 每用途递增请求令牌：晚到的旧响应不得覆盖新状态或回滚新值。 */
-const overrideTokens: Record<AiPurpose, number> = {
-  KNOWLEDGE_CHAT: 0,
-  PLANNING: 0,
-  AGENT: 0,
-}
-/** 递增请求令牌：晚到的加载响应不得覆盖新状态或回填旧用户数据。 */
+const loading = ref(false)
+const loadFailed = ref(false)
 let loadToken = 0
-/** 当前已加载数据的账号；变化时丢弃旧数据并重新加载。 */
 let ownerUserId: string | null = null
 
-const customProviders = computed(() => providers.value.filter((p) => !p.shared))
-const enabledProviderCount = computed(() => customProviders.value.filter((p) => p.enabled).length)
-const purposeStatuses = computed<PurposeStatus[]>(() => resolvePurposeStatuses(providers.value, overrides, sharedProviders.value))
+const connectionDialogVisible = ref(false)
+const editingConnection = ref<AiProviderConnection | null>(null)
+const modelDialogVisible = ref(false)
+const modelConnection = ref<AiProviderConnection | null>(null)
+const editingModel = ref<AiProviderModel | null>(null)
+const busyModelId = ref<string | null>(null)
+const modelBusyAction = ref<'toggle' | 'publish' | 'revoke' | 'delete' | null>(null)
+const connectionBusyId = ref<string | null>(null)
 
-/** 用途就绪 = 配置解析 × 能力声明 × 探针证据；共享模型由管理员保证能力。 */
-function readinessOf(status: PurposeStatus): PurposeReadiness | null {
-  if (status.provider?.shared) {
-    return status.provider.enabled ? 'READY' : 'UNAVAILABLE'
+const allModels = computed(() => connections.value.flatMap((connection) => connection.models))
+const enabledModelCount = computed(() => allModels.value.filter((model) => model.enabled).length)
+const sharedByProvider = computed(() => {
+  const groups = new Map<
+    string,
+    { key: string; name: string; providerType: string; models: SharedAiProviderItem[] }
+  >()
+  for (const item of sharedProviders.value) {
+    const key = `${item.name}::${item.providerType}`
+    const group = groups.get(key) ?? {
+      key,
+      name: item.name,
+      providerType: item.providerType,
+      models: [],
+    }
+    group.models.push(item)
+    groups.set(key, group)
   }
-  return purposeReadiness(status.purpose, status.provider, persistedProbes[status.provider?.id ?? ''] ?? probeResultsFromViews([]))
-}
-
-function readinessTagType(readiness: PurposeReadiness | null): 'success' | 'danger' | 'warning' | 'info' {
-  if (readiness === 'READY') return 'success'
-  if (readiness === 'UNAVAILABLE') return 'danger'
-  if (readiness === 'UNVERIFIED' || readiness === 'VERIFIED_NOT_ENABLED') return 'warning'
-  return 'info'
-}
-
-/**
- * 覆盖指向的 Provider 若已停用或已从可选列表移除，选择器会回退成原始 ID；
- * 这里补一个只读（不可重选）选项，显示可读名称与“已停用”，并允许用户清除覆盖。
- */
-const overrideExtras = computed<Record<AiPurpose, { id: string; label: string } | null>>(() => {
-  const out = {} as Record<AiPurpose, { id: string; label: string } | null>
-  for (const status of purposeStatuses.value) {
-    const provider = status.provider
-    out[status.purpose] = provider && !isTargetListed(provider)
-      ? { id: provider.id, label: `${provider.name}${provider.enabled ? '' : '（已停用）'}` }
-      : null
-  }
-  return out
+  return [...groups.values()]
 })
 
-function isTargetListed(provider: UserAiProvider): boolean {
-  return Boolean(provider.enabled)
+function formatWindow(value: number | null | undefined): string {
+  if (!value) return '窗口未知'
+  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1).replace('.0', '')}M`
+  return `${Math.round(value / 1000)}K`
 }
 
-function purposeLabel(purpose: AiPurpose): string {
-  return AI_PURPOSES.find((item) => item.value === purpose)?.label ?? purpose
-}
-
-/** 用途选择器的选项组：全站共享模型与个人自定义模型。 */
-function purposeOptions(purpose: AiPurpose) {
-  const extra = overrideExtras.value[purpose]
-  return {
-    extras: extra ? [{ label: extra.label, value: extra.id }] : [],
-    shared: sharedProviders.value
-      .filter((s) => s.enabled && s.status === 'PUBLISHED')
-      .map((s) => ({ label: `${s.name} · 全站共享 (${s.modelName})`, value: s.id })),
-    custom: customProviders.value.filter((c) => c.enabled).map((c) => ({ label: c.name, value: c.id })),
-  }
-}
-
-function purposeStatusText(status: PurposeStatus): string {
-  const provider = status.provider
-  const name = provider ? `${provider.name} · ${provider.modelName}` : ''
-  if (status.blocked === 'OVERRIDE_DISABLED') {
-    return `用途覆盖指向已停用的模型“${provider?.name ?? ''}”，该用途当前不可用`
-  }
-  if (status.blocked === 'DEFAULT_DISABLED') {
-    return `默认模型“${provider?.name ?? ''}”已停用，该用途当前不可用`
-  }
-  if (status.blocked === 'NO_DEFAULT') {
-    return '没有默认模型，也没有该用途的覆盖，当前不可用'
-  }
-  const stale = status.staleOverride ? '用途覆盖已失效（对应模型已删除），已回退到默认模型 · ' : ''
-  const source = status.resolution === 'OVERRIDE' ? '用途覆盖' : '默认模型'
-  return `${stale}${source}：${name} · 已启用`
-}
-
-async function loadPurposes(): Promise<void> {
-  try {
-    const saved = (await userAiApi.listPurposes()).data ?? {}
-    overrides.KNOWLEDGE_CHAT = saved.KNOWLEDGE_CHAT ?? ''
-    overrides.PLANNING = saved.PLANNING ?? ''
-    overrides.AGENT = saved.AGENT ?? ''
-    confirmedOverrides.KNOWLEDGE_CHAT = overrides.KNOWLEDGE_CHAT
-    confirmedOverrides.PLANNING = overrides.PLANNING
-    confirmedOverrides.AGENT = overrides.AGENT
-    purposesFailed.value = false
-  } catch (error) {
-    // 失败不是“无覆盖”：保留旧值并禁用选择器，避免把失败伪装成“使用默认”。
-    purposesFailed.value = true
-    showApiError(error, '用途覆盖加载，可点击重试')
-  }
-}
-
-/** 拉取全部 Provider 的落库探针结果（只读查询，不触发任何模型请求）。 */
-async function loadPersistedProbes(): Promise<void> {
-  await Promise.all(providers.value.map(async (provider) => {
-    try {
-      const result = await userAiApi.probeResults(provider.id)
-      persistedProbes[provider.id] = probeResultsFromViews(result.data ?? [])
-    } catch {
-      // 单个 Provider 的历史结果读取失败不阻塞整页
-    }
-  }))
+function sharedUsability(shared: SharedAiProviderItem): {
+  label: string
+  type: 'success' | 'info'
+} {
+  if (shared.enabled && shared.status === 'PUBLISHED') return { label: '可用', type: 'success' }
+  if (shared.status === 'REVOKED') return { label: '共享已撤销', type: 'info' }
+  return { label: '暂不可用', type: 'info' }
 }
 
 async function load(): Promise<void> {
@@ -166,17 +78,15 @@ async function load(): Promise<void> {
   loading.value = true
   loadFailed.value = false
   try {
-    const [custom, profileList, sharedList] = await Promise.all([
-      userAiApi.list(),
-      loadProviderProfiles(),
+    const [connectionResult, sharedResult, profileList] = await Promise.all([
+      userAiApi.connections(),
       userAiApi.sharedProviders().catch(() => ({ data: [] as SharedAiProviderItem[] })),
+      loadProviderProfiles(),
     ])
     if (token !== loadToken) return
-    providers.value = custom.data
-    sharedProviders.value = sharedList.data ?? []
+    connections.value = connectionResult.data ?? []
+    sharedProviders.value = sharedResult.data ?? []
     profiles.value = profileList
-    await loadPurposes()
-    await loadPersistedProbes()
   } catch (error) {
     if (token !== loadToken) return
     loadFailed.value = true
@@ -186,34 +96,68 @@ async function load(): Promise<void> {
   }
 }
 
-/** 能力套件完成后刷新落库结论与配置列表（写回可能已更新能力声明），用途就绪随之更新。 */
-async function onSuiteCompleted(): Promise<void> {
-  try {
-    const result = await userAiApi.list()
-    if (result.data) providers.value = result.data
-  } catch {
-    // 列表刷新失败不阻断：探针结论仍会刷新
+function openCreateConnection(): void {
+  editingConnection.value = null
+  connectionDialogVisible.value = true
+}
+
+function openEditConnection(connection: AiProviderConnection): void {
+  editingConnection.value = connection
+  connectionDialogVisible.value = true
+}
+
+function openCreateModel(connection: AiProviderConnection): void {
+  modelConnection.value = connection
+  editingModel.value = null
+  modelDialogVisible.value = true
+}
+
+function openEditModel(connection: AiProviderConnection, model: AiProviderModel): void {
+  modelConnection.value = connection
+  editingModel.value = model
+  modelDialogVisible.value = true
+}
+
+function payloadOf(model: AiProviderModel, enabled = model.enabled): AiProviderModelPayload {
+  return {
+    name: model.name,
+    modelName: model.modelName,
+    enabled,
+    temperature: model.temperature,
+    maxOutputTokens: model.maxOutputTokens,
+    capabilities: [...model.capabilities],
+    contextWindowTokens: model.contextWindowTokens,
+    pricePer1kInput: model.pricePer1kInput,
+    pricePer1kOutput: model.pricePer1kOutput,
   }
-  await loadPersistedProbes()
 }
 
-function openCreate(): void {
-  editing.value = null
-  dialogVisible.value = true
-}
-
-function openEdit(provider: UserAiProvider): void {
-  editing.value = provider
-  dialogVisible.value = true
-}
-
-async function onFormSaved(): Promise<void> {
-  await load()
-}
-
-async function remove(provider: UserAiProvider): Promise<void> {
+async function toggleModel(
+  connection: AiProviderConnection,
+  model: AiProviderModel,
+  enabled: boolean,
+): Promise<void> {
+  if (busyModelId.value) return
+  busyModelId.value = model.id
+  modelBusyAction.value = 'toggle'
   try {
-    await ElMessageBox.confirm(`确定删除“${provider.name}”吗？`, '删除 AI 配置', {
+    await userAiApi.updateConnectionModel(connection.id, model.id, payloadOf(model, enabled))
+    ElMessage.success(enabled ? `已启用「${model.name}」` : `已停用「${model.name}」`)
+    await load()
+  } catch (error) {
+    showApiError(error, '模型启停')
+  } finally {
+    busyModelId.value = null
+    modelBusyAction.value = null
+  }
+}
+
+async function deleteModel(
+  connection: AiProviderConnection,
+  model: AiProviderModel,
+): Promise<void> {
+  try {
+    await ElMessageBox.confirm(`删除「${model.name}」后，模型选择器将不能再选到它。`, '删除模型', {
       confirmButtonText: '确认删除',
       cancelButtonText: '取消',
       type: 'warning',
@@ -221,326 +165,413 @@ async function remove(provider: UserAiProvider): Promise<void> {
   } catch {
     return
   }
+  busyModelId.value = model.id
+  modelBusyAction.value = 'delete'
   try {
-    await userAiApi.remove(provider.id)
+    await userAiApi.deleteConnectionModel(connection.id, model.id)
+    ElMessage.success('模型已删除')
     await load()
   } catch (error) {
-    showApiError(error, 'AI 配置删除')
-  }
-}
-
-async function setDefault(provider: UserAiProvider): Promise<void> {
-  try {
-    await userAiApi.setDefault(provider.id)
-    await load()
-  } catch (error) {
-    showApiError(error, '设置默认')
-  }
-}
-
-async function applySharedToPurpose(shared: SharedAiProviderItem, purpose: AiPurpose): Promise<void> {
-  overrides[purpose] = shared.id
-  await saveOverride(purpose)
-  ElMessage.success(`已将「${shared.name}」应用于 ${purposeLabel(purpose)}`)
-}
-
-async function applySharedToAll(shared: SharedAiProviderItem): Promise<void> {
-  for (const p of AI_PURPOSES) {
-    overrides[p.value] = shared.id
-    await saveOverride(p.value)
-  }
-  ElMessage.success(`已将「${shared.name}」应用于全部用途`)
-}
-
-/**
- * 用途覆盖只改变解析目标，不触发模型探测；切换后立即按新目标重新展示解析状态。
- * 保存中禁止再次修改（令牌 + 禁用双保险）；失败回滚到后端确认的旧值。
- */
-async function saveOverride(purpose: AiPurpose): Promise<void> {
-  if (purposeSaving[purpose]) return
-  const target = overrides[purpose]
-  if (target === confirmedOverrides[purpose]) return
-  const token = ++overrideTokens[purpose]
-  purposeSaving[purpose] = true
-  try {
-    if (target) await userAiApi.assignPurpose(purpose, target)
-    else await userAiApi.unassignPurpose(purpose)
-    if (token !== overrideTokens[purpose]) return
-    confirmedOverrides[purpose] = target
-    ElMessage.success('用途覆盖已保存')
-  } catch (error) {
-    if (token !== overrideTokens[purpose]) return
-    overrides[purpose] = confirmedOverrides[purpose]
-    showApiError(error, '用途覆盖保存')
+    showApiError(error, '模型删除')
   } finally {
-    if (token === overrideTokens[purpose]) purposeSaving[purpose] = false
+    busyModelId.value = null
+    modelBusyAction.value = null
   }
 }
 
-defineExpose({ overrides, confirmedOverrides, purposeSaving })
+async function deleteConnection(connection: AiProviderConnection): Promise<void> {
+  try {
+    await ElMessageBox.confirm(
+      `删除「${connection.name}」会同时移除其下 ${connection.models.length} 个模型。`,
+      '删除服务商连接',
+      { confirmButtonText: '确认删除', cancelButtonText: '取消', type: 'warning' },
+    )
+  } catch {
+    return
+  }
+  connectionBusyId.value = connection.id
+  try {
+    await userAiApi.deleteConnection(connection.id)
+    ElMessage.success('服务商连接已删除')
+    await load()
+  } catch (error) {
+    showApiError(error, '服务商连接删除')
+  } finally {
+    connectionBusyId.value = null
+  }
+}
+
+async function onDialogSaved(): Promise<void> {
+  await load()
+}
 
 onMounted(() => {
   ownerUserId = auth.currentUser?.id ?? null
   void load()
 })
 
-// 账号切换（登录/退出/换人）时丢弃上一个用户的配置、覆盖与测试结果，绝不显示他人的 Provider。
 auth.$subscribe(() => {
   const currentId = auth.currentUser?.id ?? null
   if (currentId === ownerUserId) return
   ownerUserId = currentId
   loadToken += 1
-  providers.value = []
-  overrides.KNOWLEDGE_CHAT = ''
-  overrides.PLANNING = ''
-  overrides.AGENT = ''
-  confirmedOverrides.KNOWLEDGE_CHAT = ''
-  confirmedOverrides.PLANNING = ''
-  confirmedOverrides.AGENT = ''
-  purposeSaving.KNOWLEDGE_CHAT = false
-  purposeSaving.PLANNING = false
-  purposeSaving.AGENT = false
-  for (const key of Object.keys(persistedProbes)) delete persistedProbes[key]
+  connections.value = []
+  sharedProviders.value = []
+  connectionDialogVisible.value = false
+  modelDialogVisible.value = false
+  editingConnection.value = null
+  modelConnection.value = null
+  editingModel.value = null
   if (currentId) void load()
 })
 </script>
+
 <template>
-  <main class="workspace-page">
-    <PageHeader eyebrow="个人设置" title="AI 设置" description="连接自己的模型，知识问答、AI 规划与 Agent 都由此驱动">
+  <main class="workspace-page ai-settings-page">
+    <PageHeader
+      title="AI 设置"
+      description="管理自己的服务商连接与模型；对话时在具体页面选择本次模型"
+    >
       <template #actions>
-        <el-button type="primary" @click="openCreate">添加 AI 配置</el-button>
+        <el-button type="primary" @click="openCreateConnection">添加服务商连接</el-button>
       </template>
     </PageHeader>
 
-    <section v-loading="loading" class="ai-settings-stack ai-settings-narrow">
-      <div v-if="loadFailed" class="ai-load-error" role="alert">
+    <section v-loading="loading" class="ai-settings-stack">
+      <div v-if="loadFailed" class="load-error" role="alert">
         <div>
           <strong>AI 配置加载失败，当前状态未知</strong>
-          <p>加载失败，请重试。</p>
+          <p>请重试后再判断模型是否可用。</p>
         </div>
         <el-button @click="load">重试</el-button>
       </div>
 
-      <p v-if="!loadFailed" class="ai-config-summary">
-        已保存 {{ providers.length }} 个模型配置（已启用 {{ enabledProviderCount }} 个）
-      </p>
+      <template v-else>
+        <div class="summary-strip">
+          <span
+            ><strong>{{ connections.length }}</strong> 个服务商连接</span
+          >
+          <span
+            ><strong>{{ allModels.length }}</strong> 个模型</span
+          >
+          <span
+            ><strong>{{ enabledModelCount }}</strong> 个已启用</span
+          >
+          <span
+            ><strong>{{ sharedProviders.length }}</strong> 个全站共享</span
+          >
+        </div>
 
-      <el-card v-if="!loadFailed" shadow="never">
-        <template #header>
-          <div class="header-row">
-            <strong>用途分配</strong>
-            <el-button v-if="purposesFailed" text type="primary" size="small" @click="loadPurposes">重试</el-button>
-          </div>
-        </template>
-        <p v-if="purposesFailed" class="purpose-failure" role="alert">加载失败，请重试</p>
-        <template v-else>
-          <p v-if="!providers.length && !sharedProviders.length" class="purpose-empty">还没有保存任何模型配置，且暂无全站共享模型，下列用途均不可用。</p>
-          <div v-for="status in purposeStatuses" :key="status.purpose" class="purpose-row">
-            <span class="override-label">{{ purposeLabel(status.purpose) }}</span>
-            <el-select
-              v-model="overrides[status.purpose]" placeholder="使用默认" clearable
-              :data-test="`purpose-select-${status.purpose}`"
-              :disabled="purposesFailed || purposeSaving[status.purpose]"
-              @change="saveOverride(status.purpose)"
-            >
-              <el-option
-                v-for="option in purposeOptions(status.purpose).extras"
-                :key="`extra-${option.value}`" :label="option.label" :value="option.value" disabled
-              />
-              <el-option
-                v-for="option in purposeOptions(status.purpose).shared"
-                :key="`shared-${option.value}`" :label="option.label" :value="option.value"
-              />
-              <el-option
-                v-for="option in purposeOptions(status.purpose).custom"
-                :key="option.value" :label="option.label" :value="option.value"
-              />
-            </el-select>
-            <span class="purpose-status" :class="{ 'purpose-status--blocked': !status.resolvable }">
-              {{ purposeStatusText(status) }}
-              <el-tag
-                v-if="status.resolvable"
-                :type="readinessTagType(readinessOf(status))"
-                size="small"
-                class="purpose-readiness"
-              >
-                {{ readinessOf(status) ? READINESS_LABELS[readinessOf(status)!] : '状态未知' }}
-              </el-tag>
-            </span>
-          </div>
-        </template>
-      </el-card>
-
-      <div v-if="!loadFailed" class="section-title"><h2>全站共享</h2></div>
-      <div v-if="!sharedProviders.length && !loadFailed" class="shared-empty">
-        <el-empty description="管理员暂未发布全站共享模型" :image-size="48" />
-      </div>
-      <div v-if="sharedProviders.length && !loadFailed" class="shared-provider-cards">
-        <div v-for="shared in sharedProviders" :key="shared.id" class="shared-card">
-          <div class="shared-card__head">
-            <div class="shared-title-row">
-              <strong>{{ shared.name }}</strong>
-              <el-tag size="small" effect="plain" type="primary">全站共享</el-tag>
-              <el-tag :type="shared.enabled && shared.status === 'PUBLISHED' ? 'success' : 'info'" size="small">
-                {{ shared.enabled && shared.status === 'PUBLISHED' ? '可用' : (shared.status === 'REVOKED' ? '已撤销' : '暂不可用') }}
-              </el-tag>
+        <section class="shared-section">
+          <div class="section-head">
+            <div>
+              <h2>全站共享模型</h2>
+              <p>管理员已发布，可直接在 Agent、知识问答与规划中选用，无需个人密钥。</p>
             </div>
-            <span class="shared-meta">{{ shared.modelName }} · {{ shared.providerType }}</span>
+            <span class="section-count">{{ sharedProviders.length }} 个</span>
           </div>
-          <div class="shared-card__capabilities">
-            <span class="cap-label">已验证能力：</span>
-            <el-tag v-for="cap in shared.capabilities" :key="cap" size="small" type="info" class="cap-tag">
-              {{ cap }}
-            </el-tag>
-            <span v-if="!shared.capabilities?.length" class="cap-none">基础文本生成</span>
+          <EmptyState
+            v-if="!sharedProviders.length"
+            compact
+            title="暂无全站共享模型"
+            description="管理员发布后会出现在这里。"
+          />
+          <div v-else class="shared-grid">
+            <article v-for="group in sharedByProvider" :key="group.key" class="shared-group">
+              <header class="shared-group__head">
+                <strong>{{ group.name }}</strong>
+                <span>{{ providerTypeLabel(group.providerType) }}</span>
+              </header>
+              <div class="shared-model-list">
+                <div
+                  v-for="shared in group.models"
+                  :key="shared.id"
+                  class="shared-model"
+                  :class="{ 'is-unavailable': sharedUsability(shared).type !== 'success' }"
+                >
+                  <div class="shared-model__head">
+                    <code>{{ shared.modelName }}</code>
+                    <el-tag :type="sharedUsability(shared).type" size="small" effect="plain">
+                      {{ sharedUsability(shared).label }}
+                    </el-tag>
+                  </div>
+                  <div class="shared-facts">
+                    <span class="window-chip">{{ formatWindow(shared.contextWindowTokens) }}</span>
+                    <span>{{ shared.maxOutputTokens.toLocaleString('zh-CN') }} 输出</span>
+                    <span>温度 {{ shared.temperature }}</span>
+                  </div>
+                  <div class="shared-caps">
+                    <el-tag
+                      v-for="cap in shared.capabilities"
+                      :key="cap"
+                      size="small"
+                      type="info"
+                      effect="plain"
+                    >
+                      {{ capabilityLabel(cap) }}
+                    </el-tag>
+                    <span v-if="!shared.capabilities.length" class="muted">未声明能力</span>
+                  </div>
+                </div>
+              </div>
+            </article>
           </div>
-          <div class="shared-card__actions">
-            <el-dropdown trigger="click" @command="(p: AiPurpose) => applySharedToPurpose(shared, p)">
-              <el-button size="small" :disabled="!shared.enabled || shared.status !== 'PUBLISHED'">
-                选用至指定用途
-                <el-icon class="el-icon--right"><ArrowDown /></el-icon>
-              </el-button>
-              <template #dropdown>
-                <el-dropdown-menu>
-                  <el-dropdown-item v-for="p in AI_PURPOSES" :key="p.value" :command="p.value">
-                    {{ p.label }}
-                  </el-dropdown-item>
-                </el-dropdown-menu>
-              </template>
-            </el-dropdown>
-            <el-button
-              size="small"
-              type="primary"
-              plain
-              :disabled="!shared.enabled || shared.status !== 'PUBLISHED'"
-              @click="applySharedToAll(shared)"
-            >
-              一键应用到全部用途
-            </el-button>
-          </div>
-        </div>
-      </div>
+        </section>
 
-      <div v-if="!loadFailed" class="section-title"><h2>你的模型</h2></div>
-      <EmptyState
-        v-if="!customProviders.length && !loadFailed"
-        compact
-        title="还没有自定义模型"
-        description="点击右上角「添加 AI 配置」接入自己的网关"
-      />
-      <div v-if="customProviders.length" class="model-rows">
-        <div v-for="provider in customProviders" :key="provider.id" class="model-row">
-          <div class="model-main">
-            <strong>{{ provider.name }}</strong>
-            <span class="provider-meta">{{ provider.modelName }} · {{ provider.providerType }} · API Key {{ provider.hasApiKey ? '已配置' : '未配置' }}</span>
+        <section class="connections-section">
+          <div class="section-head">
+            <div>
+              <h2>我的服务商连接</h2>
+              <p>每个连接下可挂多个模型，模型各自拥有窗口、输出、温度、能力与启停。</p>
+            </div>
+            <span class="section-count">{{ connections.length }} 个连接</span>
           </div>
-          <span class="provider-tags">
-            <el-tag v-if="provider.isDefault" type="success" size="small">默认</el-tag>
-            <el-tag :type="provider.enabled ? 'primary' : 'info'" size="small">{{ provider.enabled ? '启用' : '停用' }}</el-tag>
-          </span>
-          <div class="provider-actions">
-            <el-button v-if="!provider.isDefault" size="small" @click="setDefault(provider)">设为默认</el-button>
-            <el-button size="small" @click="openEdit(provider)">编辑</el-button>
-            <el-button size="small" type="danger" text @click="remove(provider)">删除</el-button>
+          <EmptyState
+            v-if="!connections.length"
+            title="还没有服务商连接"
+            description="先添加一个连接，再为它添加模型。"
+          >
+            <el-button type="primary" @click="openCreateConnection">添加第一个连接</el-button>
+          </EmptyState>
+          <div v-else class="connection-stack">
+            <ProviderConnectionGroup
+              v-for="connection in connections"
+              :key="connection.id"
+              mode="personal"
+              :connection="connection"
+              :busy-model-id="busyModelId"
+              :busy-action="modelBusyAction"
+              :connection-busy="connectionBusyId === connection.id"
+              @add-model="openCreateModel(connection)"
+              @edit-connection="openEditConnection(connection)"
+              @delete-connection="deleteConnection(connection)"
+              @toggle-model="(model, enabled) => toggleModel(connection, model, enabled)"
+              @edit-model="(model) => openEditModel(connection, model)"
+              @delete-model="(model) => deleteModel(connection, model)"
+            />
           </div>
-          <CapabilitySuitePanel :provider="provider" @completed="onSuiteCompleted" />
-        </div>
-      </div>
+        </section>
 
-      <el-alert
-        type="info"
-        show-icon
-        :closable="false"
-        title="知识库检索使用管理员配置的模型"
-        description="本页只影响问答与规划。"
-      />
-      <p v-if="auth.currentUser?.systemAdmin" class="admin-link">
-        <router-link to="/admin/embedding">前往系统 Embedding 管理</router-link>
-      </p>
+        <div class="inline-notice">
+          <strong>文档检索向量模型由系统统一配置</strong>
+          <span>个人连接只影响对话、规划与 Agent，不改变知识库索引。</span>
+        </div>
+        <p v-if="auth.currentUser?.systemAdmin" class="admin-link">
+          <router-link to="/admin/embedding">管理向量模型</router-link>
+        </p>
+      </template>
     </section>
 
     <ProviderFormDialog
-      v-model:visible="dialogVisible"
-      :editing="editing"
+      v-model:visible="connectionDialogVisible"
+      :editing="editingConnection"
       :profiles="profiles"
-      @saved="onFormSaved"
+      @saved="onDialogSaved"
+    />
+    <ModelFormDialog
+      v-if="modelConnection"
+      v-model:visible="modelDialogVisible"
+      :connection="modelConnection"
+      :editing="editingModel"
+      :profiles="profiles"
+      @saved="onDialogSaved"
     />
   </main>
 </template>
 
 <style scoped>
-.ai-load-error {
-  display: flex; align-items: center; justify-content: space-between; gap: 16px;
-  background: var(--color-danger-soft); border: 1px solid var(--color-danger);
-  border-radius: var(--radius-card); padding: 16px 20px;
+.ai-settings-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
 }
-.ai-load-error strong { font-size: 14px; }
-.ai-load-error p { margin: 2px 0 0; color: var(--color-text-secondary); font-size: 13px; }
-.ai-config-summary { margin: 0; color: var(--color-text-secondary); font-size: 13px; }
-.purpose-row { display: grid; grid-template-columns: 90px minmax(0, 1fr); gap: 4px 12px; align-items: center; padding: 8px 0; }
-.purpose-row + .purpose-row { border-top: 1px solid var(--color-border); }
-.purpose-status { grid-column: 2; color: var(--color-text-secondary); font-size: 12px; display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.purpose-status--blocked { color: var(--color-danger); }
-.purpose-readiness { flex: none; }
-.purpose-failure { margin: 0 0 8px; color: var(--color-danger); font-size: 13px; }
-.purpose-empty { margin: 0; color: var(--color-text-secondary); font-size: 13px; }
-.shared-empty {
-  padding: 12px 0;
-  background: var(--color-surface);
-  border: 1px dashed var(--color-border);
+.load-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  max-width: 720px;
+  padding: 16px 20px;
+  border: 1px solid var(--color-danger-border);
   border-radius: var(--radius-card);
+  background: var(--color-danger-soft);
 }
-.shared-provider-cards {
-  display: grid;
+.load-error strong {
+  color: var(--color-text);
+  font-size: 14px;
+}
+.load-error p {
+  margin: 2px 0 0;
+  color: var(--color-text-secondary);
+  font-size: 12px;
+}
+.summary-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px 22px;
+  flex-wrap: wrap;
+  padding: 9px 2px 10px;
+  border-bottom: 1px solid var(--color-border);
+  color: var(--color-text-secondary);
+  font-size: 12px;
+}
+.summary-strip strong {
+  color: var(--color-text);
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+}
+.shared-section,
+.connections-section {
+  display: flex;
+  flex-direction: column;
   gap: 12px;
 }
-.shared-card {
+.section-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+}
+.section-head h2 {
+  margin: 0 0 3px;
+  color: var(--color-text);
+  font-size: 16px;
+  font-weight: 650;
+}
+.section-head p {
+  margin: 0;
+  color: var(--color-text-secondary);
+  font-size: 12px;
+}
+.section-count {
+  flex: none;
+  color: var(--color-text-muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.shared-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: 10px;
+}
+.shared-group {
+  min-width: 0;
+  padding: 12px;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-card);
   background: var(--color-surface);
-  padding: 14px 16px;
-  display: grid;
-  gap: 10px;
 }
-.shared-card__head {
+.shared-group__head {
   display: flex;
+  align-items: baseline;
   justify-content: space-between;
-  align-items: center;
-  flex-wrap: wrap;
   gap: 8px;
+  margin-bottom: 9px;
 }
-.shared-title-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.shared-meta {
-  color: var(--color-text-secondary);
+.shared-group__head strong {
+  color: var(--color-text);
   font-size: 13px;
 }
-.shared-card__capabilities {
+.shared-group__head span {
+  color: var(--color-text-muted);
+  font-size: 10px;
+}
+.shared-model-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.shared-model {
+  padding: 9px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-surface);
+  background: var(--color-surface-raised);
+}
+.shared-model.is-unavailable {
+  background: var(--color-surface);
+  opacity: 0.8;
+}
+.shared-model__head {
   display: flex;
   align-items: center;
-  gap: 6px;
+  justify-content: space-between;
+  gap: 8px;
+}
+.shared-model__head code {
+  min-width: 0;
+  color: var(--color-text);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+.shared-facts {
+  display: flex;
+  align-items: center;
   flex-wrap: wrap;
+  gap: 4px 9px;
+  margin-top: 5px;
+  color: var(--color-text-secondary);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+.window-chip {
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--color-primary-soft);
+  color: var(--color-primary-hover);
+  font-weight: 650;
+}
+.shared-caps {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 7px;
+}
+.muted {
+  color: var(--color-text-muted);
+  font-size: 10px;
+}
+.connection-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+}
+.inline-notice {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-surface);
+  background: var(--color-surface);
   font-size: 12px;
 }
-.cap-label {
+.inline-notice strong {
+  color: var(--color-text);
+  font-weight: 600;
+}
+.inline-notice span {
   color: var(--color-text-secondary);
 }
-.cap-none {
-  color: var(--color-text-tertiary);
+.admin-link {
+  margin: 0;
+  font-size: 12px;
 }
-.shared-card__actions {
-  display: flex;
-  gap: 8px;
-  justify-content: flex-end;
-  border-top: 1px dashed var(--color-border);
-  padding-top: 8px;
+.admin-link a {
+  color: var(--color-primary);
+  text-underline-offset: 3px;
 }
-.admin-link { margin: 0; font-size: 13px; }
 @media (max-width: 760px) {
-  .purpose-row { grid-template-columns: 1fr; }
-  .purpose-status { grid-column: 1; }
+  .load-error {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+  .shared-grid {
+    grid-template-columns: 1fr;
+  }
+  .section-head {
+    flex-direction: column;
+  }
 }
 </style>

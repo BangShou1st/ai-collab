@@ -3,12 +3,13 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessageBox } from 'element-plus'
 import {
-  Bell, CaretBottom, Cpu, DataBoard, Document, Expand, Fold, Folder, House, List,
-  MagicStick, MoreFilled, Setting, Tickets, User,
+  ArrowRight, Bell, Cpu, DataBoard, Document, Expand, Fold, Folder, House, List,
+  MagicStick, MoreFilled, Odometer, Setting, Tickets, User,
 } from '@element-plus/icons-vue'
 import type { Component } from 'vue'
 import { showApiError } from '../api/api-result'
 import { useAuthStore } from '../stores/auth-store'
+import { useAdminNotificationStore } from '../stores/admin-notification-store'
 import { useProjectContextStore } from '../stores/project-context-store'
 import MaintenanceAdminBanner from './MaintenanceAdminBanner.vue'
 
@@ -18,6 +19,26 @@ const auth = useAuthStore()
 const projectCtx = useProjectContextStore()
 const loggingOut = ref(false)
 const collapsed = ref(false)
+const isSystemAdmin = computed(() => Boolean(auth.currentUser?.systemAdmin))
+const isAdminPath = (path: string): boolean => path === '/admin' || path.startsWith('/admin/')
+const initialAdminPath = isAdminPath(route.path || '')
+const lastWorkspacePath = ref(initialAdminPath ? '/home' : route.fullPath || '/home')
+const lastAdminPath = ref(initialAdminPath ? route.fullPath || '/admin' : '/admin')
+const activeWorkspace = ref<'workspace' | 'admin'>(initialAdminPath ? 'admin' : 'workspace')
+const showAdminWorkspace = computed(() => isSystemAdmin.value && activeWorkspace.value === 'admin')
+const notificationStore = useAdminNotificationStore()
+const adminUnreadCount = computed(() => notificationStore.unreadCount)
+const adminUnreadLabel = computed(() => (adminUnreadCount.value > 99 ? '99+' : String(adminUnreadCount.value)))
+
+const activeAdminKey = computed<'overview' | 'users' | 'ai-providers' | 'notifications' | 'settings'>(() => {
+  const p = route.path || ''
+  if (p === '/admin' || p === '/admin/overview') return 'overview'
+  if (p.startsWith('/admin/users')) return 'users'
+  if (p.startsWith('/admin/ai-providers') || p.startsWith('/admin/embedding')) return 'ai-providers'
+  if (p.startsWith('/admin/notifications')) return 'notifications'
+  if (p.startsWith('/admin/settings') || p.startsWith('/admin/config')) return 'settings'
+  return 'overview'
+})
 
 const mobileNavOpen = ref(false)
 const userInitial = computed(() => {
@@ -35,8 +56,6 @@ const userDetail = computed(() => {
 async function onUserCommand(command: string): Promise<void> {
   if (command === 'account') {
     await gotoAccount()
-  } else if (command === 'admin') {
-    await gotoAdmin()
   } else if (command === 'logout') {
     await logout()
   }
@@ -56,18 +75,51 @@ function onEscape(event: KeyboardEvent): void {
 }
 async function gotoAccount(): Promise<void> {
   closeMobileNav()
+  activeWorkspace.value = 'workspace'
   await router.push('/account')
 }
-async function gotoAdmin(): Promise<void> {
+
+function switchWorkspace(target: 'workspace' | 'admin'): void {
+  if (target === activeWorkspace.value) return
+  if (target === 'admin' && !isSystemAdmin.value) return
+  activeWorkspace.value = target
   closeMobileNav()
-  await router.push('/admin')
+  const nextPath = target === 'admin' ? lastAdminPath.value : lastWorkspacePath.value
+  if (route.fullPath !== nextPath) {
+    void router.push(nextPath)
+  }
 }
 
 watch(
   () => route.fullPath,
-  () => closeMobileNav(),
+  () => {
+    closeMobileNav()
+    if (isAdminPath(route.path || '')) {
+      activeWorkspace.value = 'admin'
+      lastAdminPath.value = route.fullPath
+    } else {
+      activeWorkspace.value = 'workspace'
+      lastWorkspacePath.value = route.fullPath
+    }
+  },
 )
-onMounted(() => window.addEventListener('keydown', onEscape))
+
+async function fetchAdminUnread(): Promise<void> {
+  if (!auth.currentUser?.systemAdmin) return
+  try {
+    await notificationStore.fetchUnreadCount()
+  } catch {
+    // 未读角标失败不影响导航
+  }
+}
+
+onMounted(() => {
+  window.addEventListener('keydown', onEscape)
+  void fetchAdminUnread()
+})
+watch(isSystemAdmin, (isAdmin) => {
+  if (isAdmin) void fetchAdminUnread()
+})
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onEscape)
   document.body.classList.remove('mobile-nav-open')
@@ -87,7 +139,7 @@ const isTaskViewActive = (type: 'board' | 'list' | 'gantt' | 'calendar' | 'depen
   const p = route.path || ''
   const q = route.query?.view as string | undefined
   if (type === 'milestones') {
-    return p.endsWith('/milestones')
+    return p.endsWith('/milestones') || (p.endsWith('/tasks') && q === 'milestones')
   }
   if (type === 'board') {
     // /tasks 无查询参数时任务中心实际渲染看板（TaskCenterView 默认），高亮必须与渲染一致。
@@ -152,7 +204,7 @@ const projectNavGroups = computed<SideNavGroup[]>(() => {
         { key: 'gantt', label: '甘特图', to: link('gantt'), active: isTaskViewActive('gantt'), taskScoped: true },
         { key: 'calendar', label: '日历', to: link('calendar'), active: isTaskViewActive('calendar'), taskScoped: true },
         { key: 'dependency', label: '任务依赖', to: link('dependency-graph'), active: isTaskViewActive('dependency-graph'), taskScoped: true },
-        { key: 'milestones', label: '里程碑管理', to: link('milestones'), active: isTaskViewActive('milestones'), taskScoped: true },
+        { key: 'milestones', label: '里程碑管理', to: taskLink('milestones'), active: isTaskViewActive('milestones'), taskScoped: true },
       ],
     },
     {
@@ -270,86 +322,121 @@ async function logout(): Promise<void> {
       <button class="hamburger" type="button" aria-label="打开导航" @click="openMobileNav">
         <el-icon><Expand /></el-icon>
       </button>
-      <span class="mobile-brand">AI 项目协作平台</span>
+      <span class="mobile-brand">{{ showAdminWorkspace ? 'AI Collab 管理台' : 'AI 项目协作平台' }}</span>
     </div>
     <div v-if="mobileNavOpen" class="mobile-backdrop" @click="closeMobileNav" />
     <aside class="app-sidebar" aria-label="工作区导航">
-      <router-link class="brand" to="/home" aria-label="工作台">
+      <router-link class="brand" :to="showAdminWorkspace ? '/admin' : '/home'" :aria-label="showAdminWorkspace ? '管理台' : '工作台'">
         <span class="brand-mark">AI</span>
         <span v-if="!collapsed" class="brand-copy">
-          <strong>AI 项目协作平台</strong>
+          <strong>{{ showAdminWorkspace ? 'AI Collab 管理台' : 'AI 项目协作平台' }}</strong>
           <small>项目协作与知识工作台</small>
         </span>
       </router-link>
 
-      <nav class="side-group" aria-label="全局导航">
-        <p class="side-title">工作区</p>
-        <router-link to="/home" title="工作台" aria-label="工作台"><el-icon><House /></el-icon><span>工作台</span></router-link>
-        <router-link to="/projects" title="我的项目" aria-label="我的项目"><el-icon><Folder /></el-icon><span>我的项目</span></router-link>
-        <router-link to="/notifications" title="通知中心" aria-label="通知中心"><el-icon><Bell /></el-icon><span>通知中心</span></router-link>
-      </nav>
+      <div v-if="isSystemAdmin" class="workspace-switch" role="group" aria-label="工作区切换">
+        <button
+          type="button"
+          class="workspace-switch-option"
+          :class="{ 'is-active': activeWorkspace === 'workspace' }"
+          :aria-pressed="activeWorkspace === 'workspace'"
+          aria-label="工作台"
+          data-test="switch-workspace"
+          @click="switchWorkspace('workspace')"
+        ><el-icon><House /></el-icon><span>工作台</span></button>
+        <button
+          type="button"
+          class="workspace-switch-option"
+          :class="{ 'is-active': activeWorkspace === 'admin' }"
+          :aria-pressed="activeWorkspace === 'admin'"
+          aria-label="管理台"
+          data-test="switch-admin"
+          @click="switchWorkspace('admin')"
+        ><el-icon><Odometer /></el-icon><span>管理台</span></button>
+      </div>
 
-      <nav class="side-group" aria-label="智能与设置">
-        <p class="side-title">智能与设置</p>
-        <router-link to="/settings/ai" title="AI 设置" aria-label="AI 设置"><el-icon><Cpu /></el-icon><span>AI 设置</span></router-link>
-        <router-link to="/account" title="账号设置" aria-label="账号设置"><el-icon><User /></el-icon><span>账号设置</span></router-link>
-        <router-link
-          v-if="auth.currentUser?.systemAdmin"
-          to="/admin"
-          title="管理后台"
-          aria-label="管理后台"
-          data-test="nav-admin-console"
-        ><el-icon><Setting /></el-icon><span>管理后台</span></router-link>
-      </nav>
+      <template v-if="!showAdminWorkspace">
+        <nav class="side-group" aria-label="全局导航">
+          <p class="side-title">工作区</p>
+          <router-link to="/home" title="工作台" aria-label="工作台"><el-icon><House /></el-icon><span>工作台</span></router-link>
+          <router-link to="/projects" title="我的项目" aria-label="我的项目"><el-icon><Folder /></el-icon><span>我的项目</span></router-link>
+          <router-link to="/notifications" title="通知中心" aria-label="通知中心"><el-icon><Bell /></el-icon><span>通知中心</span></router-link>
+        </nav>
 
-      <nav v-if="projectId && !projectAccessDenied" class="side-group" aria-label="项目导航">
-        <p class="side-title">{{ projectCtx.project?.name ?? '当前项目' }}</p>
-        <router-link :to="`/projects/${projectId}/dashboard`" title="项目概览" aria-label="项目概览"><el-icon><DataBoard /></el-icon><span>项目概览</span></router-link>
+        <nav class="side-group" aria-label="智能与设置">
+          <p class="side-title">智能与设置</p>
+          <router-link to="/settings/ai" title="AI 设置" aria-label="AI 设置"><el-icon><Cpu /></el-icon><span>AI 设置</span></router-link>
+          <router-link to="/account" title="账号设置" aria-label="账号设置"><el-icon><User /></el-icon><span>账号设置</span></router-link>
+        </nav>
 
-        <div
-          v-for="group in projectNavGroups"
-          :key="group.key"
-          class="side-details"
-          :class="{ 'is-open': expandedGroups[group.key], 'is-parent-active': groupHasActiveChild(group) }"
-        >
-          <div class="side-parent-row">
-            <router-link
-              class="side-parent-link"
-              :to="group.defaultTo"
-              :title="group.label"
-              active-class="side-parent-active"
-            >
-              <el-icon><component :is="group.icon" /></el-icon>
-              <span>{{ group.label }}</span>
-            </router-link>
-            <button
-              class="side-parent-arrow"
-              type="button"
-              :aria-expanded="Boolean(expandedGroups[group.key])"
-              :aria-label="`${expandedGroups[group.key] ? '收起' : '展开'}${group.label}子菜单`"
-              @click.stop="toggleGroup(group.key)"
-            >
-              <el-icon class="side-arrow-icon"><CaretBottom /></el-icon>
-            </button>
+        <nav v-if="projectId && !projectAccessDenied" class="side-group" aria-label="项目导航">
+          <p class="side-title">{{ projectCtx.project?.name ?? '当前项目' }}</p>
+          <router-link :to="`/projects/${projectId}/dashboard`" title="项目概览" aria-label="项目概览"><el-icon><DataBoard /></el-icon><span>项目概览</span></router-link>
+
+          <div
+            v-for="group in projectNavGroups"
+            :key="group.key"
+            class="side-details"
+            :class="{ 'is-open': expandedGroups[group.key], 'is-parent-active': groupHasActiveChild(group) }"
+          >
+            <div class="side-parent-row">
+              <router-link
+                class="side-parent-link"
+                :to="group.defaultTo"
+                :title="group.label"
+                active-class="side-parent-active"
+              >
+                <el-icon><component :is="group.icon" /></el-icon>
+                <span>{{ group.label }}</span>
+              </router-link>
+              <button
+                class="side-parent-arrow"
+                type="button"
+                :aria-expanded="Boolean(expandedGroups[group.key])"
+                :aria-label="`${expandedGroups[group.key] ? '收起' : '展开'}${group.label}子菜单`"
+                @click.stop="toggleGroup(group.key)"
+              >
+                <el-icon class="side-arrow-icon"><ArrowRight /></el-icon>
+              </button>
+            </div>
+            <div class="side-children">
+              <router-link
+                v-for="child in group.children"
+                :key="child.key"
+                :to="child.to"
+                :title="child.label"
+                :class="child.taskScoped
+                  ? { 'is-nav-active': child.active, 'is-nav-inactive': isAnyTaskActive && !child.active }
+                  : undefined"
+              >{{ child.label }}</router-link>
+            </div>
           </div>
-          <div class="side-children">
-            <router-link
-              v-for="child in group.children"
-              :key="child.key"
-              :to="child.to"
-              :title="child.label"
-              :class="child.taskScoped
-                ? { 'is-nav-active': child.active, 'is-nav-inactive': isAnyTaskActive && !child.active }
-                : undefined"
-            >{{ child.label }}</router-link>
-          </div>
-        </div>
 
-        <router-link to="/projects" title="切换项目" aria-label="切换项目"><el-icon><Folder /></el-icon><span>切换项目</span></router-link>
+          <router-link to="/projects" title="切换项目" aria-label="切换项目"><el-icon><Folder /></el-icon><span>切换项目</span></router-link>
+        </nav>
+      </template>
+
+      <nav v-else class="side-group admin-nav" aria-label="管理台导航">
+        <p class="side-title">管理台</p>
+        <router-link to="/admin" title="平台概览" aria-label="平台概览" :class="{ 'is-nav-active': activeAdminKey === 'overview' }" data-test="admin-nav-overview"><el-icon><Odometer /></el-icon><span>平台概览</span></router-link>
+        <router-link to="/admin/users" title="账号管理" aria-label="账号管理" :class="{ 'is-nav-active': activeAdminKey === 'users' }" data-test="admin-nav-users"><el-icon><User /></el-icon><span>账号管理</span></router-link>
+        <router-link to="/admin/ai-providers" title="AI 供应商" aria-label="AI 供应商" :class="{ 'is-nav-active': activeAdminKey === 'ai-providers' }" data-test="admin-nav-ai-providers"><el-icon><Cpu /></el-icon><span>AI 供应商</span></router-link>
+        <router-link to="/admin/notifications" title="通知中心" aria-label="通知中心" :class="{ 'is-nav-active': activeAdminKey === 'notifications' }" data-test="admin-nav-notifications">
+          <el-icon><Bell /></el-icon><span>通知中心</span>
+          <span v-if="adminUnreadCount > 0" class="admin-nav-badge">{{ adminUnreadLabel }}</span>
+        </router-link>
+        <router-link to="/admin/settings" title="系统设置" aria-label="系统设置" :class="{ 'is-nav-active': activeAdminKey === 'settings' }" data-test="admin-nav-settings"><el-icon><Setting /></el-icon><span>系统设置</span></router-link>
       </nav>
 
       <div class="side-footer">
-        <button class="side-collapse" type="button" @click="collapsed = !collapsed" :aria-label="collapsed ? '展开侧栏' : '收起侧栏'" :title="collapsed ? '展开侧栏' : '收起侧栏'">
+        <button
+          class="side-collapse"
+          type="button"
+          :aria-label="collapsed ? '展开侧栏' : '收起侧栏'"
+          :title="collapsed ? '展开侧栏' : '收起侧栏'"
+          data-test="sidebar-collapse"
+          @click="collapsed = !collapsed"
+        >
           <el-icon><component :is="collapsed ? Expand : Fold" /></el-icon>
         </button>
         <div class="user-row">
@@ -364,7 +451,6 @@ async function logout(): Promise<void> {
             </button>
             <template #dropdown>
               <el-dropdown-menu>
-                <el-dropdown-item v-if="auth.currentUser?.systemAdmin" command="admin">管理后台</el-dropdown-item>
                 <el-dropdown-item command="account">账号设置</el-dropdown-item>
                 <el-dropdown-item command="logout" divided>退出登录</el-dropdown-item>
               </el-dropdown-menu>
@@ -377,7 +463,6 @@ async function logout(): Promise<void> {
           </button>
           <template #dropdown>
             <el-dropdown-menu>
-              <el-dropdown-item v-if="auth.currentUser?.systemAdmin" command="admin">管理后台</el-dropdown-item>
               <el-dropdown-item command="account">账号设置</el-dropdown-item>
               <el-dropdown-item command="logout" divided>退出登录</el-dropdown-item>
             </el-dropdown-menu>
@@ -386,7 +471,7 @@ async function logout(): Promise<void> {
       </div>
     </aside>
 
-    <div class="app-content" @click="closeMobileNav">
+    <div class="app-content" :class="{ 'is-admin-workspace': showAdminWorkspace }" @click="closeMobileNav">
       <MaintenanceAdminBanner />
       <section v-if="projectAccessDenied" class="project-access-denied" role="alert">
         <h1>项目不存在或无权访问</h1>

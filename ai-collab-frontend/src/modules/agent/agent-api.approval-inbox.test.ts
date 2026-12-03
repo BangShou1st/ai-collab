@@ -67,3 +67,27 @@ describe('agentApi.approvalInbox', () => {
     })
   })
 })
+
+describe('agentApi.runEvents', () => {
+  beforeEach(() => vi.clearAllMocks())
+
+  it('loads all persisted run events for a session with one request', async () => {
+    const history = {
+      'run-1': [{
+        id: 'event-1', projectId: 'project-1', runId: 'run-1', sequence: 1,
+        type: 'MODEL_STARTED', payload: { model: 'model-a' }, createdAt: '2026-12-02T00:00:00Z',
+      }],
+    }
+    mocks.get.mockResolvedValue({
+      status: 200,
+      headers: {},
+      data: { code: 'SUCCESS', message: 'success', data: history },
+    })
+
+    const result = await agentApi.runEvents('project-1', 'session-1')
+
+    expect(mocks.get).toHaveBeenCalledTimes(1)
+    expect(mocks.get).toHaveBeenCalledWith('/projects/project-1/agent/sessions/session-1/run-events')
+    expect(result.data).toEqual(history)
+  })
+})

@@ -42,13 +42,15 @@ public class TaskPlanRepository {
         // fk_ai_task_plan_active_attempt (the attempt row does not exist yet).
         jdbc.update("""
                 INSERT INTO ai_task_plan(id,project_id,title,goal,constraints,plan_start_date,plan_due_date,
-                  max_task_count,selected_document_ids_json,seed_evidence_json,status,created_by)
-                VALUES (?,?,?,?,?,?,?, ?,?::jsonb,?::jsonb,'SKELETON_GENERATING',?)
+                  max_task_count,selected_document_ids_json,seed_evidence_json,status,created_by,
+                  model_config_id)
+                VALUES (?,?,?,?,?,?,?, ?,?::jsonb,?::jsonb,'SKELETON_GENERATING',?,?)
                 """, planId, projectId, request.title().strip(), request.goal().strip(),
                 request.constraints() == null ? "" : request.constraints(),
                 request.planStartDate(), request.planDueDate(), request.maxTaskCount(),
                 write(request.documentIds() == null ? List.of() : request.documentIds()),
-                write(request.seedEvidence() == null ? List.of() : request.seedEvidence()), actor);
+                write(request.seedEvidence() == null ? List.of() : request.seedEvidence()), actor,
+                request.modelConfigId());
         // Step 2: Insert attempt — plan already exists, so attempt.plan_id FK is satisfied.
         jdbc.update("""
                 INSERT INTO ai_task_plan_attempt(id,plan_id,attempt_no,generation_seq,stage,status,
@@ -80,6 +82,11 @@ public class TaskPlanRepository {
     public TaskPlanRecord require(UUID projectId, UUID planId) {
         return jdbc.query("SELECT * FROM ai_task_plan WHERE project_id=? AND id=?", this::plan, projectId, planId)
                 .stream().findFirst().orElseThrow(() -> new BusinessException(ErrorCode.TASK_PLAN_NOT_FOUND));
+    }
+
+    public Optional<UUID> modelConfigIdOf(UUID projectId, UUID planId) {
+        return jdbc.query("SELECT model_config_id FROM ai_task_plan WHERE project_id=? AND id=?",
+                (rs, row) -> rs.getObject(1, UUID.class), projectId, planId).stream().findFirst();
     }
 
     public TaskPlanVersionRecord requireVersion(UUID projectId, UUID planId, UUID versionId) {
@@ -212,6 +219,12 @@ public class TaskPlanRepository {
 
     @Transactional
     public TaskPlanRecord startGeneration(UUID projectId, UUID planId, UUID actor, boolean detailOnly) {
+        return startGeneration(projectId, planId, actor, detailOnly, null);
+    }
+
+    @Transactional
+    public TaskPlanRecord startGeneration(UUID projectId, UUID planId, UUID actor,
+            boolean detailOnly, UUID modelConfigId) {
         TaskPlanRecord plan = lock(projectId, planId);
         if (detailOnly && plan.status() != TaskPlanStatus.DETAIL_GENERATION_FAILED) stateConflict();
         if (!detailOnly && !List.of(TaskPlanStatus.READY, TaskPlanStatus.READY_WITH_ISSUES, TaskPlanStatus.FAILED,
@@ -227,8 +240,10 @@ public class TaskPlanRepository {
                 """, attempt, planId, no, sequence, detailOnly ? "DETAIL" : "SKELETON", actor);
         jdbc.update("""
                 UPDATE ai_task_plan SET status=?,generation_seq=?,active_attempt_id=?,canceled_at=NULL,
-                  last_error_code=NULL,last_error_summary=NULL,updated_at=now() WHERE id=?
-                """, detailOnly ? "DETAIL_GENERATING" : "SKELETON_GENERATING", sequence, attempt, planId);
+                  last_error_code=NULL,last_error_summary=NULL,
+                  model_config_id=COALESCE(?,model_config_id),updated_at=now() WHERE id=?
+                """, detailOnly ? "DETAIL_GENERATING" : "SKELETON_GENERATING", sequence, attempt,
+                modelConfigId, planId);
         return require(projectId, planId);
     }
 

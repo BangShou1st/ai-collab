@@ -4,11 +4,9 @@ import com.shitulelv.aicollab.agent.domain.tool.*;
 import com.shitulelv.aicollab.agent.domain.model.AgentCitation;
 import com.shitulelv.aicollab.document.application.service.*;
 import org.springframework.context.annotation.*;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import java.util.*;
 
 @Configuration
-@ConditionalOnProperty(name="agent.capabilities.document-reading",havingValue="true",matchIfMissing=true)
 public class DocumentAgentTools {
     @Bean AgentTool listProjectDocuments(DocumentApplicationService docs,DocumentContentService content,
                                          DocumentScopeService search,ObjectMapper json) {

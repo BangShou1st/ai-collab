@@ -24,6 +24,14 @@ const mocks = vi.hoisted(() => ({
   confirm: vi.fn(),
 }))
 
+vi.mock('../ai/AiModelSelector.vue', () => ({
+  default: {
+    props: ['modelValue', 'disabled', 'disabledReason', 'contextTokensUsed', 'ariaLabel', 'placeholder'],
+    emits: ['update:modelValue'],
+    template: '<div data-test="agent-model-selector-stub" :data-disabled="String(disabled)" :data-model="modelValue ?? \'\'" />',
+  },
+}))
+
 vi.mock('vue-router', () => ({
   useRoute: () => mocks.route,
   useRouter: () => ({ replace: mocks.replace }),
@@ -155,7 +163,11 @@ describe('AgentView session management', () => {
     })
     await flushPromises()
 
-    await wrapper.get('[data-test="rename-agent-session"]').trigger('click')
+    await wrapper.get('[data-test="session-rename"]').trigger('click')
+    await flushPromises()
+    const renameInput = wrapper.get('.session-rename-input')
+    await renameInput.setValue('浏览器验收')
+    await renameInput.trigger('keydown.enter')
     await flushPromises()
     expect(mocks.renameSession).toHaveBeenCalledWith(
       'project-1',
@@ -163,7 +175,7 @@ describe('AgentView session management', () => {
       '浏览器验收',
     )
 
-    await wrapper.get('[data-test="delete-agent-session"]').trigger('click')
+    await wrapper.get('[data-test="session-delete"]').trigger('click')
     await flushPromises()
     expect(mocks.deleteSession).toHaveBeenCalledWith('project-1', 'session-1')
   })

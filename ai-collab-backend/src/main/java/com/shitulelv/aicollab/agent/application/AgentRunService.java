@@ -3,6 +3,7 @@ package com.shitulelv.aicollab.agent.application;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.shitulelv.aicollab.agent.api.dto.CreateAgentSessionRequest;
 import com.shitulelv.aicollab.agent.api.dto.RenameAgentSessionRequest;
+import com.shitulelv.aicollab.agent.api.dto.StartAgentSessionRequest;
 import com.shitulelv.aicollab.agent.api.dto.SubmitAgentMessageRequest;
 import com.shitulelv.aicollab.agent.api.dto.AgentPageContextRequest;
 import com.shitulelv.aicollab.agent.application.view.*;
@@ -23,7 +24,10 @@ import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 @Service
@@ -52,6 +56,13 @@ public class AgentRunService {
     /** P4 工具账本收口（用户澄清续跑时结算等待中的 PENDING 调用）。 */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.shitulelv.aicollab.agent.application.internal.AgentInvocationLedger invocationLedger;
+    /** 聚焦文档合法性校验；字段注入保持既有测试直接 new 的构造器形状。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.shitulelv.aicollab.document.infrastructure.repository.DocumentRepository documentRepository;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.shitulelv.aicollab.collaboration.application.service.CollaborationRateLimiter aiRateLimiter;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.shitulelv.aicollab.infrastructure.ai.user.UserAiProviderService modelProviders;
 
     @org.springframework.beans.factory.annotation.Autowired
     public AgentRunService(ProjectAccessGuard access, AgentRepository repository,
@@ -113,22 +124,21 @@ public class AgentRunService {
     @Transactional(readOnly = true)
     public List<AgentSessionView> listSessions(UUID projectId, UUID userId) {
         access.requireMember(projectId, userId);
-        return repository.listSessions(projectId, MAX_SESSIONS).stream()
+        return repository.listSessions(projectId, userId, MAX_SESSIONS).stream()
                 .filter(session -> visibility.visible(projectId, session.id())).toList();
     }
 
     @Transactional(readOnly = true)
     public List<AgentSessionSummaryView> listSessionSummaries(UUID projectId, UUID userId) {
         access.requireMember(projectId, userId);
-        return repository.listSessionSummaries(projectId, MAX_SESSIONS).stream()
+        return repository.listSessionSummaries(projectId, userId, MAX_SESSIONS).stream()
                 .filter(session -> visibility.visible(projectId, session.id())).toList();
     }
 
     @Transactional(readOnly = true)
     public AgentRunDetailView latestRun(UUID projectId, UUID sessionId, UUID userId) {
         access.requireMember(projectId, userId);
-        if (repository.findSession(projectId, sessionId).isEmpty())
-            throw new BusinessException(ErrorCode.AGENT_SESSION_NOT_FOUND);
+        requireOwnedSession(projectId, sessionId, userId);
         visibility.requireSession(projectId, sessionId);
         return repository.findLatestRun(projectId, sessionId).map(run -> getRun(projectId, run.id(), userId)).orElse(null);
     }
@@ -137,15 +147,29 @@ public class AgentRunService {
     public List<com.shitulelv.aicollab.agent.application.view.AgentRunEventView> runEvents(
             UUID projectId, UUID runId, long afterSequence, UUID userId) {
         access.requireMember(projectId, userId);
-        repository.findRun(projectId, runId).orElseThrow(() -> new BusinessException(ErrorCode.AGENT_RUN_NOT_FOUND));
+        requireOwnedRun(projectId, runId, userId);
         visibility.requireRun(projectId, runId);
         return eventRepository.list(projectId, runId, Math.max(0, afterSequence), 500);
+    }
+
+    /** 一次读取会话所有运行的历史事件，并按 runId 分组供对话轮次恢复使用。 */
+    @Transactional(readOnly = true)
+    public Map<UUID, List<AgentRunEventView>> sessionRunEvents(
+            UUID projectId, UUID sessionId, UUID userId) {
+        access.requireMember(projectId, userId);
+        requireOwnedSession(projectId, sessionId, userId);
+        visibility.requireSession(projectId, sessionId);
+        Map<UUID, List<AgentRunEventView>> grouped = new LinkedHashMap<>();
+        for (AgentRunEventView event : repository.listSessionRunEvents(projectId, sessionId)) {
+            grouped.computeIfAbsent(event.runId(), ignored -> new ArrayList<>()).add(event);
+        }
+        return grouped;
     }
 
     @Transactional(readOnly = true)
     public List<AgentApprovalView> runApprovals(UUID projectId, UUID runId, UUID userId) {
         access.requireMember(projectId, userId);
-        repository.findRun(projectId, runId).orElseThrow(() -> new BusinessException(ErrorCode.AGENT_RUN_NOT_FOUND));
+        requireOwnedRun(projectId, runId, userId);
         visibility.requireRun(projectId, runId);
         return approvalRepository.listByRun(projectId, runId);
     }
@@ -154,8 +178,39 @@ public class AgentRunService {
     public AgentSessionView getSession(UUID projectId, UUID sessionId, UUID userId) {
         access.requireMember(projectId, userId);
         visibility.requireSession(projectId, sessionId);
-        return repository.findSession(projectId, sessionId)
-                .orElseThrow(() -> new BusinessException(ErrorCode.AGENT_SESSION_NOT_FOUND));
+        return requireOwnedSession(projectId, sessionId, userId);
+    }
+
+    /** 首条消息原子建会话：会话、USER 消息、run 与派发在同一事务内完成。 */
+    @Transactional
+    public AgentSessionStartView startSession(
+            UUID projectId, UUID userId, StartAgentSessionRequest request) {
+        access.requireMember(projectId, userId);
+        requireAgentEnabled();
+        if (aiRateLimiter != null) {
+            aiRateLimiter.checkAgentRun(userId);
+        }
+        String skillCode = normalizeSkill(request.skillCode());
+        List<UUID> focused = validateFocusedDocuments(
+                projectId, request.focusedDocumentIds());
+        String title = request.title() == null || request.title().isBlank()
+                ? sessionTitle(request.content())
+                : request.title().strip();
+        AgentSessionView session = createSession(
+                projectId, userId, new CreateAgentSessionRequest(title));
+        String pageContextJson = pageContextJson(request.pageContext());
+        com.shitulelv.aicollab.infrastructure.ai.user.UserAiProvider model =
+                resolveSelectedModel(userId, request.modelConfigId());
+        AgentRunView run = request.modelConfigId() == null
+                ? repository.createRun(projectId, session.id(), userId,
+                        request.content().strip(), false, skillCode, pageContextJson, focused)
+                : repository.createRun(projectId, session.id(), userId,
+                        request.content().strip(), false, skillCode, pageContextJson, focused,
+                        request.modelConfigId(), model);
+        events.append(projectId, run.id(), AgentEventType.RUN_CREATED,
+                json.createObjectNode().put("status", run.status().name()));
+        dispatchQueuedRun(projectId, run.id());
+        return new AgentSessionStartView(session, run);
     }
 
     @Transactional
@@ -197,10 +252,11 @@ public class AgentRunService {
     public AgentRunView submit(
             UUID projectId, UUID sessionId, UUID userId, SubmitAgentMessageRequest request) {
         access.requireMember(projectId, userId);
-        if (repository.findSession(projectId, sessionId).isEmpty()) {
-            throw new BusinessException(ErrorCode.AGENT_SESSION_NOT_FOUND);
-        }
+        requireOwnedSession(projectId, sessionId, userId);
         visibility.requireSession(projectId, sessionId);
+        if (aiRateLimiter != null) {
+            aiRateLimiter.checkAgentRun(userId);
+        }
 
         // 暂停/暂停等待期的输入分流（后端统一入口，权威运行状态判定）：
         // 明确续跑表达恢复同一个运行（控制操作，不追加 USER 目标消息、不改 latestRequest/
@@ -216,6 +272,14 @@ public class AgentRunService {
                     "当前运行已切换，请刷新页面后重试");
         }
         if (latest != null && !latest.status().terminal()) {
+            if (latest.status() == AgentRunStatus.PAUSED
+                    && request.modelConfigId() != null) {
+                UUID locked = repository.modelConfigIdOf(projectId, latest.id()).orElse(null);
+                if (locked != null && !locked.equals(request.modelConfigId())) {
+                    throw new BusinessException(ErrorCode.AGENT_RUN_NOT_RESUMABLE,
+                            "当前任务已锁定原模型，暂停续跑不能切换模型；如需换模请新建会话");
+                }
+            }
             boolean paused = latest.status() == AgentRunStatus.PAUSED;
             boolean pausePending = !paused && repository.isPauseRequested(projectId, latest.id());
             boolean waitingExternal = latest.status() == AgentRunStatus.WAITING_FOR_APPROVAL
@@ -229,6 +293,14 @@ public class AgentRunService {
                     case RESUME -> {
                         requireAgentEnabled();
                         AgentRunView resumed = repository.requestResume(projectId, latest.id());
+                        dispatchQueuedRun(projectId, resumed.id());
+                        return resumed;
+                    }
+                    case RESUME_WITH_INSTRUCTION -> {
+                        requireAgentEnabled();
+                        AgentRunView resumed = repository.requestResume(projectId, latest.id());
+                        repository.recordPausedContinuation(
+                                projectId, sessionId, latest.id(), request.content().strip());
                         dispatchQueuedRun(projectId, resumed.id());
                         return resumed;
                     }
@@ -247,6 +319,14 @@ public class AgentRunService {
                     && ResumeIntentRecognizer.classify(request.content())
                             == ResumeIntentRecognizer.Intent.RESUME) {
                 return repository.requestResume(projectId, latest.id());
+            }
+            if (!waitingExternal
+                    && (latest.status() == AgentRunStatus.QUEUED || latest.status() == AgentRunStatus.RUNNING)
+                    && ResumeIntentRecognizer.classify(request.content())
+                            == ResumeIntentRecognizer.Intent.RESUME_WITH_INSTRUCTION
+                    && repository.hasPendingPausedContinuation(
+                            projectId, latest.id(), request.content().strip())) {
+                return latest;
             }
         }
         // 显式绑定暂停运行的输入始终留在控制入口，绝不进入普通 createRun（C1 补全）：
@@ -267,40 +347,94 @@ public class AgentRunService {
 
         requireAgentEnabled();
 
-        // 验证 skillCode
-        String skillCode = request.skillCode();
-        if (skillCode != null && !skillCode.isBlank()) {
-            if (!skillRegistry.exists(skillCode.trim().toUpperCase())) {
-                throw new BusinessException(ErrorCode.AGENT_SKILL_NOT_FOUND);
-            }
-            skillCode = skillCode.trim().toUpperCase();
-        }
+        String skillCode = normalizeSkill(request.skillCode());
+        List<UUID> focused = validateFocusedDocuments(projectId, request.focusedDocumentIds());
 
-        // 转换 pageContext
-        String pageContextJson = null;
-        if (request.pageContext() != null) {
-            AgentPageContext pageContext = new AgentPageContext(
-                    request.pageContext().route(),
-                    request.pageContext().selectedTaskId(),
-                    request.pageContext().selectedMilestoneId(),
-                    request.pageContext().selectedDocumentId(),
-                    request.pageContext().selectedPlanId(),
-                    request.pageContext().filters(),
-                    request.pageContext().strictDocumentScope());
-            try {
-                pageContextJson = json.writeValueAsString(pageContext);
-            } catch (Exception e) {
-                pageContextJson = null;
-            }
-        }
+        String pageContextJson = pageContextJson(request.pageContext());
 
-        AgentRunView run = repository.createRun(
-                projectId, sessionId, userId, request.content().strip(), false,
-                skillCode, pageContextJson);
+        com.shitulelv.aicollab.infrastructure.ai.user.UserAiProvider model =
+                resolveSelectedModel(userId, request.modelConfigId());
+        AgentRunView run = request.modelConfigId() == null
+                ? repository.createRun(projectId, sessionId, userId, request.content().strip(),
+                        false, skillCode, pageContextJson, focused)
+                : repository.createRun(projectId, sessionId, userId, request.content().strip(),
+                        false, skillCode, pageContextJson, focused,
+                        request.modelConfigId(), model);
         events.append(projectId, run.id(), AgentEventType.RUN_CREATED,
                 json.createObjectNode().put("status", run.status().name()));
         dispatchQueuedRun(projectId, run.id());
         return run;
+    }
+
+    private String normalizeSkill(String skillCode) {
+        if (skillCode == null || skillCode.isBlank()) {
+            return null;
+        }
+        String normalized = skillCode.trim().toUpperCase();
+        if (!skillRegistry.exists(normalized)) {
+            throw new BusinessException(ErrorCode.AGENT_SKILL_NOT_FOUND);
+        }
+        return normalized;
+    }
+
+    private List<UUID> validateFocusedDocuments(UUID projectId, List<UUID> requested) {
+        if (requested == null || requested.isEmpty()) {
+            return List.of();
+        }
+        List<UUID> distinct = requested.stream().filter(java.util.Objects::nonNull)
+                .distinct().toList();
+        if (distinct.isEmpty()) {
+            return List.of();
+        }
+        if (documentRepository == null) {
+            return distinct;
+        }
+        List<UUID> visible = documentRepository.listVisibleForRetrieval(
+                        projectId, distinct, List.of(),
+                        new com.shitulelv.aicollab.retrieval.query.DocumentFilterCriteria(),
+                        distinct.size())
+                .stream().map(document -> document.getId()).toList();
+        if (visible.size() != distinct.size()) {
+            throw new BusinessException(ErrorCode.VALIDATION_ERROR,
+                    "聚焦文档不存在、未就绪或不属于当前项目");
+        }
+        return distinct;
+    }
+
+    private String pageContextJson(AgentPageContextRequest request) {
+        if (request == null) {
+            return null;
+        }
+        AgentPageContext pageContext = new AgentPageContext(
+                request.route(),
+                request.selectedTaskId(),
+                request.selectedMilestoneId(),
+                request.selectedDocumentId(),
+                request.selectedPlanId(),
+                request.filters(),
+                request.strictDocumentScope());
+        try {
+            return json.writeValueAsString(pageContext);
+        } catch (Exception failure) {
+            return null;
+        }
+    }
+
+    private static String sessionTitle(String content) {
+        String firstLine = content == null ? "" : content.strip().lines().findFirst().orElse("").strip();
+        int end = Math.min(firstLine.length(), 60);
+        String title = firstLine.substring(0, end).strip();
+        return title.isEmpty() ? "新会话" : title;
+    }
+
+    private AgentSessionView requireOwnedSession(UUID projectId, UUID sessionId, UUID userId) {
+        return repository.findSessionOwned(projectId, sessionId, userId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.AGENT_SESSION_NOT_FOUND));
+    }
+
+    private AgentRunView requireOwnedRun(UUID projectId, UUID runId, UUID userId) {
+        return repository.findRunOwned(projectId, runId, userId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.AGENT_RUN_NOT_FOUND));
     }
 
     /**
@@ -324,9 +458,7 @@ public class AgentRunService {
     public List<AgentMessageView> listMessages(
             UUID projectId, UUID sessionId, UUID userId) {
         access.requireMember(projectId, userId);
-        if (repository.findSession(projectId, sessionId).isEmpty()) {
-            throw new BusinessException(ErrorCode.AGENT_SESSION_NOT_FOUND);
-        }
+        requireOwnedSession(projectId, sessionId, userId);
         visibility.requireSession(projectId, sessionId);
         return repository.listMessages(projectId, sessionId, MAX_MESSAGES);
     }
@@ -334,8 +466,7 @@ public class AgentRunService {
     @Transactional(readOnly = true)
     public AgentRunDetailView getRun(UUID projectId, UUID runId, UUID userId) {
         access.requireMember(projectId, userId);
-        AgentRunView run = repository.findRun(projectId, runId)
-                .orElseThrow(() -> new BusinessException(ErrorCode.AGENT_RUN_NOT_FOUND));
+        AgentRunView run = requireOwnedRun(projectId, runId, userId);
         visibility.requireSession(projectId, run.sessionId());
         com.fasterxml.jackson.databind.JsonNode plan = null;
         try { if (run.planJson() != null) plan = json.readTree(run.planJson()); }
@@ -356,8 +487,7 @@ public class AgentRunService {
     @Transactional
     public AgentRunDetailView pause(UUID projectId, UUID runId, UUID userId) {
         access.requireMember(projectId, userId);
-        repository.findRun(projectId, runId)
-                .orElseThrow(() -> new BusinessException(ErrorCode.AGENT_RUN_NOT_FOUND));
+        requireOwnedRun(projectId, runId, userId);
         visibility.requireRun(projectId, runId);
         AgentRunView run = repository.requestPause(projectId, runId);
         return runDetail(run);
@@ -370,8 +500,7 @@ public class AgentRunService {
     @Transactional
     public AgentRunDetailView resume(UUID projectId, UUID runId, UUID userId) {
         access.requireMember(projectId, userId);
-        repository.findRun(projectId, runId)
-                .orElseThrow(() -> new BusinessException(ErrorCode.AGENT_RUN_NOT_FOUND));
+        requireOwnedRun(projectId, runId, userId);
         visibility.requireRun(projectId, runId);
         requireAgentEnabled();
         AgentRunView run = repository.requestResume(projectId, runId);
@@ -389,8 +518,8 @@ public class AgentRunService {
     @Transactional
     public void cancel(UUID projectId, UUID runId, UUID userId) {
         access.requireMember(projectId, userId);
-        AgentRunView run = repository.findRun(projectId, runId)
-                .orElseThrow(() -> new BusinessException(ErrorCode.AGENT_RUN_NOT_FOUND));
+        AgentRunView run = requireOwnedRun(projectId, runId, userId);
+        visibility.requireRun(projectId, runId);
         AgentRunStatus status = repository.requestCancel(projectId, runId);
         org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
                 new org.springframework.transaction.support.TransactionSynchronization() {
@@ -415,15 +544,20 @@ public class AgentRunService {
     @Transactional
     public AgentRunView retry(UUID projectId, UUID runId, UUID userId) {
         access.requireMember(projectId, userId);
-        AgentRunView run = repository.findRun(projectId, runId)
-                .orElseThrow(() -> new BusinessException(ErrorCode.AGENT_RUN_NOT_FOUND));
+        AgentRunView run = requireOwnedRun(projectId, runId, userId);
         visibility.requireSession(projectId, run.sessionId());
         requireAgentEnabled();
         if (run.status() == AgentRunStatus.FAILED || run.status() == AgentRunStatus.CANCELED
                 || run.status() == AgentRunStatus.BUDGET_EXCEEDED) {
-            AgentRepository.RetryRunDerivation derivation = repository.createRetryRun(
-                    projectId, run.sessionId(), userId, run.id(),
-                    run.goal(), run.skillCode(), run.pageContextJson());
+            UUID lockedModelId = repository.modelConfigIdOf(projectId, run.id()).orElse(null);
+            com.shitulelv.aicollab.infrastructure.ai.user.UserAiProvider model =
+                    lockedModelId == null ? null : resolveSelectedModel(userId, lockedModelId);
+            AgentRepository.RetryRunDerivation derivation = lockedModelId == null
+                    ? repository.createRetryRun(projectId, run.sessionId(), userId, run.id(),
+                            run.goal(), run.skillCode(), run.pageContextJson())
+                    : repository.createRetryRun(projectId, run.sessionId(), userId, run.id(),
+                            run.goal(), run.skillCode(), run.pageContextJson(),
+                            lockedModelId, model);
             if (derivation.created()) {
                 events.append(projectId, run.id(), AgentEventType.RUN_RETRY_SCHEDULED,
                         json.createObjectNode()
@@ -450,14 +584,25 @@ public class AgentRunService {
         return retried;
     }
 
+    private com.shitulelv.aicollab.infrastructure.ai.user.UserAiProvider resolveSelectedModel(
+            UUID userId, UUID modelConfigId) {
+        if (modelConfigId == null) {
+            return null;
+        }
+        if (modelProviders == null) {
+            throw new BusinessException(ErrorCode.AI_PROVIDER_UNAVAILABLE,
+                    "模型选择服务尚未就绪");
+        }
+        return modelProviders.requireExplicit(userId, modelConfigId);
+    }
+
     /**
      * 继续等待用户输入的 Run。
      */
     @Transactional
     public AgentRunView continueRun(UUID projectId, UUID runId, UUID userId, String userResponse) {
         access.requireMember(projectId, userId);
-        AgentRunView run = repository.findRun(projectId, runId)
-                .orElseThrow(() -> new BusinessException(ErrorCode.AGENT_RUN_NOT_FOUND));
+        AgentRunView run = requireOwnedRun(projectId, runId, userId);
         visibility.requireSession(projectId, run.sessionId());
         requireAgentEnabled();
 

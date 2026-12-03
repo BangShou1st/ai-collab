@@ -3,6 +3,7 @@ package com.shitulelv.aicollab.agent.api.controller;
 import com.shitulelv.aicollab.agent.api.dto.CreateAgentSessionRequest;
 import com.shitulelv.aicollab.agent.api.dto.RenameAgentSessionRequest;
 import com.shitulelv.aicollab.agent.api.dto.SubmitAgentMessageRequest;
+import com.shitulelv.aicollab.agent.api.dto.StartAgentSessionRequest;
 import com.shitulelv.aicollab.agent.api.dto.ContinueAgentRunRequest;
 import com.shitulelv.aicollab.agent.api.dto.AgentApprovalResponse;
 import com.shitulelv.aicollab.agent.api.dto.AgentMessageResponse;
@@ -20,7 +21,9 @@ import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.bind.annotation.*;
 
 import java.net.URI;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 @RestController
@@ -47,6 +50,18 @@ public class AgentSessionController {
         return ResponseEntity.created(URI.create(
                 "/api/v1/projects/" + projectId + "/agent/sessions/" + created.id()))
                 .body(ApiResponse.success(created));
+    }
+
+    /** 首条消息原子创建会话、USER 消息与运行（空白草稿首次发送入口）。 */
+    @PostMapping("/sessions/start")
+    public ResponseEntity<ApiResponse<AgentSessionStartView>> startSession(
+            @PathVariable UUID projectId,
+            @Valid @RequestBody StartAgentSessionRequest request,
+            @AuthenticationPrincipal Jwt jwt) {
+        AgentSessionStartView started = runs.startSession(projectId, userId(jwt), request);
+        return ResponseEntity.created(URI.create(
+                "/api/v1/projects/" + projectId + "/agent/sessions/" + started.session().id()))
+                .body(ApiResponse.success(started));
     }
 
     @GetMapping("/sessions/{sessionId}")
@@ -81,6 +96,16 @@ public class AgentSessionController {
             @AuthenticationPrincipal Jwt jwt) {
         return ApiResponse.success(runs.listMessages(projectId, sessionId, userId(jwt))
                 .stream().map(AgentMessageResponse::from).toList());
+    }
+
+    @GetMapping("/sessions/{sessionId}/run-events")
+    public ApiResponse<Map<UUID, List<AgentRunEventResponse>>> sessionRunEvents(
+            @PathVariable UUID projectId, @PathVariable UUID sessionId,
+            @AuthenticationPrincipal Jwt jwt) {
+        Map<UUID, List<AgentRunEventResponse>> response = new LinkedHashMap<>();
+        runs.sessionRunEvents(projectId, sessionId, userId(jwt)).forEach((runId, events) ->
+                response.put(runId, events.stream().map(AgentRunEventResponse::from).toList()));
+        return ApiResponse.success(response);
     }
 
     @PostMapping("/sessions/{sessionId}/messages")

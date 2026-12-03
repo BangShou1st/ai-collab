@@ -22,6 +22,14 @@ const mocks = vi.hoisted(() => ({
   messageSuccess: vi.fn(),
 }))
 
+vi.mock('../ai/AiModelSelector.vue', () => ({
+  default: {
+    props: ['modelValue', 'disabled', 'disabledReason', 'contextTokensUsed', 'ariaLabel', 'placeholder'],
+    emits: ['update:modelValue'],
+    template: '<div data-test="agent-model-selector-stub" :data-disabled="String(disabled)" :data-model="modelValue ?? \'\'" />',
+  },
+}))
+
 vi.mock('vue-router', () => ({
   useRoute: () => mocks.route,
   useRouter: () => ({ replace: mocks.replace }),

@@ -16,6 +16,7 @@ import com.shitulelv.aicollab.infrastructure.ai.model.profile.ModelProfileServic
 import com.shitulelv.aicollab.infrastructure.ai.shared.api.AdminAiProviderTestView;
 import com.shitulelv.aicollab.infrastructure.ai.shared.api.AdminSharedAiProviderView;
 import com.shitulelv.aicollab.infrastructure.ai.user.ProviderModelDiscoveryService;
+import com.shitulelv.aicollab.infrastructure.ai.user.AiProviderConnectionRepository;
 import com.shitulelv.aicollab.infrastructure.ai.user.UserAiProvider;
 import com.shitulelv.aicollab.infrastructure.ai.user.UserAiProviderRepository;
 import com.shitulelv.aicollab.infrastructure.ai.user.UserAiProviderProbeResultRepository;
@@ -31,11 +32,14 @@ import org.springframework.transaction.annotation.Transactional;
 import java.net.URI;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.EnumMap;
 import java.util.EnumSet;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 @Service
@@ -53,6 +57,9 @@ public class AdminAiProviderService {
     private final ProviderAdmissionProperties admission;
     private final ProviderModelDiscoveryService discovery;
     private final ModelProfileService modelProfiles;
+
+    @Autowired(required = false)
+    private AiProviderConnectionRepository providerConnections;
 
     public AdminAiProviderService(
             UserAiProviderRepository userProviderRepository,
@@ -97,29 +104,44 @@ public class AdminAiProviderService {
     }
 
     public List<AdminSharedAiProviderView> listAdminProviders(UUID adminUserId) {
-        List<UserAiProvider> sources = userProviderRepository.findAllByUserId(adminUserId);
-        Map<UUID, SharedAiProvider> sharedMap = sharedRepository.findAll().stream()
-                // 能力 Provider（RERANK 等）直接存在于 shared_ai_provider，source_provider_id 为空；
-                // 它们不是 Chat 共享项，也不能作为 Collectors.toMap 的 null key。
-                .filter(shared -> shared.sourceProviderId() != null)
-                .collect(java.util.stream.Collectors.toMap(
-                        SharedAiProvider::sourceProviderId, s -> s, (s1, s2) -> s1));
+        // 管理员列表必须覆盖全站共享项（包括其他管理员发布、当前管理员无源配置的记录），
+        // 同时保留当前管理员自己的私有源配置。共享表已保存完整配置快照，可直接用于展示；
+        // 其他管理员的私有未共享配置绝不进入结果。
+        List<AdminSharedAiProviderView> result = new ArrayList<>();
+        Set<UUID> includedSourceIds = new HashSet<>();
+        Set<UUID> includedSharedIds = new HashSet<>();
 
-        return sources.stream()
-                .map(p -> viewWithProfile(p, sharedMap.get(p.id())))
-                .toList();
+        for (SharedAiProvider shared : sharedRepository.findAll()) {
+            if (shared.sourceProviderId() == null) continue;
+            result.add(viewWithProfile(sharedSnapshot(shared), shared));
+            includedSourceIds.add(shared.sourceProviderId());
+            includedSharedIds.add(shared.id());
+        }
+
+        for (UserAiProvider source : userProviderRepository.findAllByUserId(adminUserId)) {
+            if (!includedSourceIds.add(source.id())) continue;
+            Optional<SharedAiProvider> shared = sharedRepository.findBySourceProviderId(source.id())
+                    .filter(item -> !includedSharedIds.contains(item.id()));
+            shared.ifPresent(item -> includedSharedIds.add(item.id()));
+            result.add(viewWithProfile(source, shared.orElse(null)));
+        }
+
+        result.sort(Comparator
+                .comparing(AdminSharedAiProviderView::isShared).reversed()
+                .thenComparing(AdminSharedAiProviderView::name, String.CASE_INSENSITIVE_ORDER));
+        return result;
     }
 
     /** 已保存供应商的只读模型发现；requireSource 将范围固定为当前管理员拥有的配置。 */
     public List<String> discoverModels(UUID adminUserId, UUID providerId, boolean refresh) {
-        requireSource(adminUserId, providerId);
-        return discovery.models(adminUserId, providerId, refresh);
+        UserAiProvider source = requireSource(adminUserId, providerId);
+        return discovery.models(source.userId(), providerId, refresh);
     }
 
     /** 已保存供应商的带元数据模型发现（上下文窗口 / 最大输出 / 能力支持）。 */
     public List<DiscoveredModelView> discoverModelMetadata(UUID adminUserId, UUID providerId, boolean refresh) {
-        requireSource(adminUserId, providerId);
-        return discovery.modelDetails(adminUserId, providerId, refresh);
+        UserAiProvider source = requireSource(adminUserId, providerId);
+        return discovery.modelDetails(source.userId(), providerId, refresh);
     }
 
     /** 未保存配置的只读模型发现；凭据仅用于本次出站请求，不落库、不缓存。 */
@@ -171,10 +193,11 @@ public class AdminAiProviderService {
         UserAiProvider existing = requireSource(adminUserId, id);
         validateEndpoint(request.baseUrl(), request.apiPath());
         String encrypted = resolveEncryptedKey(existing.encryptedApiKey(), request.apiKey());
+        UUID sourceOwnerId = existing.userId();
 
         UserAiProvider updated = userProviderRepository.save(new UserAiProvider(
                 id,
-                adminUserId,
+                sourceOwnerId,
                 request.name().strip(),
                 request.providerType(),
                 request.baseUrl().strip(),
@@ -207,7 +230,7 @@ public class AdminAiProviderService {
             shared = sharedRepository.saveOrUpdate(new SharedAiProvider(
                     prev.id(),
                     id,
-                    adminUserId,
+                    prev.publisherUserId(),
                     updated.name(),
                     updated.providerType(),
                     updated.baseUrl(),
@@ -223,6 +246,7 @@ public class AdminAiProviderService {
                     prev.createdAt(),
                     OffsetDateTime.now(),
                     prev.publishedAt()));
+            bindSharedConnection(id);
         }
 
         return viewWithProfile(updated, shared);
@@ -230,9 +254,9 @@ public class AdminAiProviderService {
 
     @Transactional
     public void delete(UUID adminUserId, UUID id) {
-        requireSource(adminUserId, id);
+        UserAiProvider source = requireSource(adminUserId, id);
         sharedRepository.deleteBySourceProviderId(id);
-        userProviderRepository.deleteByIdAndUserId(id, adminUserId);
+        userProviderRepository.deleteByIdAndUserId(id, source.userId());
     }
 
     /**
@@ -347,11 +371,14 @@ public class AdminAiProviderService {
         UUID sharedId = sharedRepository.findBySourceProviderId(sourceProviderId)
                 .map(SharedAiProvider::id)
                 .orElseGet(UUID::randomUUID);
+        UUID publisherUserId = sharedRepository.findBySourceProviderId(sourceProviderId)
+                .map(SharedAiProvider::publisherUserId)
+                .orElse(source.userId());
 
         SharedAiProvider shared = sharedRepository.saveOrUpdate(new SharedAiProvider(
                 sharedId,
                 source.id(),
-                adminUserId,
+                publisherUserId,
                 source.name(),
                 source.providerType(),
                 source.baseUrl(),
@@ -367,6 +394,7 @@ public class AdminAiProviderService {
                 now,
                 now,
                 now));
+        bindSharedConnection(source.id());
 
         notificationService.publishEvent(
                 "AI_PROVIDER",
@@ -400,14 +428,46 @@ public class AdminAiProviderService {
     }
 
     private AdminSharedAiProviderView viewWithProfile(UserAiProvider provider, SharedAiProvider shared) {
-        ModelProfile profile = modelProfiles == null
-                ? null
-                : modelProfiles.resolve(
-                        provider.providerType().name(),
-                        provider.baseUrl(),
-                        provider.apiPath(),
-                        provider.modelName()).orElse(null);
+        ModelProfile profile = resolveProfile(
+                provider.providerType().name(), provider.baseUrl(), provider.apiPath(), provider.modelName());
         return AdminSharedAiProviderView.from(provider, shared, profile);
+    }
+
+    private void bindSharedConnection(UUID sourceProviderId) {
+        if (providerConnections == null) return;
+        providerConnections.findConnectionIdByProviderId(sourceProviderId)
+                .ifPresent(connectionId -> sharedRepository.bindConnection(sourceProviderId, connectionId));
+    }
+
+    private ModelProfile resolveProfile(String providerType, String baseUrl, String apiPath, String modelName) {
+        return modelProfiles == null
+                ? null
+                : modelProfiles.resolve(providerType, baseUrl, apiPath, modelName).orElse(null);
+    }
+
+    /**
+     * 共享表已保存发布时的完整配置快照；重建为只读源视图用于统一展示，
+     * 不读取发布者的私有配置，也不会把未共享的私有项带入列表。
+     */
+    private static UserAiProvider sharedSnapshot(SharedAiProvider shared) {
+        return new UserAiProvider(
+                shared.sourceProviderId(),
+                shared.publisherUserId(),
+                shared.name(),
+                shared.providerType(),
+                shared.baseUrl(),
+                shared.apiPath(),
+                shared.encryptedApiKey(),
+                shared.modelName(),
+                shared.enabled(),
+                shared.temperature(),
+                shared.maxOutputTokens(),
+                shared.capabilities(),
+                false,
+                shared.createdAt(),
+                shared.updatedAt(),
+                true,
+                shared.capabilityConfigVersion());
     }
 
     private void requirePublishAdmission(UserAiProvider source) {
@@ -536,8 +596,14 @@ public class AdminAiProviderService {
     }
 
     private UserAiProvider requireSource(UUID adminUserId, UUID id) {
-        return userProviderRepository.findByIdAndUserId(id, adminUserId)
-                .orElseThrow(() -> new BusinessException(ErrorCode.VALIDATION_ERROR, "指定的供应商配置不存在"));
+        Optional<UserAiProvider> owned = userProviderRepository.findByIdAndUserId(id, adminUserId);
+        if (owned.isPresent()) return owned.get();
+        if (sharedRepository.findBySourceProviderId(id).isPresent()) {
+            return userProviderRepository.findById(id)
+                    .orElseThrow(() -> new BusinessException(ErrorCode.VALIDATION_ERROR,
+                            "共享供应商的源配置不存在"));
+        }
+        throw new BusinessException(ErrorCode.VALIDATION_ERROR, "指定的供应商配置不存在");
     }
 
     private static void requireChatCompatible(ModelProviderType providerType) {

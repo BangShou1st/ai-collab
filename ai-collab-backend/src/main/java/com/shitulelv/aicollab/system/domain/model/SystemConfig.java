@@ -49,8 +49,8 @@ public record SystemConfig(
         OffsetDateTime now = OffsetDateTime.now();
         return new SystemConfig(
                 DEFAULT_ID,
-                false,
-                false,
+                true,
+                true,
                 2,
                 1000L,
                 30000L,

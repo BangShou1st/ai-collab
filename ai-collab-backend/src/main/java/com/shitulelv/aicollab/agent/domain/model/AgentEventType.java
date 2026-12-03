@@ -32,5 +32,7 @@ public enum AgentEventType {
     /** 委派子运行成功收口的父事件（V82；载荷与 DELEGATION_COMPLETED step 一致）。 */
     DELEGATION_COMPLETED,
     /** 委派子运行失败/取消/预算超限收口的父事件（V82；P0 单点收口扩展）。 */
-    DELEGATION_FAILED
+    DELEGATION_FAILED,
+    /** H/T/L 软压缩完成（V112）：payload 只含 token 水位与摘要长度，不含正文。 */
+    CONTEXT_COMPACTED
 }

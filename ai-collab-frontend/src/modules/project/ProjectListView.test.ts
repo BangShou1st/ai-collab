@@ -21,7 +21,7 @@ vi.mock('element-plus', () => ({
 }))
 
 const ButtonStub = defineComponent({
-  props: ['disabled'],
+  props: { disabled: { type: Boolean, default: false } },
   emits: ['click'],
   setup(props, { emit, slots }) {
     return () => h('button', {
@@ -53,7 +53,6 @@ async function mounted() {
       stubs: {
         PageHeader: { template: '<header><slot name="actions" /></header>' },
         RouterLink: { props: ['to'], template: '<a><slot /></a>' },
-        ElAlert: { props: ['title'], template: '<div>{{ title }}</div>' },
         ElButton: ButtonStub,
         ElCard: { template: '<article><slot name="header" /><slot /></article>' },
         ElDialog: { template: '<div><slot /></div>' },
@@ -64,7 +63,7 @@ async function mounted() {
         ElSelect: { template: '<select><slot /></select>' },
         ElOption: { template: '<option />' },
         ElTag: { template: '<span><slot /></span>' },
-        ElEmpty: { template: '<div />' },
+        EmptyState: { props: ['title', 'description'], template: '<div class="empty-state">{{ title }}</div>' },
       },
     },
   })
@@ -85,5 +84,13 @@ describe('ProjectListView project management', () => {
 
     expect(wrapper.findAll('[aria-label="更多操作"]')).toHaveLength(1)
     expect(wrapper.findAll('[data-action="delete-project"]')).toHaveLength(0)
+  })
+
+  it('renders the empty state through the shared component when no projects exist', async () => {
+    mocks.list.mockResolvedValueOnce({ data: [] })
+    const wrapper = await mounted()
+
+    expect(wrapper.get('.empty-state').text()).toBe('还没有项目')
+    expect(wrapper.find('.el-empty').exists()).toBe(false)
   })
 })

@@ -209,8 +209,11 @@ public class AgentRunInternalController {
             case "SUCCEEDED" -> {
                 var finished = finish.finishSuccess(projectId, runId, request.epoch(),
                         request.workerId(), request.finalMessage(), request.citations(),
-                        request.stepsUsed(), request.inputTokens(), request.outputTokens(),
-                        request.modelProvider(), request.modelName());
+                        request.stepsUsed(), request.toolCallsUsed(),
+                        request.inputTokens(), request.outputTokens(),
+                        request.cachedTokens(), request.modelProvider(), request.modelName(),
+                        request.contextTokensUsed(), request.contextWindowTokens(),
+                        request.compactionCount(), request.compactionSummary());
                 if (finished.isEmpty()) {
                     return conflict("AGENT_RUN_EPOCH_STALE");
                 }
@@ -336,9 +339,12 @@ public class AgentRunInternalController {
     }
 
     public record CompleteRequest(long epoch, String workerId, String outcome,
-            String finalMessage, JsonNode citations, Integer stepsUsed,
-            Long inputTokens, Long outputTokens, String modelProvider,
-            String modelName, String errorCode) {
+            String finalMessage, JsonNode citations, Integer stepsUsed, Integer toolCallsUsed,
+            Long inputTokens, Long outputTokens, Long cachedTokens,
+            String modelProvider, String modelName,
+            Integer contextTokensUsed, Integer contextWindowTokens,
+            Integer compactionCount, String compactionSummary,
+            String errorCode) {
     }
 
     public record FailRequest(long epoch, String workerId, String errorCode, Boolean retryable) {

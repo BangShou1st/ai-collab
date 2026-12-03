@@ -49,6 +49,18 @@ public class AgentHistoryVisibilityService {
         return !sessions.isEmpty() && visible(projectId, sessions.getFirst());
     }
 
+    /** 审批收件箱的私有会话边界：普通成员只看自己创建的会话。 */
+    public boolean visibleRunCreatedBy(UUID projectId, UUID runId, UUID creatorId) {
+        Boolean owned = jdbc.queryForObject("""
+                SELECT EXISTS (
+                  SELECT 1 FROM agent_run r
+                  JOIN agent_session s ON s.id=r.session_id AND s.project_id=r.project_id
+                  WHERE r.project_id=? AND r.id=? AND s.creator_id=?
+                )
+                """, Boolean.class, projectId, runId, creatorId);
+        return Boolean.TRUE.equals(owned);
+    }
+
     @Transactional
     public void whileRunVisible(UUID projectId, UUID runId, Runnable action) {
         jdbc.queryForList("""

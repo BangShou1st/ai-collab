@@ -6,25 +6,21 @@ withDefaults(
     brandTitle?: string
     brandSubtitle?: string
     showIllustration?: boolean
+    wide?: boolean
   }>(),
   {
     brandTitle: '人与 AI 协同，让项目从想法走向成果',
     brandSubtitle: 'AI 驱动的项目协作与知识管理平台',
     showIllustration: true,
+    wide: false,
   },
 )
 </script>
 
 <template>
-  <main class="auth-layout-root">
-    <!-- 背景装饰与环境光晕 -->
-    <div class="ambient-glow glow-top-left" aria-hidden="true"></div>
-    <div class="ambient-glow glow-bottom-right" aria-hidden="true"></div>
-    <div class="ambient-grid-pattern" aria-hidden="true"></div>
-
+  <main class="auth-layout-root" :class="{ 'is-wide': wide }">
     <div class="auth-container">
       <div class="auth-split-layout">
-        <!-- 左侧品牌与视觉展示区 -->
         <section class="auth-brand-section">
           <slot name="brand">
             <AuthBrandSide
@@ -34,8 +30,6 @@ withDefaults(
             />
           </slot>
         </section>
-
-        <!-- 右侧核心认证表单操作区 -->
         <section class="auth-form-section">
           <slot />
         </section>
@@ -53,65 +47,26 @@ withDefaults(
   align-items: center;
   justify-content: center;
   padding: 40px 24px;
-  background: linear-gradient(135deg, #f8faff 0%, #edf2fc 100%);
+  background: var(--color-page);
   overflow-x: hidden;
   box-sizing: border-box;
 }
 
-/* 柔和弥散光斑 */
-.ambient-glow {
-  position: fixed;
-  border-radius: 50%;
-  pointer-events: none;
-  z-index: 0;
-  filter: blur(80px);
-  opacity: 0.85;
-}
-
-.glow-top-left {
-  top: -100px;
-  left: -80px;
-  width: 520px;
-  height: 520px;
-  background: radial-gradient(circle, rgba(99, 102, 241, 0.16) 0%, rgba(99, 102, 241, 0.02) 65%, transparent 70%);
-}
-
-.glow-bottom-right {
-  bottom: -120px;
-  right: -80px;
-  width: 560px;
-  height: 560px;
-  background: radial-gradient(circle, rgba(56, 189, 248, 0.15) 0%, rgba(88, 101, 216, 0.03) 65%, transparent 70%);
-}
-
-/* 细腻技术网格纹理 */
-.ambient-grid-pattern {
-  position: fixed;
-  inset: 0;
-  pointer-events: none;
-  z-index: 0;
-  background-image:
-    linear-gradient(rgba(88, 101, 216, 0.04) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(88, 101, 216, 0.04) 1px, transparent 1px);
-  background-size: 36px 36px;
-  mask-image: radial-gradient(circle at 50% 50%, #000 60%, transparent 95%);
-  -webkit-mask-image: radial-gradient(circle at 50% 50%, #000 60%, transparent 95%);
-}
-
-/* 响应式主容器 */
 .auth-container {
   position: relative;
-  z-index: 1;
   width: 100%;
-  max-width: 1140px;
+  max-width: 1080px;
   margin: 0 auto;
 }
 
-/* 左右分栏布局 */
+.auth-layout-root.is-wide .auth-split-layout {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 560px);
+}
+
 .auth-split-layout {
   display: grid;
-  grid-template-columns: minmax(0, 1.28fr) minmax(380px, 0.95fr);
-  gap: 48px;
+  grid-template-columns: minmax(0, 1.12fr) minmax(0, 430px);
+  gap: 64px;
   align-items: center;
   justify-content: center;
 }
@@ -119,67 +74,71 @@ withDefaults(
 .auth-brand-section {
   display: flex;
   justify-content: center;
+  min-width: 0;
 }
 
 .auth-form-section {
   display: flex;
   justify-content: center;
   width: 100%;
+  min-width: 0;
 }
 
-/* 响应式断点适配 */
 @media (max-width: 1024px) {
   .auth-layout-root {
     padding: 32px 20px;
   }
   .auth-split-layout {
-    grid-template-columns: minmax(0, 1.15fr) minmax(360px, 1fr);
-    gap: 32px;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 410px);
+    gap: 40px;
+  }
+  .auth-layout-root.is-wide .auth-split-layout {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 500px);
+  }
+  :deep(.illustration-container) {
+    display: none;
   }
 }
 
-@media (max-width: 860px) {
+@media (max-width: 760px) {
   .auth-layout-root {
-    padding: 28px 16px;
+    padding: 24px 16px 32px;
     align-items: flex-start;
   }
   .auth-split-layout {
     grid-template-columns: 1fr;
-    gap: 28px;
-    max-width: 480px;
+    gap: 24px;
+    max-width: 100%;
     margin: 0 auto;
   }
   .auth-brand-section {
-    text-align: center;
+    justify-content: flex-start;
   }
-  :deep(.brand-header) {
-    justify-content: center;
-  }
+  :deep(.brand-statement),
   :deep(.brand-features-row) {
-    justify-content: center;
+    display: none;
   }
   :deep(.illustration-container) {
-    display: none; /* 平板与窄屏隐藏大型插画，聚焦核心认证体验 */
+    display: none;
+  }
+  .auth-form-section {
+    justify-content: stretch;
   }
 }
 
 @media (max-width: 480px) {
   .auth-layout-root {
-    padding: 20px 14px;
+    padding: 20px 14px 28px;
   }
   .auth-split-layout {
-    gap: 20px;
+    gap: 18px;
     max-width: 100%;
   }
   :deep(.statement-title) {
-    font-size: 22px;
-    margin-bottom: 6px;
+    margin-bottom: 8px;
   }
   :deep(.statement-subtitle) {
     font-size: 13px;
-  }
-  :deep(.brand-features-row) {
-    display: none; /* 手机端隐藏底部胶囊，压缩高度 */
   }
 }
 </style>

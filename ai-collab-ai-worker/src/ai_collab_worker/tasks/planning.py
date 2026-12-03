@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import traceback
 import uuid
 from collections.abc import Mapping
 from typing import Any, Final
@@ -33,6 +34,12 @@ from ai_collab_worker.tasks.stream import (
 )
 
 logger: Final[logging.Logger] = logging.getLogger(__name__)
+
+
+def _exception_locations(exc: BaseException) -> str:
+    """Return source locations only; never include provider text or exception messages."""
+    frames = traceback.extract_tb(exc.__traceback__) if exc.__traceback__ is not None else []
+    return " <- ".join(f"{frame.name}:{frame.lineno}" for frame in frames[-8:]) or "unavailable"
 
 
 def _identity(token: str) -> tuple[uuid.UUID, uuid.UUID]:
@@ -208,9 +215,10 @@ class PlanningJobHandler:
             raise
         except Exception as exc:
             logger.warning(
-                "planning handler crashed task_id=%s error=%s",
+                "planning handler crashed task_id=%s error=%s location=%s",
                 context.task_id,
                 type(exc).__name__,
+                _exception_locations(exc),
             )
             raise TaskFailedError("PLANNING_INTERNAL", retryable=True) from None
 
@@ -231,7 +239,7 @@ def build_planning_handler(
         prompt_store=prompt_store,
         retriever=retriever,
         worker_id=worker_id,
-        reflect_enabled=settings.planning_reflect_enabled,
+        reflect_enabled=True,
     )
     return (
         PlanningJobHandler(

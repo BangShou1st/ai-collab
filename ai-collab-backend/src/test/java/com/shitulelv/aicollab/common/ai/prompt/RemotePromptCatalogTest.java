@@ -26,7 +26,7 @@ class RemotePromptCatalogTest {
     private static final Duration SHORT_READ_TIMEOUT = Duration.ofMillis(150);
 
     private static PromptRegistryProperties properties(String baseUrl, Duration interval) {
-        return new PromptRegistryProperties(true, baseUrl, interval, CONNECT_TIMEOUT, READ_TIMEOUT);
+        return new PromptRegistryProperties(baseUrl, interval, CONNECT_TIMEOUT, READ_TIMEOUT);
     }
 
     private static RestClient restClient() {

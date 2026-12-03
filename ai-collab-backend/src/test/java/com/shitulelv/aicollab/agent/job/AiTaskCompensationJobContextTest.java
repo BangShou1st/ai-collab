@@ -11,7 +11,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 
 /**
- * {@code memory.job.enabled=true} 时补偿任务的上下文装配切片测试（不需要 Docker、不连 Redis）。
+ * 补偿任务默认常开的上下文装配切片测试（不需要 Docker、不连 Redis）。
  *
  * <p>staging 曾因 {@link AiTaskCompensationJob} 有两个构造器且都没标 {@code @Autowired} 而启动失败；
  * 默认测试上下文里开关为 false，这个 Bean 从未被 Spring 创建过。这里按真实装配加载
@@ -30,8 +30,8 @@ class AiTaskCompensationJobContextTest {
             .withUserConfiguration(AiJobConfiguration.class, AiTaskCompensationJob.class);
 
     @Test
-    void enabledContextCreatesCompensationJobThroughTwoArgConstructor() {
-        runner.withPropertyValues("memory.job.enabled=true").run(context -> {
+    void contextCreatesCompensationJobThroughTwoArgConstructor() {
+        runner.run(context -> {
             assertThat(context).hasNotFailed();
             assertThat(context).hasBean("aiTaskCompensationJob");
             assertThat(context).hasSingleBean(AiTaskCompensationJob.class);
@@ -47,11 +47,11 @@ class AiTaskCompensationJobContextTest {
     }
 
     @Test
-    void disabledContextDoesNotCreateCompensationJob() {
+    void removedFlagCannotDisableCompensationJob() {
         runner.withPropertyValues("memory.job.enabled=false").run(context -> {
             assertThat(context).hasNotFailed();
-            assertThat(context).doesNotHaveBean("aiTaskCompensationJob");
-            assertThat(context).doesNotHaveBean(AiTaskCompensationJob.class);
+            assertThat(context).hasBean("aiTaskCompensationJob");
+            assertThat(context).hasSingleBean(AiTaskCompensationJob.class);
         });
     }
 }

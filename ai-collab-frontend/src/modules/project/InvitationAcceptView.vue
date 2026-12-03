@@ -6,6 +6,10 @@ import { normalizeApiError, showApiError } from '../../api/api-result'
 import { formatDateTime, roleLabel } from '../../shared/display-labels'
 import { resolveSafeRedirect } from '../../shared/safe-redirect'
 import { useAuthStore } from '../../stores/auth-store'
+import AuthLayout from '../auth/components/AuthLayout.vue'
+import AuthNotice from '../auth/components/AuthNotice.vue'
+import PageHeader from '../../shared/PageHeader.vue'
+import '../auth/auth-card.css'
 import { projectApi } from './project-api'
 import type { InvitationPreview, Project } from './types'
 
@@ -254,31 +258,34 @@ async function acceptInvitationAndRegister(): Promise<void> {
 </script>
 
 <template>
-  <main class="auth-page">
-    <el-card class="auth-card wide invitation-card" shadow="always">
-      <template #header>
-        <p class="eyebrow">项目邀请</p>
-        <h1>加入项目协作</h1>
-        <p class="subtitle">确认项目与当前账号信息后选择加入方式</p>
-      </template>
+  <AuthLayout
+    brand-title="加入团队项目，从邀请开始协作"
+    brand-subtitle="确认项目与角色后加入，任务、文档与 AI 协作空间会同步开放"
+    :show-illustration="false"
+    wide
+  >
+    <div class="invitation-flow">
+      <PageHeader
+        title="加入项目协作"
+        description="确认项目信息后，选择登录或注册继续加入。"
+      />
+      <el-card class="invitation-card auth-form-card">
 
-      <el-result
-        v-if="pageState === 'authInitializing'"
-        icon="info"
-        title="正在检查登录状态……"
-        sub-title="即将进入邀请详情"
-      />
-      <el-result
-        v-else-if="pageState === 'previewLoading'"
-        icon="info"
-        title="正在读取邀请信息……"
-      />
-      <el-result
-        v-else-if="pageState === 'previewFailed'"
-        icon="warning"
-        :title="failureTitle"
-        sub-title="请联系项目管理员重新确认邀请链接。"
-      />
+      <div v-if="pageState === 'authInitializing'" class="invitation-state" role="status">
+        <el-skeleton :rows="2" animated />
+        <p>正在检查登录状态……</p>
+      </div>
+      <div v-else-if="pageState === 'previewLoading'" class="invitation-state" role="status">
+        <el-skeleton :rows="4" animated />
+        <p>正在读取邀请信息……</p>
+      </div>
+      <div v-else-if="pageState === 'previewFailed'" class="invitation-state">
+        <AuthNotice
+          tone="danger"
+          :title="failureTitle"
+          description="请联系项目管理员重新确认邀请链接。"
+        />
+      </div>
 
       <template v-else-if="preview">
         <el-descriptions :column="1" border class="invitation-summary">
@@ -346,11 +353,10 @@ async function acceptInvitationAndRegister(): Promise<void> {
                 show-password
               />
             </el-form-item>
-            <el-alert
+            <AuthNotice
               v-if="validationMessage"
+              tone="warning"
               :title="validationMessage"
-              type="warning"
-              :closable="false"
             />
             <el-button
               class="submit-button"
@@ -364,66 +370,63 @@ async function acceptInvitationAndRegister(): Promise<void> {
           </el-form>
         </template>
 
-        <el-result
-          v-else-if="pageState === 'authenticatedLoadingMembership'"
-          icon="info"
-          title="正在检查项目成员身份……"
-        />
+        <div v-else-if="pageState === 'authenticatedLoadingMembership'" class="invitation-state" role="status">
+          <el-skeleton :rows="2" animated />
+          <p>正在检查项目成员身份……</p>
+        </div>
 
         <template v-else-if="pageState === 'authenticatedAlreadyMember' && existingProject">
           <section class="account-summary">
-            <p class="eyebrow">当前账号</p>
+            <p class="account-summary-label">当前账号</p>
             <h2>{{ auth.currentUser?.displayName }}</h2>
             <p>{{ auth.currentUser?.username }} · {{ auth.currentUser?.email || '未设置邮箱' }}</p>
           </section>
-          <el-result
-            icon="success"
+          <AuthNotice
+            tone="success"
             title="你已经是该项目成员"
-            :sub-title="`当前角色：${roleLabel(existingProject.role)}。邀请不会改变你的现有角色。`"
-          >
-            <template #extra>
-              <el-button
-                type="primary"
-                :loading="enteringProject"
-                :disabled="enteringProject"
-                @click="enterProject(preview.projectId)"
-              >
-                进入项目
-              </el-button>
-            </template>
-          </el-result>
+            :description="`当前角色：${roleLabel(existingProject.role)}。邀请不会改变你的现有角色。`"
+          />
+          <div class="invitation-actions">
+            <el-button
+              type="primary"
+              :loading="enteringProject"
+              :disabled="enteringProject"
+              @click="enterProject(preview.projectId)"
+            >
+              进入项目
+            </el-button>
+          </div>
         </template>
 
         <template v-else-if="pageState === 'authenticatedEmailMismatch'">
           <section class="account-summary">
-            <p class="eyebrow">当前账号</p>
+            <p class="account-summary-label">当前账号</p>
             <h2>{{ auth.currentUser?.displayName }}</h2>
             <p>用户名：{{ auth.currentUser?.username }}</p>
             <p>当前邮箱：{{ auth.currentUser?.email || '未设置邮箱' }}</p>
             <p>邀请邮箱：{{ preview.invitedEmail }}</p>
           </section>
-          <el-result
-            icon="warning"
+          <AuthNotice
+            tone="warning"
             title="当前账号与邀请邮箱不匹配"
-            sub-title="请切换到邀请邮箱对应的账号后再接受。"
-          >
-            <template #extra>
-              <el-button
-                type="primary"
-                plain
-                :loading="switchingAccount"
-                :disabled="switchingAccount"
-                @click="switchAccount"
-              >
-                切换账号
-              </el-button>
-            </template>
-          </el-result>
+            description="请切换到邀请邮箱对应的账号后再接受。"
+          />
+          <div class="invitation-actions">
+            <el-button
+              type="primary"
+              plain
+              :loading="switchingAccount"
+              :disabled="switchingAccount"
+              @click="switchAccount"
+            >
+              切换账号
+            </el-button>
+          </div>
         </template>
 
         <template v-else>
           <section class="account-summary">
-            <p class="eyebrow">当前账号</p>
+            <p class="account-summary-label">当前账号</p>
             <h2>{{ auth.currentUser?.displayName }}</h2>
             <p>用户名：{{ auth.currentUser?.username }}</p>
             <p>邮箱：{{ auth.currentUser?.email || '未设置邮箱' }}</p>
@@ -439,6 +442,136 @@ async function acceptInvitationAndRegister(): Promise<void> {
           </el-button>
         </template>
       </template>
-    </el-card>
-  </main>
+      </el-card>
+    </div>
+  </AuthLayout>
 </template>
+
+<style scoped>
+.invitation-flow {
+  display: grid;
+  gap: 12px;
+  width: min(100%, 560px);
+}
+
+.invitation-card {
+  width: 100%;
+}
+
+.invitation-card :deep(.el-card__body) {
+  padding-top: 8px;
+}
+
+.invitation-state {
+  display: grid;
+  gap: 10px;
+  padding: 8px 0 4px;
+}
+
+.invitation-state p {
+  margin: 0;
+  color: var(--color-text-secondary);
+  font-size: 13px;
+}
+
+.invitation-summary {
+  margin-bottom: 18px;
+}
+
+.invitation-summary :deep(.el-descriptions__label) {
+  background: var(--color-surface);
+  color: var(--color-text-secondary);
+  font-weight: 550;
+}
+
+.invitation-summary :deep(.el-descriptions__content) {
+  color: var(--color-text);
+}
+
+.invitation-summary :deep(.el-descriptions__cell) {
+  border-color: var(--color-border);
+}
+
+.account-summary {
+  margin-top: 16px;
+  padding: 14px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-surface);
+  background: var(--color-surface);
+}
+
+.account-summary h2 {
+  margin: 0 0 6px;
+  font-size: 16px;
+}
+
+.account-summary-label {
+  margin-bottom: 4px;
+  font-weight: 600;
+}
+
+.account-summary p {
+  margin: 0;
+  color: var(--color-text-secondary);
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.invitation-choice {
+  display: grid;
+  gap: 6px;
+  padding: 14px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-surface);
+  background: var(--color-surface);
+}
+
+.invitation-choice h2,
+.invitation-registration h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 650;
+}
+
+.invitation-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.invitation-registration {
+  display: grid;
+  gap: 4px;
+  margin-top: 18px;
+  padding-top: 18px;
+  border-top: 1px solid var(--color-border);
+}
+
+.invitation-registration h2 {
+  margin-bottom: 10px;
+}
+
+.account-summary-label {
+  margin: 0 0 4px;
+  color: var(--color-text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+@media (max-width: 760px) {
+  .invitation-card {
+    width: 100%;
+  }
+  .invitation-flow {
+    width: 100%;
+  }
+  .invitation-actions {
+    flex-direction: column;
+  }
+  .invitation-actions :deep(.el-button) {
+    width: 100%;
+  }
+}
+</style>

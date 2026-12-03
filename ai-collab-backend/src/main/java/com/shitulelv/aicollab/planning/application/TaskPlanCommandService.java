@@ -94,6 +94,10 @@ public class TaskPlanCommandService {
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.shitulelv.aicollab.retrieval.application.EvidenceVerificationService evidenceVerificationService;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.shitulelv.aicollab.collaboration.application.service.CollaborationRateLimiter aiRateLimiter;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.shitulelv.aicollab.infrastructure.ai.user.UserAiProviderService modelProviders;
 
     public TaskPlanCommandService(ProjectAccessGuard access, TaskPlanRepository repository,
                                   TaskPlanDraftValidator validator, JdbcTemplate jdbc,
@@ -126,6 +130,10 @@ public class TaskPlanCommandService {
     public TaskPlanRecord create(UUID projectId, CreateTaskPlanRequest request, UUID actor) {
         access.requireAdmin(projectId, actor);
         validateCreate(projectId, request);
+        validateModel(actor, request.modelConfigId());
+        if (aiRateLimiter != null) {
+            aiRateLimiter.checkTaskPlan(actor);
+        }
         attemptThrottle.check(actor);
         quotaService.checkQuota(actor);
         CreateTaskPlanRequest verifiedRequest = sanitizeSeedEvidence(projectId, actor, request);
@@ -152,7 +160,7 @@ public class TaskPlanCommandService {
         return new CreateTaskPlanRequest(
                 request.title(), request.goal(), request.constraints(),
                 request.planStartDate(), request.planDueDate(), request.maxTaskCount(),
-                request.documentIds(), verifiedSeeds);
+                request.documentIds(), verifiedSeeds, request.modelConfigId());
     }
 
     /**
@@ -170,16 +178,33 @@ public class TaskPlanCommandService {
 
     /** F5 fix: rate limit BEFORE state change. Invalid requests do not consume quota. */
     public TaskPlanRecord retryDetail(UUID projectId, UUID planId, UUID actor) {
+        return retryDetail(projectId, planId, actor, null);
+    }
+
+    public TaskPlanRecord retryDetail(UUID projectId, UUID planId, UUID actor,
+            UUID modelConfigId) {
         access.requireAdmin(projectId, actor);
         // Pre-check state without modifying
         TaskPlanRecord current = repository.require(projectId, planId);
+        UUID effectiveModel = modelConfigId != null ? modelConfigId
+                : repository.modelConfigIdOf(projectId, planId).orElse(null);
+        if (modelConfigId != null) validateModel(actor, modelConfigId);
         actionPolicy.require(current.status(), TaskPlanActionPolicy.Action.RETRY_DETAIL);
         attemptThrottle.check(actor);
         quotaService.checkQuota(actor);
-        TaskPlanRecord plan = repository.startGeneration(projectId, planId, actor, true);
+        TaskPlanRecord plan = repository.startGeneration(projectId, planId, actor, true, effectiveModel);
         safeAudit(projectId, actor, "TASK_PLAN_DETAIL_RETRIED", "AI_TASK_PLAN", planId);
         dispatchAttempt(plan, actor);
         return plan;
+    }
+
+    private void validateModel(UUID actor, UUID modelConfigId) {
+        if (modelConfigId == null) return;
+        if (modelProviders == null) {
+            throw new BusinessException(ErrorCode.AI_PROVIDER_UNAVAILABLE,
+                    "规划模型服务尚未就绪");
+        }
+        modelProviders.requireExplicit(actor, modelConfigId);
     }
 
     /** F5 fix: rate limit BEFORE state change. Invalid requests do not consume quota. */

@@ -10,6 +10,9 @@
   </a>
   <img src="https://img.shields.io/badge/Java-21-orange.svg?logo=openjdk" alt="Java 21" />
   <img src="https://img.shields.io/badge/Spring%20Boot-4.1.0-brightgreen.svg?logo=springboot" alt="Spring Boot 4.1.0" />
+  <img src="https://img.shields.io/badge/Python-3.13-3776AB.svg?logo=python&logoColor=white" alt="Python 3.13" />
+  <img src="https://img.shields.io/badge/FastAPI-inference%20API-009688.svg?logo=fastapi&logoColor=white" alt="FastAPI" />
+  <img src="https://img.shields.io/badge/LangGraph-agent%20runtime-1C3C3C.svg" alt="LangGraph" />
   <img src="https://img.shields.io/badge/Vue-3.5-4FC08D.svg?logo=vuedotjs" alt="Vue 3.5" />
   <img src="https://img.shields.io/badge/TypeScript-5.8-blue.svg?logo=typescript" alt="TypeScript 5.8" />
   <img src="https://img.shields.io/badge/PostgreSQL-17%20%2B%20pgvector-336791.svg?logo=postgresql" alt="PostgreSQL 17" />
@@ -65,8 +68,8 @@
 | <img src="docs/images/05-agent-workspace.png" alt="受控协作 Agent 运行时与审批流" width="100%" /> | <img src="docs/images/06-weekly-report.png" alt="项目深度洞察与 AI 智能周报" width="100%" /> |
 | **RAG 知识库精准溯源问答** | **飞书多维知识连接器与 OAuth 授权** |
 | <img src="docs/images/07-knowledge-rag.png" alt="RAG 知识库精准溯源问答" width="100%" /> | <img src="docs/images/08-feishu-connector.png" alt="飞书多维知识连接器与 OAuth 授权" width="100%" /> |
-| **对象存储数据源增量 Connector** | **统一 AI 模型网关与凭据安全** |
-| <img src="docs/images/09-storage-connector.png" alt="对象存储数据源增量 Connector" width="100%" /> | <img src="docs/images/10-ai-settings.png" alt="统一 AI 模型网关与凭据安全" width="100%" /> |
+| **项目级只读 MCP 集成** | **统一 AI 模型网关与凭据安全** |
+| <img src="docs/images/09-storage-connector.png" alt="项目级只读 MCP 工具集成" width="100%" /> | <img src="docs/images/10-ai-settings.png" alt="统一 AI 模型网关与凭据安全" width="100%" /> |
 | **项目延期与依赖风险多维预警** | **文档资产与向量切块管理** |
 | <img src="docs/images/11-risk-analysis.png" alt="项目延期与依赖风险多维预警" width="100%" /> | <img src="docs/images/12-document-assets.png" alt="文档资产与向量切块管理" width="100%" /> |
 
@@ -99,7 +102,7 @@ mindmap
       全链路事务性幂等落库
     受控协作 Agent
       多模型原生 Tool Calling
-      6 大内置研发工作流 Scenario
+      按需调用内置研发 Skill
       写操作审批流 Semantic Diff
       演进式项目长期记忆
       执行链路追踪与状态可视化
@@ -143,7 +146,7 @@ mindmap
 
 ### 4. 🤖 受控协作 Agent (Controlled Collaborative Agent)
 * **统一原生 Tool Calling**：对齐 OpenAI、Anthropic Claude、Google Gemini 等主流大模型 Function Calling 原生协议，并支持用户自定义兼容端点与管理员发布的全站共享模型。
-* **6 大内置研发工作流 Scenario**：
+* **内置研发工作流按需调用**：无需先选 Scenario；通用会话可调用 Skill，所有写操作都由服务端 RBAC 与人工审批把关：
   1. `ProjectHealthScenario`：项目全生命周期健康度诊断与预警。
   2. `ProjectResearchScenario`：项目领域背景、竞品及前沿技术调研。
   3. `WeeklyReportScenario`：基于近期任务与进展自动草拟周报。
@@ -165,42 +168,54 @@ mindmap
 
 ## 🏗️ 系统架构
 
+```mermaid
+flowchart TB
+  UI["Vue 3 + TypeScript<br/>项目协作 · 知识库 · 规划 · Agent"]
+
+  subgraph Control["Java 21 控制面 · Spring Boot"]
+    API["REST API · SSE 出口"]
+    Guard["权限 · 状态机 · Run/Plan 租约"]
+    Approval["写操作审批 · Semantic Diff"]
+    Lease["模型凭据加密保管与按次租借"]
+  end
+
+  subgraph Inference["Python 3.13 推理面 · FastAPI + LangGraph"]
+    Worker["RAG 检索与问答 · Agent Harness · AI 规划"]
+    Context["5 层上下文 · 按需 Skill · H/T/L 压缩 · synthesize 收尾"]
+  end
+
+  subgraph Infra["数据与消息"]
+    PG[("PostgreSQL 17<br/>业务 · ai_index · ai_runtime")]
+    Redis[("Redis 7<br/>缓存 · Stream")]
+    MQ{{"RocketMQ 事务消息"}}
+    MinIO[("MinIO 文档与附件")]
+    Memory["记忆失效与候选抽取消费组"]
+  end
+
+  Model["OpenAI 兼容 · Anthropic · Gemini · ModelScope · Ollama"]
+
+  UI -->|"REST / SSE"| API
+  API --> Guard
+  Guard --> PG
+  Guard -->|"Run / Plan 派发"| Redis
+  Redis --> Worker
+  Worker --> Context
+  Worker -->|"Ed25519 短令牌租借"| Lease
+  Lease --> Worker
+  Worker -->|"按本次模型调用"| Model
+  Worker -->|"受限索引与检索"| PG
+  Worker -->|"工具 / 事件 / 结果回调"| API
+  API --> Approval
+  API --> MinIO
+  Guard -->|"事务消息"| MQ
+  MQ --> Memory
+  Memory --> PG
+  Memory --> Redis
 ```
-┌─────────────────────────────────────────────────────────────────────────┐
-│                      Vue 3 + TypeScript Frontend                        │
-│  ┌──────────┬──────────┬──────────┬──────────┬────────────┬───────────┐ │
-│  │ Project  │   Work   │ Document │Knowledge │   Agent    │  Settings │ │
-│  │ (项目/成员)│ (看板/甘特)│ (解析/存储)│  (RAG问答)│ (受控审批) │ (模型凭证)│ │
-│  └──────────┴──────────┴──────────┴──────────┴────────────┴───────────┘ │
-└────────────────────────────────────┬────────────────────────────────────┘
-                                     │ REST API + Server-Sent Events (SSE)
-                                     ▼
-┌─────────────────────────────────────────────────────────────────────────┐
-│                      Spring Boot 4.1.0 Backend                          │
-│                                                                         │
-│  [API Layer]            Controller → DTO Validation → Unified Response  │
-│                                    ↓                                    │
-│  [Application Layer]    Application Service (事务、权限边界、租约管理)   │
-│                                    ↓                                    │
-│  [Domain Layer]         Domain Model · Business Policies · Repo Interface│
-│                                    ↓                                    │
-│  [Infrastructure Layer] MyBatis-Plus Mapper · AI Gateway · MinIO Adapter│
-└──────────────────┬─────────────────┬───────────────────┬────────────────┘
-                   │                 │                   │
-                   ▼                 ▼                   ▼
-          ┌────────────────┐ ┌───────────────┐ ┌────────────────┐
-          │  PostgreSQL 17 │ │    Redis 7    │ │     MinIO      │
-          │   + pgvector   │ │ (分布式锁/限流)│ │   (对象存储)    │
-          │(业务数据+向量存储)│ └───────────────┘ └────────────────┘
-          └───────┬────────┘
-                  │
-                  ▼
-          ┌─────────────────────────────────────────────────────┐
-          │                  AI Model Gateway                   │
-          │   OpenAI · Anthropic Claude · Gemini · 全站共享模型 │
-          │   (原生 Tool Calling · 流式输出 · MCP 只读工具集成)    │
-          └─────────────────────────────────────────────────────┘
-```
+
+Java 控制面负责身份、权限、状态、租约、人工审批、事件持久化与 SSE；Python 推理面负责检索、
+模型调用、Agent 推理和规划生成。业务写操作仍由 Java 在审批后落库。RocketMQ 将已提交的
+项目与 Agent 事件送入幂等消费组，驱动项目记忆失效、候选抽取和 Redis L1 缓存刷新。
 
 ### Agent 受控审批与执行时序
 
@@ -226,6 +241,31 @@ mindmap
 > 契约迁到 `planning/domain/PlanningSchemaTemplates.java`，作为 Python 生成与能力探针的
 > 单一来源。同时新增 Flyway **V111** 一次性删除 19 张已无运行时引用的废弃表
 > （`document_chunk`、`embedding_index_*`、`project_embedding_config` 等）。
+
+> **2026-12-01 Agent Harness 收口（V112）**：通用 Agent 会话按成员隔离，Skill 按需使用，
+> 写工具统一生成审批提案；会话预算、压缩摘要与记忆快照进入 Java↔Python 契约，历史消息按
+> 压缩边界裁剪，工具 Schema 只通过原生 Tool Calling 下发。项目文档变更、Agent 收口和审批
+> 提案事件进入 RocketMQ，记忆失效与自动抽取由独立消费组处理。工作台提供单一顶部条、行内
+> 审批和上下文/轨迹/产物三栏检查器。实现与验证证据见
+> [Harness Workspace 验收记录](docs/acceptance-evidence/2026-12-01/harness-workspace-mq-fusion/README.md)。
+
+> **V113**：个人 AI Provider 可单独声明上下文窗口；个人值按未核实估算覆盖共享模型档案，留空则沿用管理员档案与保守默认值。
+
+> **V114**：新增服务商连接与连接下多模型配置，并为 Agent Run / 规划草稿保存显式模型 ID；AI 业务页面按次选模，不再使用用途分配或默认模型。
+
+> **Agent 上下文治理**：Worker 仅在未折叠消息估算达到 `soft_trigger_tokens` 的 65%（且软线大于 0）时折叠较早的工具结果；宽裕上下文会保留完整工具证据和稳定的提示词前缀。压缩优先使用服务端软线，未提供时按模型窗口的 85% 作为兜底。
+
+### Agent Harness
+
+Python Worker 将上下文按稳定程度分成 5 层：静态系统内核与工具 Schema、项目记忆目录、按需 Skill、
+对话历史与压缩摘要、每轮变化的请求尾部。Observation Masking 只折叠超过水位的早期工具观察；
+最近两轮和低于触发线的证据保持原样。`H/T/L` 预算控制动态压缩：到 `T` 时归并较早轮次，压缩到
+`L` 以下；会话预算进入 `FINALIZE` 后保留一次禁用工具的 `synthesize` 收尾机会，`EXHAUSTED`
+则阻止新的工具调用。
+
+审批提案以 Semantic Diff 展示字段变更；多轮对话沿压缩边界继续恢复，SSE 用 `Last-Event-ID`
+重放持久事件并续接。500K DeepSeek 的 T1 实测中，206,449 个输入 token 有 174,336 个缓存 token
+（84.4%），完整记录见[全站验收报告](docs/acceptance-evidence/2026-12-02/full-site-and-ai-readiness/report.md)。
 
 ```mermaid
 sequenceDiagram
@@ -276,7 +316,7 @@ sequenceDiagram
 | **后端运行环境** | Java | `21 (LTS)` | 虚拟线程、强封装、新语言特性 |
 | **后端框架** | Spring Boot | `4.1.0` | 核心服务容器、Spring Security、OAuth2 Resource Server |
 | **持久层** | MyBatis-Plus | `3.5.17` | 高性能 ORM、条件构造器、分页插件 |
-| **数据库版本迁移** | Flyway | - | 连续递增版本迁移脚本（**V1–V111**，共 111 个版本，严禁篡改历史） |
+| **数据库版本迁移** | Flyway | - | 连续递增版本迁移脚本（**V1–V114**，共 114 个版本，严禁篡改历史） |
 | **文档解析引擎** | Apache Tika | `3.3.0` | 多源文档结构化内容与元数据提取 |
 | **模型协议适配** | AI Model Bridge | `0.2.0` | 统一 OpenAI 兼容 / Anthropic / Gemini 的 Chat、SSE、Tool Calling 与错误语义 |
 | **Python AI worker** | Python / FastAPI / LangGraph | `3.13` / - | P5 规划推理、P4 Agent 图、P3 问答与检索；Redis Stream 消费、Ed25519 短令牌、PromptPack |
@@ -288,9 +328,9 @@ sequenceDiagram
 | **主数据库** | PostgreSQL | `17` | 关系型业务数据存储 |
 | **向量扩展** | pgvector | `0.8+` | 高维向量相似度检索（HNSW / IVFFlat 索引） |
 | **缓存/分布式锁** | Redis + Redisson | `7-alpine` / `4.8.0` | 看板 Cache Aside + 逻辑过期 + 跨实例互斥重建；动态流 ZSET、未读计数 Hash、在线心跳 TTL、日活 HyperLogLog、Lua 滑动窗口限流；Agent 租约与协作定时任务分布式锁 |
-| **事务消息** | RocketMQ | `5.3.3` | 文档注册与项目事件两条事务消息链路（半消息 + 回查裁决 + 幂等消费组） |
+| **事务消息** | RocketMQ | `5.3.3` | 文档注册、项目协作事件与记忆保鲜/抽取旁路（半消息 + 回查裁决 + 幂等消费组） |
 | **对象存储** | MinIO | `RELEASE.2026-09` | 原始文档、附件与资产对象持久化 |
-| **测试框架** | Vitest / JUnit 5 | `3.2.4` / `5.x` | 前端 487+ 测试全绿，后端 1600+ 单元与集成测试 (含 Testcontainers) |
+| **测试框架** | Vitest / JUnit 5 / pytest | `3.2.4` / `5.x` / `9.x` | 前端、Java 与 Python Worker 分别执行完整门禁；后端集成测试使用 Testcontainers |
 
 ---
 
@@ -301,6 +341,7 @@ sequenceDiagram
 * **JDK**: 21+
 * **Node.js**: 22+
 * **pnpm**: 11+
+* **Python**: 3.13+、`uv`
 * **Docker Desktop**: 必须保持后台运行（WSL2 后端），提供 PostgreSQL、Redis、MinIO 容器。
 
 > [!TIP]
@@ -357,24 +398,29 @@ cd ..
 # 2. 一键启动基础设施容器 + 本机运行后端源码与前端 Vite
 .\dev.ps1 start
 
-# 3. 只读环境预检：依赖版本、.env 必填键、端口占用、基础设施健康、
+# 3. 在另一个 PowerShell 窗口启动 Python Worker（先按下方 Worker 配置说明注入白名单变量）
+cd ai-collab-ai-worker
+uv sync --frozen
+uv run --locked python run_worker_selector.py
+
+# 4. 只读环境预检：依赖版本、.env 必填键、端口占用、基础设施健康、
 #    飞书 OAuth 回调格式（未配置飞书仅提示，不阻断本地开发）
 .\dev.ps1 doctor
 
-# 4. 检查各服务运行与健康探针状态
+# 5. 检查各服务运行与健康探针状态
 .\dev.ps1 status
 
-# 5. 开发完成后停止进程（保持数据库容器与数据卷不变）
+# 6. 开发完成后停止后端与前端进程（保持数据库容器与数据卷不变）
 .\dev.ps1 stop
 
-# 6. （可选）完全停止后台 Postgres/Redis/MinIO 容器
+# 7. （可选）完全停止后台 Postgres/Redis/MinIO 容器
 .\dev.ps1 stop-infra
 
-# 6b. （可选）M2 双实例验收：本地起两个后端实例（8080/8082，管理端口 8081/8083，
+# 7b. （可选）M2 双实例验收：本地起两个后端实例（8090/8082，管理端口 8091/8083，
 #     第二实例走 local+dual profile），共享同一套基础设施与 MQ 拓扑
 .\dev.ps1 start-dual
 
-# 7. （可选）检查实际 Java 代理选路与 CONNECT/TLS，不发送模型请求
+# 8. （可选）检查实际 Java 代理选路与 CONNECT/TLS，不发送模型请求
 .\dev.ps1 diagnose-proxy
 ```
 
@@ -386,6 +432,10 @@ cd ..
 后端启动入口和 Maven/Surefire 已默认在 JVM 启动前开启 JDK 系统代理发现，无需每次填写本机代理端口。
 IDE 直接运行请设置 VM option `-Djava.net.useSystemProxies=true`；已有 JVM 需重启一次。
 优先级、环境变量/NO_PROXY 语法、脱敏诊断和限制见[模型网络代理指南](docs/development/model-network-proxy.md)。
+
+Worker 不读取 `.env`，只接收 `AI_WORKER_ED25519_PUBLIC_KEYS`、`JAVA_INTERNAL_BASE_URL`、
+`REDIS_URL` 与 `AI_INDEX_DATABASE_URL` 等白名单变量；配置方式和只读数据库角色说明见
+[本地开发指南](docs/local-development.md)。禁止将 Provider API Key、JWT、Java 私钥或 PostgreSQL 业务账号传给 Python Worker。
 
 ---
 
@@ -433,8 +483,9 @@ pnpm dev --port 5173 --strictPort
 | 服务 | 地址 | 默认凭据 / 说明 |
 |---|---|---|
 | **前端应用界面** | [http://localhost:5173](http://localhost:5173) | 登录或注册新账号 |
-| **后端 API 服务** | [http://localhost:8080](http://localhost:8080) | RESTful API 根路径 |
-| **健康检查探针** | [http://localhost:8081/actuator/health](http://localhost:8081/actuator/health) | 监控各组件健康状态；Actuator 运行在独立管理端口 8081（本地开发直跑后端时宿主机可达；容器部署时仅 compose 内网，不映射宿主机） |
+| **后端 API 服务** | [http://localhost:8090](http://localhost:8090) | 当前本地验收配置的 RESTful API 端口；最终以根 `.env` 的 `SERVER_PORT` 为准 |
+| **健康检查探针** | [http://localhost:8091/actuator/health](http://localhost:8091/actuator/health) | 当前本地验收配置的独立管理端口；容器部署时仅 compose 内网可达 |
+| **Python AI Worker** | [http://localhost:9100/healthz](http://localhost:9100/healthz) | 本机 FastAPI 推理服务；就绪检查 `/readyz` |
 | **MinIO 控制台** | [http://localhost:9001](http://localhost:9001) | 用户名/密码见 `.env` 中的 `MINIO_ROOT_USER` |
 | **系统管理员账号** | - | 用户名：`owner`，密码见 `.env` 中的 `DEMO_OWNER_PASSWORD` |
 
@@ -446,66 +497,21 @@ pnpm dev --port 5173 --strictPort
 
 ## 🤖 AI 模型接入
 
-平台支持**多模型混合配置**，遵循**分级覆盖**原则：
+V114 后，对话模型按**服务商连接 × 多模型**管理。服务商连接保存协议、Base URL、API Path 和加密后的 API Key；同一连接可挂载多个模型，每个模型独立设置显示名称、模型 ID、上下文窗口、输出上限、温度、能力和启用状态。管理员可将可用模型发布到全站共享池。
 
-协议层由 [`AI Model Bridge`](https://github.com/BangShou1st/ai-model-bridge) 的
-Spring-free `core` 统一适配 OpenAI 兼容、Anthropic 与 Gemini；本仓库继续负责数据库中的
-用户/共享 Provider 配置、API Key 加密、能力门控、按用途路由与调用审计。仅引入固定版本
-`v0.2.0` 的 core，不启用其声明式 starter 或独立网关。
+个人 AI 设置和管理员 AI 供应商页面只负责连接与模型管理；**知识问答、协作 Agent 和 AI 规划都在各自页面显式选择本次模型**。这些请求携带 `modelConfigId`，服务端校验模型和连接启用状态及调用权限；Agent Run 锁定本轮模型，审批、澄清、暂停后继续都沿用同一模型。新会话从大窗口切换到小窗口时，Worker 按所选模型窗口重算上下文预算，并在需要时先压缩历史。
 
-### 1. 凭据配置归属
+Observation Masking 按活跃上下文水位触发：只有估算 token 达到正数软触发线的 65% 后，较早的工具观察才会被折叠，最近两轮工具结果始终保留。输入压缩使用服务端软触发线与模型窗口 85% 兜底线中的较低值；当软触发线未配置时，仍按模型窗口 85% 启动压缩。
 
-```
-┌────────────────────────────────────────────────────────┐
-│                    系统全局默认模型                      │
-│     由 .env 声明，提供开箱即用的系统默认推理与 Embedding   │
-└───────────────────────────┬────────────────────────────┘
-                            │ 可被用户配置覆盖
-                            ▼
-┌────────────────────────────────────────────────────────┐
-│                   个人 AI 设置 (/settings/ai)           │
-│   每位用户可绑定专属的 OpenAI / Claude / Gemini API Key  │
-│   可分别为「知识库问答」、「任务规划」、「协作 Agent」设置不同模型│
-└────────────────────────────────────────────────────────┘
-```
+AI 设置页不再配置「用途分配」或「默认模型」。重试或开始新一轮时可重新选择；正在运行的请求不能切换模型。
 
-* **高安全保护**：用户提交的 API Key 在数据库中由 `MODEL_CONFIG_MASTER_KEY` 进行 AES-GCM 强加密存储，API 接口**只写不读**，日志脱敏过滤。
-* **管理中心 AI 设施**：系统级向量模型（Embedding）由系统管理员在管理中心「AI Infrastructure」统一维护。
-* **外部 MCP 扩展**：MCP 外部工具白名单由项目管理员在「项目设置 -> 集成」中配置。
+API Key 由 `MODEL_CONFIG_MASTER_KEY` 使用 AES-GCM 加密入库，接口只返回是否已配置，日志不记录凭据。Embedding 由管理员在管理中心单独配置，向量维度按所选模型实际输出设置。OpenAI 兼容、Anthropic Messages 与 Gemini 协议由模型适配器处理；MCP 外部工具白名单仍由项目管理员在「项目设置 → 集成与 MCP」管理。
 
-### 2. 常见接入配置示例
+服务商连接和模型的数据库演进位于新增迁移 `V114__provider_connections_and_explicit_model_selection.sql`；历史迁移 V1–V113 不修改。
 
-#### 接入 OpenAI 官方 / 兼容网关
-```ini
-CHAT_ENABLED=true
-CHAT_PROVIDER=openai-compatible
-CHAT_BASE_URL=https://api.openai.com
-CHAT_API_KEY=sk-proj-xxxxxx
-CHAT_MODEL=gpt-4o-mini
+### 可选的模型请求调优
 
-EMBEDDING_ENABLED=true
-EMBEDDING_PROVIDER=OPENAI_COMPATIBLE
-EMBEDDING_BASE_URL=https://api.openai.com
-EMBEDDING_API_KEY=sk-proj-xxxxxx
-EMBEDDING_MODEL=text-embedding-3-small
-EMBEDDING_DIMENSIONS=1536
-```
-
-#### 接入本地 Ollama
-```ini
-CHAT_ENABLED=true
-CHAT_PROVIDER=openai-compatible
-CHAT_BASE_URL=http://localhost:11434
-CHAT_API_KEY=ollama
-CHAT_MODEL=qwen2.5:7b
-
-EMBEDDING_ENABLED=true
-EMBEDDING_PROVIDER=OPENAI_COMPATIBLE
-EMBEDDING_BASE_URL=http://localhost:11434
-EMBEDDING_API_KEY=ollama
-EMBEDDING_MODEL=bge-m3
-EMBEDDING_DIMENSIONS=1024
-```
+下列选项影响上游模型请求参数，不改变页面显式选模、审批或凭据租借边界。
 
 #### 关闭 ModelScope 等 OpenAI 兼容模型的 thinking（可选，默认关闭）
 
@@ -580,12 +586,12 @@ ai-collab/
 │   │   ├── knowledge/               # 问答中继（Python 生成）、会话与反馈、SSE 流式引用问答
 │   │   ├── connector/               # 外部数据连接器（飞书知识库 OAuth/事件流同步、对象存储增量扫描）
 │   │   ├── planning/                # 规划控制面：attempt/租约、Python 派发、Schema 终检、幂等确认落库
-│   │   ├── agent/                   # 协作 Agent 运行时、6 大 Scenario、审批拦截器、长期记忆
+│   │   ├── agent/                   # 协作 Agent 运行时、按需 Skill、审批拦截器、长期记忆
 │   │   ├── notification/            # 站内实时通知与未读计数
 │   │   ├── common/                  # 全局统一响应包装、业务异常体系、MyBatis 序列化
 │   │   └── infrastructure/          # 多厂商 Provider 管理与能力探针、向量适配器、安全清洗过滤网关
 │   ├── src/main/resources/
-│   │   ├── db/migration/            # Flyway 迁移脚本（连续递增 V1–V111，共 111 个版本）
+│   │   ├── db/migration/            # Flyway 迁移脚本（连续递增 V1–V114，共 114 个版本）
 │   │   └── application.yml          # 主配置模板与默认参数
 │   └── src/test/                    # 完整单元测试与 Testcontainers 集成测试套件（1600+ 单元与集成测试）
 ├── ai-collab-frontend/              # Vue 3.5 + TypeScript 5.8 前端工程（234 源文件 / 约 3.8 万行）

@@ -266,6 +266,27 @@ describe('onboarding guide and workspace metrics', () => {
     wrapper.unmount()
   })
 
+  it('keeps project shortcut buttons from triggering the wrapping project link', async () => {
+    const data = {
+      recentProjects: [{ id: 'p1', name: '项目甲', status: 'ACTIVE', role: 'OWNER' }],
+      myTasks: [],
+      notificationsSummary: { unread: 0 },
+      pendingApprovals: 0,
+      aiConfigSummary: summary(),
+      recentActivity: [],
+    }
+    const wrapper = await render(data)
+
+    const boardShortcut = wrapper.get('button[aria-label="打开项目「项目甲」任务看板"]')
+    const click = new MouseEvent('click', { bubbles: true, cancelable: true })
+    boardShortcut.element.dispatchEvent(click)
+    await flushPromises()
+
+    // 卡片本身是 router-link，内部按钮必须阻止默认跳转，只走自己的目标路由
+    expect(click.defaultPrevented).toBe(true)
+    wrapper.unmount()
+  })
+
   it('does not silently pick a project when the user has multiple projects', async () => {
     const multiProject = {
       recentProjects: [

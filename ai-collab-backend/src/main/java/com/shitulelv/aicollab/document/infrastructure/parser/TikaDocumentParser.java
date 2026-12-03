@@ -26,6 +26,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -147,7 +148,7 @@ public class TikaDocumentParser implements DocumentParser {
             cleanedBoundaries.add(new ParsedDocument.PageBoundary(boundary.pageNumber(),pageText.length()));
             pageText.append(page);
         }
-        String cleaned=boundaries.isEmpty()?clean(raw):pageText.toString();
+        String cleaned=boundaries.isEmpty()?clean(raw):cleanPdfRunningHeads(pageText.toString(), boundaries);
         if (cleaned.isBlank()) {
             throw new BusinessException(ErrorCode.DOCUMENT_PARSE_FAILED,
                     "未提取到可索引文本，暂不支持扫描版文档");
@@ -201,6 +202,52 @@ public class TikaDocumentParser implements DocumentParser {
             throw new BusinessException(ErrorCode.DOCUMENT_PARSE_FAILED, "文档文本超过安全解析上限");
         }
         return normalized;
+    }
+
+    /**
+     * 去掉 PDF 每页重复出现的页眉/页脚行（书名、章节名、页码）。
+     *
+     * <p>这些行会进入正文并成为分块 heading，导致检索把“章节名”当内容匹配，
+     * 大手册里尤其明显。只删除在 ≥30% 页面重复且长度 ≤80 的行，不猜测版式。</p>
+     */
+    private static String cleanPdfRunningHeads(String value, List<ParsedDocument.PageBoundary> boundaries) {
+        if (boundaries == null || boundaries.size() < 4) {
+            return clean(value);
+        }
+        List<String> pages = new ArrayList<>();
+        for (int i = 0; i < boundaries.size(); i++) {
+            int start = Math.min(boundaries.get(i).charOffset(), value.length());
+            int end = i + 1 < boundaries.size()
+                    ? Math.min(boundaries.get(i + 1).charOffset(), value.length())
+                    : value.length();
+            pages.add(value.substring(start, end));
+        }
+        Map<String, Integer> counts = new java.util.HashMap<>();
+        for (String page : pages) {
+            for (String line : page.split("\\n")) {
+                String trimmed = line.trim();
+                if (trimmed.isEmpty() || trimmed.length() > 80) continue;
+                counts.merge(trimmed, 1, Integer::sum);
+            }
+        }
+        int threshold = Math.max(2, (int) Math.ceil(pages.size() * 0.3));
+        java.util.Set<String> running = new java.util.HashSet<>();
+        counts.forEach((line, count) -> {
+            if (count >= threshold && !line.matches("^\\d{1,5}$")) running.add(line);
+        });
+        if (running.isEmpty()) {
+            return clean(value);
+        }
+        StringBuilder kept = new StringBuilder(value.length());
+        for (String page : pages) {
+            for (String line : page.split("\\n", -1)) {
+                String trimmed = line.trim();
+                if (running.contains(trimmed) || trimmed.matches("^\\d{1,5}$")) continue;
+                kept.append(line).append('\n');
+            }
+            kept.append('\n');
+        }
+        return clean(kept.toString());
     }
 
     private static String extension(String filename) {

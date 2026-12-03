@@ -30,6 +30,10 @@ const presentation = computed(() => {
   return p
 })
 const hasRevision = computed(() => props.approval.revision > 1)
+const isUpdate = computed(() => props.approval.toolName.startsWith('update_')
+  || Boolean(props.approval.diff?.before && typeof props.approval.diff.before === 'object'))
+const summaryFields = computed(() => presentation.value.fields.filter(field => field.label !== '说明'))
+const description = computed(() => presentation.value.fields.find(field => field.label === '说明')?.value ?? '')
 
 /** 过滤掉 null/undefined 值，只保留有意义的字段 */
 function cleanDiff(diff: Record<string, unknown>): Record<string, unknown> {
@@ -63,8 +67,21 @@ const cleanedDiff = computed(() => {
         </div>
       </div>
     </template>
-    <dl><template v-for="field in presentation.fields" :key="field.label"><dt>{{ field.label }}</dt><dd>{{ field.value }}</dd></template></dl>
-    <SemanticDiff v-if="cleanedDiff" :diff="cleanedDiff" />
+    <template v-if="isUpdate">
+      <SemanticDiff v-if="cleanedDiff" :diff="cleanedDiff" :show-raw-details="false" />
+      <dl v-else><template v-for="field in summaryFields" :key="field.label"><dt>{{ field.label }}</dt><dd>{{ field.value }}</dd></template></dl>
+    </template>
+    <template v-else>
+      <dl><template v-for="field in summaryFields" :key="field.label"><dt>{{ field.label }}</dt><dd>{{ field.value }}</dd></template></dl>
+      <details v-if="description" class="approval__description">
+        <summary>{{ description }}</summary>
+        <p>{{ description }}</p>
+      </details>
+    </template>
+    <details v-if="approval.diff && Object.keys(approval.diff).length" class="approval__technical-details">
+      <summary>技术详情</summary>
+      <pre>{{ JSON.stringify(approval.diff, null, 2) }}</pre>
+    </details>
     <p>处理期限：{{ new Date(approval.expiresAt).toLocaleString('zh-CN') }}</p>
     <div v-if="approval.status === 'PENDING'">
       <!-- 提交期间批准、拒绝同时禁用；loading 只出现在实际提交的按钮上，防止重复提交。 -->
@@ -74,4 +91,21 @@ const cleanedDiff = computed(() => {
   </el-card>
 </template>
 
-<style scoped>.approval{margin-bottom:12px}.approval :deep(.el-card__header){display:flex;justify-content:space-between}.approval-header{display:flex;align-items:center;gap:8px}.approval-tags{display:flex;gap:4px}dl{display:grid;grid-template-columns:120px minmax(0,1fr);gap:8px 16px;margin:0 0 14px}dt,p{color:var(--el-text-color-secondary)}dd{margin:0;font-weight:600}p{font-size:13px}.approval-diff{margin:12px 0;padding:8px;background:var(--el-fill-color-lighter);border-radius:4px;font-size:12px}.approval-diff pre{margin:8px 0 0;white-space:pre-wrap;word-break:break-all}</style>
+<style scoped>
+.approval { margin-bottom: 12px; border: 1px solid var(--color-border); border-radius: var(--radius-surface); background: var(--color-surface-raised); box-shadow: var(--shadow-card); }
+.approval :deep(.el-card__header) { display: flex; justify-content: space-between; padding: 10px 14px; border-bottom: 1px solid var(--color-border); background: var(--color-surface); }
+.approval :deep(.el-card__body) { padding: 12px 14px; }
+.approval-header { display: flex; align-items: center; gap: 8px; }
+.approval-tags { display: flex; gap: 4px; }
+dl { display: grid; grid-template-columns: 120px minmax(0, 1fr); gap: 8px 16px; margin: 0 0 14px; }
+dt, p { color: var(--color-text-secondary); }
+dd { margin: 0; font-weight: 600; }
+p { font-size: 13px; }
+.approval__description { margin: -4px 0 14px; }
+.approval__description summary { color: var(--color-text-primary); cursor: pointer; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+.approval__description[open] summary { display: block; }
+.approval__description p { margin: 8px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.approval__technical-details { margin: 12px 0; padding: 8px; border-radius: var(--radius-control); background: var(--color-surface); font-size: 12px; }
+.approval__technical-details summary { cursor: pointer; color: var(--color-text-secondary); }
+.approval__technical-details pre { max-height: 240px; overflow: auto; margin: 8px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+</style>

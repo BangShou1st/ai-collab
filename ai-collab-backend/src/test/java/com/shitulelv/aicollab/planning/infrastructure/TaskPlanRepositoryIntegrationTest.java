@@ -203,6 +203,8 @@ class TaskPlanRepositoryIntegrationTest {
                 stubGuard(), repository,
                 null, jdbc, stubQuota(), stubThrottle(), mock(AuditService.class),
                 null, null, null, null, null, null, null, new TaskPlanActionPolicy());
+        var aiRateLimiter = mock(com.shitulelv.aicollab.collaboration.application.service.CollaborationRateLimiter.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "aiRateLimiter", aiRateLimiter);
         org.springframework.test.util.ReflectionTestUtils.setField(
                 service, "attemptEvents", events);
 
@@ -225,6 +227,7 @@ class TaskPlanRepositoryIntegrationTest {
         assertThat(event.projectId()).isEqualTo(projectId);
         assertThat(event.userId()).isEqualTo(userId);
         assertThat(event.epoch()).isZero();
+        verify(aiRateLimiter).checkTaskPlan(userId);
     }
 
     // ── helpers ──────────────────────────────────────────────────────────

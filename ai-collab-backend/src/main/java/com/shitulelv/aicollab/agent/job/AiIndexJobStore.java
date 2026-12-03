@@ -1,6 +1,11 @@
 package com.shitulelv.aicollab.agent.job;
 
 import com.shitulelv.aicollab.internal.ai.index.IndexAdminClient;
+import com.shitulelv.aicollab.collaboration.application.port.ProjectEventDraft;
+import com.shitulelv.aicollab.collaboration.application.service.ProjectEventPublicationService;
+import com.shitulelv.aicollab.collaboration.domain.model.ProjectEventType;
+import com.shitulelv.aicollab.common.exception.BusinessException;
+import com.shitulelv.aicollab.common.exception.ErrorCode;
 import com.shitulelv.aicollab.project.application.service.AuditService;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -28,6 +33,8 @@ public class AiIndexJobStore {
 
     private final JdbcTemplate jdbc;
     private final AuditService audit;
+    @Autowired(required = false)
+    private ProjectEventPublicationService projectEvents;
 
     @Autowired
     public AiIndexJobStore(JdbcTemplate jdbc, ObjectProvider<AuditService> auditProvider) {
@@ -141,16 +148,37 @@ public class AiIndexJobStore {
         if (updated.isEmpty()) {
             return false;
         }
+        Map<String, Object> row = updated.getFirst();
+        UUID uploadedBy = row.get("uploaded_by") instanceof UUID u ? u : null;
+        String filename = row.get("original_filename") instanceof String s ? s : "未知文件";
         if (audit != null) {
-            Map<String, Object> row = updated.getFirst();
-            UUID uploadedBy = row.get("uploaded_by") instanceof UUID u ? u : null;
-            String filename = row.get("original_filename") instanceof String s ? s : "未知文件";
             if (uploadedBy != null) {
                 audit.write(projectId, uploadedBy, "DOCUMENT_INDEXED", "PROJECT_DOCUMENT", documentId,
                         Map.of("originalFilename", filename));
             }
         }
+        publishDocumentEvent(ProjectEventType.DOCUMENT_READY, projectId, documentId,
+                uploadedBy, filename, chunkCount);
         return true;
+    }
+
+    private void publishDocumentEvent(ProjectEventType type, UUID projectId, UUID documentId,
+            UUID actorId, String filename, int chunkCount) {
+        if (projectEvents == null) return;
+        try {
+            projectEvents.publish(new ProjectEventDraft(projectId, actorId, type,
+                    "PROJECT_DOCUMENT", documentId,
+                    type == ProjectEventType.DOCUMENT_READY
+                            ? "文档「" + filename + "」已完成索引"
+                            : "文档「" + filename + "」已更新",
+                    Map.of("originalFilename", filename, "chunkCount", chunkCount)), () -> { });
+        } catch (BusinessException unavailable) {
+            if (unavailable.getErrorCode() != ErrorCode.PROJECT_EVENT_PUBLISH_UNAVAILABLE) {
+                throw unavailable;
+            }
+            org.slf4j.LoggerFactory.getLogger(AiIndexJobStore.class)
+                    .warn("项目事件 MQ 不可用，文档事件仅保留本地审计: documentId={}", documentId);
+        }
     }
 
     /** 常规上传 {@code INDEX_DOCUMENT} 终态失败：置文档 {@code FAILED}，{@code error_message} 用固定文案。 */

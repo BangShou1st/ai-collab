@@ -11,9 +11,13 @@ import { notificationTaskRoute } from '../notification/notification-task-route'
 import type { Notification } from '../notification/types'
 
 vi.mock('../../stores/auth-store', () => ({ useAuthStore: () => ({ currentUser: { id: 'member' } }) }))
-vi.mock('./work-api', () => ({ workApi: { tasks: vi.fn(), task: vi.fn(), comments: vi.fn(), milestones: vi.fn(), createComment: vi.fn(), updateStatus: vi.fn() } }))
+vi.mock('./work-api', () => ({ workApi: {
+  tasks: vi.fn(), task: vi.fn(), comments: vi.fn(), milestones: vi.fn(), createComment: vi.fn(),
+  updateStatus: vi.fn(), updateTask: vi.fn(), deleteTask: vi.fn(),
+} }))
 vi.mock('../project/project-api', () => ({ projectApi: { get: vi.fn(), listMembers: vi.fn() } }))
-vi.mock('element-plus', () => ({ ElMessage: { success: vi.fn(), warning: vi.fn() }, ElMessageBox: {} }))
+const elementMocks = vi.hoisted(() => ({ confirm: vi.fn() }))
+vi.mock('element-plus', () => ({ ElMessage: { success: vi.fn(), warning: vi.fn() }, ElMessageBox: { confirm: elementMocks.confirm } }))
 vi.mock('../../api/api-result', () => ({ showApiError: vi.fn(), normalizeApiError: vi.fn() }))
 
 const A = '11111111-1111-4111-8111-111111111111'
@@ -53,6 +57,55 @@ beforeEach(() => {
 afterEach(() => { cleanups.splice(0).forEach(cleanup => cleanup()) })
 
 describe('task URL state with the real router', () => {
+  it('opens the editor from a list-row task without requiring the detail drawer', async () => {
+    const { board } = await setup('/projects/p1/tasks?view=list')
+    const rowTask: Task = {
+      ...task(A), title: '补齐验收记录', description: '整理联调验收证据', status: 'IN_PROGRESS',
+      priority: 'URGENT', assigneeId: 'member-7', assigneeDisplayName: '顾云',
+      milestoneId: 'milestone-1', milestoneName: '联调阶段', estimateHours: 12.5,
+      startDate: '2026-12-03', dueDate: '2026-12-09',
+    }
+
+    board.openTaskEditor(rowTask)
+
+    expect(board.editVisible.value).toBe(true)
+    expect(board.editForm.title).toBe(rowTask.title)
+    expect(board.editForm.description).toBe(rowTask.description)
+    expect(board.editForm.assigneeId).toBe(rowTask.assigneeId)
+    expect(board.editForm.milestoneId).toBe(rowTask.milestoneId)
+    expect(board.editForm.priority).toBe(rowTask.priority)
+    expect(board.editForm.estimateHours).toBe(rowTask.estimateHours)
+    expect(board.editForm.startDate).toBe(rowTask.startDate)
+    expect(board.editForm.dueDate).toBe(rowTask.dueDate)
+    expect(board.editTargetStatus.value).toBeNull()
+    expect(board.editingTask.value?.status).toBe(rowTask.status)
+    expect(board.editingTask.value).toEqual(rowTask)
+  })
+
+  it('asks before deleting a list-row task and calls the API after confirmation', async () => {
+    elementMocks.confirm.mockResolvedValue('confirm')
+    const { board } = await setup('/projects/p1/tasks?view=list')
+    const rowTask = task(A)
+
+    await board.deleteTask(rowTask)
+
+    expect(elementMocks.confirm).toHaveBeenCalledWith(
+      `确认删除任务“${rowTask.title}”吗？`,
+      '删除任务',
+      expect.objectContaining({ cancelButtonText: '取消', confirmButtonText: '确认删除' }),
+    )
+    expect(workApi.deleteTask).toHaveBeenCalledWith('p1', rowTask.id)
+  })
+
+  it('does not delete a list-row task when the confirmation is canceled', async () => {
+    elementMocks.confirm.mockRejectedValue('cancel')
+    const { board } = await setup('/projects/p1/tasks?view=list')
+
+    await board.deleteTask(task(A))
+
+    expect(workApi.deleteTask).not.toHaveBeenCalled()
+  })
+
   it('loads each board column independently with size=200', async () => {
     await setup()
     expect(workApi.tasks).toHaveBeenCalledTimes(5)

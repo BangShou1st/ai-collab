@@ -100,8 +100,8 @@ public class SystemConfigService {
             });
             activeConfig.set(config);
             // P4：worker 并发由 Python 进程管理（AI_TASK_CONCURRENCY），Java 侧配置项保留兼容
-            log.info("系统动态配置中心初始化成功: agentEnabled={}, chatEnabled={}, workerConcurrency={}",
-                    config.agentEnabled(), config.chatEnabled(), config.workerConcurrency());
+            log.info("系统动态配置中心初始化成功: agentEnabled={}, chatEnabled={}",
+                    config.agentEnabled(), config.chatEnabled());
         } catch (Exception e) {
             log.warn("动态配置加载初始化失败，保持内存安全默认值: {}", e.getMessage());
         }
@@ -174,9 +174,6 @@ public class SystemConfigService {
     public void validateRequest(UUID userId, UpdateSystemConfigRequest request) {
         userService.requireSystemAdmin(userId);
         SystemConfigValidator.validate(
-                request.workerConcurrency(),
-                request.workerDelayMs(),
-                request.scheduleDelayMs(),
                 request.systemMaintenanceMessage(),
                 request.defaultChatModel(),
                 request.defaultAgentModel(),
@@ -204,9 +201,9 @@ public class SystemConfigService {
                 current.id(),
                 request.agentEnabled(),
                 request.chatEnabled(),
-                request.workerConcurrency(),
-                request.workerDelayMs(),
-                request.scheduleDelayMs(),
+                current.workerConcurrency(),
+                current.workerDelayMs(),
+                current.scheduleDelayMs(),
                 request.systemMaintenanceMode(),
                 request.systemMaintenanceMessage() != null ? request.systemMaintenanceMessage().strip() : "",
                 request.publicRegistrationEnabled(),
@@ -267,9 +264,6 @@ public class SystemConfigService {
         }
 
         SystemConfigValidator.validate(
-                snapshot.workerConcurrency(),
-                snapshot.workerDelayMs(),
-                snapshot.scheduleDelayMs(),
                 snapshot.systemMaintenanceMessage(),
                 snapshot.defaultChatModel(),
                 snapshot.defaultAgentModel(),
@@ -383,7 +377,6 @@ public class SystemConfigService {
                 config.agentEnabled(),
                 config.chatEnabled(),
                 agentRuntimeAllowed,
-                config.workerConcurrency(),
                 activeThreads,
                 queuedRuns,
                 runningRuns,
@@ -453,8 +446,8 @@ public class SystemConfigService {
             return;
         }
         activeConfig.set(newConfig);
-        log.info("系统运行时配置已更新: version={}, agentEnabled={}, chatEnabled={}, concurrency={}",
-                newConfig.version(), newConfig.agentEnabled(), newConfig.chatEnabled(), newConfig.workerConcurrency());
+        log.info("系统运行时配置已更新: version={}, agentEnabled={}, chatEnabled={}",
+                newConfig.version(), newConfig.agentEnabled(), newConfig.chatEnabled());
     }
 
     /**
@@ -527,12 +520,6 @@ public class SystemConfigService {
         }
         if (oldC.chatEnabled() != newC.chatEnabled()) {
             diffs.add("Chat开关: " + (oldC.chatEnabled() ? "开" : "关") + " -> " + (newC.chatEnabled() ? "开" : "关"));
-        }
-        if (oldC.workerConcurrency() != newC.workerConcurrency()) {
-            diffs.add("Worker并发: " + oldC.workerConcurrency() + " -> " + newC.workerConcurrency());
-        }
-        if (oldC.workerDelayMs() != newC.workerDelayMs()) {
-            diffs.add("调度间隔: " + oldC.workerDelayMs() + "ms -> " + newC.workerDelayMs() + "ms");
         }
         if (oldC.systemMaintenanceMode() != newC.systemMaintenanceMode()) {
             diffs.add("维护模式: " + (oldC.systemMaintenanceMode() ? "开" : "关") + " -> " + (newC.systemMaintenanceMode() ? "开" : "关"));

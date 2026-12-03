@@ -17,6 +17,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
+from ai_collab_worker.models.kernel import CallScope
 from ai_collab_worker.models.lease import (
     Lease,
     LeaseCache,
@@ -30,6 +31,8 @@ from ai_collab_worker.security.redaction import SecretRegistry
 TASK_ID = uuid.UUID("11111111-1111-4111-8111-111111111111")
 USER_ID = uuid.UUID("22222222-2222-4222-8222-222222222222")
 PROJECT_ID = uuid.UUID("33333333-3333-4333-8333-333333333333")
+MODEL_A = uuid.UUID("44444444-4444-4444-8444-444444444444")
+MODEL_B = uuid.UUID("55555555-5555-4555-8555-555555555555")
 SENTINEL = "sk-p2-lease-SENTINEL-7f3a9c"
 
 
@@ -96,6 +99,37 @@ def test_null_principal_rejected_outside_system_embedding(
 def test_search_rerank_lease_request_requires_principal() -> None:
     request = LeaseRequest(purpose=LeasePurpose.RERANK, user_id=USER_ID, project_id=PROJECT_ID)
     assert request.cache_key() == ("RERANK", str(USER_ID), str(PROJECT_ID), "-")
+
+
+def test_model_config_id_alias_and_cache_key_isolate_models() -> None:
+    request_a = LeaseRequest.model_validate(
+        {
+            "purpose": "AGENT",
+            "userId": str(USER_ID),
+            "projectId": str(PROJECT_ID),
+            "runId": str(TASK_ID),
+            "modelConfigId": str(MODEL_A),
+        }
+    )
+    request_b = request_a.model_copy(update={"model_config_id": MODEL_B})
+    request_none = request_a.model_copy(update={"model_config_id": None})
+
+    assert request_a.model_config_id == MODEL_A
+    assert request_a.model_dump(by_alias=True, mode="json")["modelConfigId"] == str(MODEL_A)
+    assert request_a.cache_key() != request_b.cache_key()
+    assert request_a.cache_key() != request_none.cache_key()
+    assert "modelConfigId" not in request_none.model_dump(by_alias=True, mode="json")
+
+    scope = CallScope(
+        purpose=LeasePurpose.AGENT,
+        user_id=USER_ID,
+        project_id=PROJECT_ID,
+        bearer_token="token",
+        run_id=TASK_ID,
+        model_config_id=MODEL_A,
+    )
+    assert scope.lease_request().model_config_id == MODEL_A
+    assert scope.lease_request().cache_key() == request_a.cache_key()
 
 
 # ---- Lease ---------------------------------------------------------------------

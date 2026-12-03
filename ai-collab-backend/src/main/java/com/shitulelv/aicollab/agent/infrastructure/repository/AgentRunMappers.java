@@ -54,7 +54,14 @@ final class AgentRunMappers {
                 rs.getInt("context_policy_version"),
                 "COMBINED".equals(rs.getString("budget_semantics")),
                 rs.getObject("created_at", OffsetDateTime.class),
-                rs.getObject("updated_at", OffsetDateTime.class));
+                rs.getObject("updated_at", OffsetDateTime.class),
+                rs.getLong("cached_input_tokens"),
+                nullableInt(rs, "context_tokens_used"),
+                nullableInt(rs, "context_window_tokens"),
+                rs.getInt("compaction_count"),
+                rs.getString("active_skill_code"),
+                rs.getString("injected_memory_ids"),
+                rs.getString("focused_document_ids"));
     }
 
     /** JDBC NULL → null（不是 0）：累计 token 上限的可空表达必须原样保留。 */

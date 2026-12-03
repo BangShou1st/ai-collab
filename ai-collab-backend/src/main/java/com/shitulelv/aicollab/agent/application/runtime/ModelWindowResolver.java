@@ -27,6 +27,16 @@ public class ModelWindowResolver {
 
     public AgentContextBudget.ModelWindow resolve(String providerType, String baseUrl, String apiPath,
                                                   String modelName) {
+        return resolve(providerType, baseUrl, apiPath, modelName, null);
+    }
+
+    /** 用户单独为自己的模型声明窗口时优先使用；该值按未核实估算处理。 */
+    public AgentContextBudget.ModelWindow resolve(String providerType, String baseUrl, String apiPath,
+                                                  String modelName, Integer personalContextWindowTokens) {
+        if (personalContextWindowTokens != null && personalContextWindowTokens > 0) {
+            return new AgentContextBudget.ModelWindow(personalContextWindowTokens,
+                    "PERSONAL_CONFIGURED", true);
+        }
         if (profiles != null) {
             Optional<ModelProfile> profile = profiles.resolve(providerType, baseUrl, apiPath, modelName);
             if (profile.isPresent()) {

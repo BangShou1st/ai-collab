@@ -29,6 +29,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -64,6 +66,8 @@ class KnowledgeQaRelayServiceTest {
     private final ProjectAccessGuard access = mock(ProjectAccessGuard.class);
     private final KnowledgeRepository repository = mock(KnowledgeRepository.class);
     private final KnowledgeRateLimiter rateLimiter = mock(KnowledgeRateLimiter.class);
+    private final com.shitulelv.aicollab.collaboration.application.service.CollaborationRateLimiter aiRateLimiter =
+            mock(com.shitulelv.aicollab.collaboration.application.service.CollaborationRateLimiter.class);
     private final DocumentRepository documents = mock(DocumentRepository.class);
     private final RerankCapabilityResolver rerank = mock(RerankCapabilityResolver.class);
     private final KnowledgeHitVerifier verifier = mock(KnowledgeHitVerifier.class);
@@ -77,6 +81,7 @@ class KnowledgeQaRelayServiceTest {
     void setUp() {
         service = new KnowledgeQaRelayService(access, repository, rateLimiter, documents,
                 rerank, verifier, persistence, visibility, client);
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "aiRateLimiter", aiRateLimiter);
         lenient().when(repository.findOwn(project, session, user))
                 .thenReturn(Optional.of(new KnowledgeSessionEntity()));
         DocumentEntity visible = document();
@@ -129,7 +134,9 @@ class KnowledgeQaRelayServiceTest {
         assertThat(outbound.getValue().documentNames()).containsEntry(document.toString(), "验收规范.md");
         assertThat(outbound.getValue().rerank()).isEqualTo("HEURISTIC");
         assertThat(outbound.getValue().topK()).isEqualTo(8);
+        assertThat(outbound.getValue().deadlineMs()).isEqualTo(180_000);
         assertThat(outbound.getValue().history()).isEmpty();
+        verify(aiRateLimiter).checkKnowledgeQa(user);
     }
 
     @Test
@@ -283,6 +290,34 @@ class KnowledgeQaRelayServiceTest {
         assertThat(last[0]).isEqualTo("error");
         assertThat(last[1]).contains("AI_MODEL_TIMEOUT");
         verify(persistence, never()).saveExchange(any(), any(), any(), any(), any(), anyBoolean(), any(), anyList(), any(), any());
+    }
+
+    @Test
+    void streamRelayRunsThirdConcurrentRequestWithoutQueueingBehindTwoWorkers() throws Exception {
+        CountDownLatch entered = new CountDownLatch(3);
+        CountDownLatch release = new CountDownLatch(1);
+        when(client.stream(any(), any())).thenAnswer(invocation -> {
+            entered.countDown();
+            if (!release.await(2, TimeUnit.SECONDS)) {
+                throw new AssertionError("stream request did not reach an available worker");
+            }
+            throw new BusinessException(ErrorCode.AI_PROVIDER_ERROR, "测试结束");
+        });
+
+        List<List<String[]>> frames = List.of(new ArrayList<>(), new ArrayList<>(), new ArrayList<>());
+        for (int index = 0; index < frames.size(); index++) {
+            service.askStream(project, session, new KnowledgeQuestionRequest("问题 " + index, List.of()),
+                    user, sseCollector(frames.get(index)));
+        }
+
+        try {
+            assertThat(entered.await(1, TimeUnit.SECONDS)).isTrue();
+        } finally {
+            release.countDown();
+        }
+        Awaitility.await().atMost(Duration.ofSeconds(2)).untilAsserted(() ->
+                assertThat(frames).allSatisfy(requestFrames -> assertThat(requestFrames).isNotEmpty()));
+        verify(client, org.mockito.Mockito.times(3)).stream(any(), any());
     }
 
     // ---------------------------------------------------------------- 工具

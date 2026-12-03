@@ -3,6 +3,7 @@ import { reactive, ref } from 'vue'
 import { authApi } from '../../api/auth-api'
 import { showApiError } from '../../api/api-result'
 import AuthLayout from './components/AuthLayout.vue'
+import AuthNotice from './components/AuthNotice.vue'
 import './auth-card.css'
 
 const form = reactive({ email: '' })
@@ -32,9 +33,6 @@ async function submit(): Promise<void> {
     <el-card class="auth-card auth-form-card" shadow="always">
       <template #header>
         <div class="card-header-block">
-          <p class="eyebrow card-eyebrow">
-            <span>ACCOUNT RECOVERY</span>
-          </p>
           <h1 class="card-title">找回密码</h1>
           <p class="subtitle card-subtitle">输入账号绑定的邮箱，获取一次性安全重置链接</p>
         </div>
@@ -42,12 +40,10 @@ async function submit(): Promise<void> {
 
       <!-- 发送成功状态 -->
       <div v-if="submitted" class="success-state-container">
-        <el-alert
+        <AuthNotice
+          tone="success"
           title="申请已受理"
           description="如果该邮箱已绑定账号，重置邮件将在几分钟内送达，链接 30 分钟内有效。"
-          type="success"
-          :closable="false"
-          show-icon
         />
         <div class="auth-actions-group">
           <router-link to="/login">
@@ -58,14 +54,11 @@ async function submit(): Promise<void> {
 
       <!-- 待输入状态 -->
       <el-form v-else label-position="top" @submit.prevent="submit">
-        <div class="recovery-tip-box">
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
-            <circle cx="12" cy="12" r="10"></circle>
-            <line x1="12" y1="16" x2="12" y2="12"></line>
-            <line x1="12" y1="8" x2="12.01" y2="8"></line>
-          </svg>
-          <span>重置密码后，所有已登录设备的会话将自动失效以保障安全。</span>
-        </div>
+        <AuthNotice
+          tone="info"
+          title="重置后所有设备需重新登录"
+          description="重置密码后，所有已登录设备的会话将自动失效以保障安全。"
+        />
 
         <el-form-item label="账号绑定邮箱">
           <el-input
@@ -97,25 +90,6 @@ async function submit(): Promise<void> {
 </template>
 
 <style scoped>
-.recovery-tip-box {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  padding: 10px 12px;
-  background: #f0fdf4;
-  border: 1px solid #bbf7d0;
-  border-radius: 9px;
-  margin-bottom: 16px;
-  font-size: 12px;
-  line-height: 1.45;
-  color: #166534;
-}
-
-.recovery-tip-box svg {
-  flex-shrink: 0;
-  margin-top: 1px;
-}
-
 .success-state-container {
   padding: 4px 0 12px;
 }

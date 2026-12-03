@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
-import { ElMessage } from 'element-plus'
 import { showApiError } from '../../api/api-result'
 import { auditApi } from './audit-api'
 import { auditEntityLabel, formatDateTime } from '../../shared/display-labels'
+import EmptyState from '../../shared/EmptyState.vue'
 import PageHeader from '../../shared/PageHeader.vue'
 import type { AuditLogItem } from './types'
 
@@ -47,11 +47,11 @@ onMounted(load)
 <template>
   <main class="workspace-page">
     <PageHeader
-      eyebrow="项目中心"
       title="操作日志"
+      description="按时间核对项目关键操作、执行人和对象。"
     >
       <template #actions>
-        <el-button @click="load" :loading="loading">刷新</el-button>
+        <el-button :loading="loading" @click="load">刷新</el-button>
       </template>
     </PageHeader>
 
@@ -70,7 +70,7 @@ onMounted(load)
           </template>
         </el-table-column>
       </el-table>
-      <div class="pagination-wrapper" v-if="total > 0">
+      <div v-if="total > 0" class="pagination-wrapper">
         <el-pagination
           v-model:current-page="currentPage"
           v-model:page-size="pageSize"
@@ -81,7 +81,12 @@ onMounted(load)
           @size-change="handleSizeChange"
         />
       </div>
-      <el-empty v-if="!loading && items.length === 0" description="暂无操作日志" />
+      <EmptyState
+        v-if="!loading && items.length === 0"
+        compact
+        title="暂无操作日志"
+        description="项目内的关键操作会在这里留下审计记录。"
+      />
     </el-card>
   </main>
 </template>

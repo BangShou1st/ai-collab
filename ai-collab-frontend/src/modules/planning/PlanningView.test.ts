@@ -27,6 +27,7 @@ const mocks = vi.hoisted(() => ({
   remove: vi.fn(),
   events: vi.fn(),
   partialRegenerate: vi.fn(),
+  connections: vi.fn(),
   projectGet: vi.fn(),
   listMembers: vi.fn(),
   listDocuments: vi.fn(),
@@ -62,6 +63,18 @@ vi.mock('./planning-api', () => ({
   },
   confirmationKey: () => 'confirmation-key',
   clearConfirmationKey: vi.fn(),
+}))
+
+vi.mock('../ai/user-ai-api', () => ({
+  userAiApi: { connections: mocks.connections },
+}))
+
+vi.mock('../ai/AiModelSelector.vue', () => ({
+  default: {
+    props: ['modelValue', 'disabled', 'disabledReason', 'contextTokensUsed', 'ariaLabel', 'placeholder'],
+    emits: ['update:modelValue'],
+    template: '<div data-test="planning-model-selector-stub" :data-disabled="String(disabled)" :data-model="modelValue ?? \'\'" />',
+  },
 }))
 
 vi.mock('../project/project-api', () => ({
@@ -261,6 +274,9 @@ async function mounted(): Promise<VueWrapper> {
     global: {
       stubs: {
         PageHeader: { template: '<header><slot name="actions" /></header>' },
+        ToolWorkspaceHeader: { template: '<header><slot name="actions" /></header>' },
+        'router-link': { template: '<a><slot /></a>' },
+        ElIcon: { template: '<span><slot /></span>' },
         ElAlert: { props: ['title'], template: '<div class="el-alert">{{ title }}</div>' },
         ElTooltip: { template: '<div><slot /></div>' },
         ElButton: ButtonStub,
@@ -312,6 +328,20 @@ beforeEach(() => {
     Promise.resolve(response({ version: { id: versionId, versionNo: versionId === 'v2' ? 2 : 1, sourceType: 'MANUAL_EDIT' }, draft })))
   mocks.events.mockResolvedValue(response([]))
   mocks.partialRegenerate.mockResolvedValue(response({}))
+  mocks.connections.mockResolvedValue({
+    data: [{
+      id: 'connection-1', name: '共享服务', scope: 'PERSONAL', providerType: 'OPENAI_COMPATIBLE',
+      baseUrl: 'https://api.example.com', apiPath: '/v1/chat/completions', enabled: true,
+      hasApiKey: true, updatedAt: '2026-12-02T00:00:00Z',
+      models: [{
+        id: 'model-row-1', modelConfigId: 'model-1', name: '主模型', modelName: 'gpt-test',
+        enabled: true, shared: false, sharedStatus: 'UNPUBLISHED', temperature: 0.2,
+        maxOutputTokens: 4096, contextWindowTokens: 128000, capabilities: [], hasApiKey: true,
+        updatedAt: '2026-12-02T00:00:00Z', pricePer1kInput: null, pricePer1kOutput: null,
+      }],
+    }],
+  })
+  localStorage.setItem('ai-collab:last-model-config-id', 'model-1')
   mocks.save.mockResolvedValue(response({}))
   mocks.restore.mockResolvedValue(response({}))
   mocks.confirm.mockResolvedValue(response({ status: 'SUCCESS' }))
@@ -336,7 +366,7 @@ describe('PlanningView real component workflow', () => {
     expect(retry).toBeDefined()
     await retry!.trigger('click')
     await flushPromises()
-    expect(mocks.action).toHaveBeenCalledWith('project-1', 'plan-1', 'regenerate')
+    expect(mocks.action).toHaveBeenCalledWith('project-1', 'plan-1', 'regenerate', 'model-1')
     expect(mocks.confirm).not.toHaveBeenCalled()
     wrapper.unmount()
   })
@@ -392,6 +422,7 @@ describe('PlanningView real component workflow', () => {
     await button!.trigger('click')
     await flushPromises()
     expect(mocks.partialRegenerate).toHaveBeenCalledWith('project-1', 'plan-1', expect.objectContaining({
+      modelConfigId: 'model-1',
       baseVersionId: 'v2',
       expectedVersionNo: 2,
       targetTempKeys: ['t1'],
@@ -679,6 +710,41 @@ describe('PlanningView real component workflow', () => {
     const openDialog = wrapper.get('[data-test="dialog"][data-open="true"]')
     const docSelect = openDialog.findComponent(SelectStub)
     expect(docSelect.props('modelValue')).toEqual(['doc-1'])
+    wrapper.unmount()
+  })
+
+  it('sends the selected model when creating a plan and locks the selector while creating', async () => {
+    let resolveCreate!: (value: unknown) => void
+    mocks.create.mockImplementationOnce(() => new Promise(resolve => { resolveCreate = resolve }))
+    const wrapper = await mounted()
+
+    await wrapper.findAll('button').find(button => button.text() === '创建规划')!.trigger('click')
+    await flushPromises()
+    const dialog = wrapper.get('[data-test="dialog"][data-open="true"]')
+    const inputs = dialog.findAll('input')
+    const textareas = dialog.findAll('textarea')
+    await inputs[0].setValue('模型联动规划')
+    await textareas[0].setValue('验证模型选择进入请求')
+    await inputs[1].setValue('无额外约束')
+    await inputs[2].setValue('2026-12-01')
+    await inputs[3].setValue('2026-12-10')
+
+    const submit = dialog.findAll('button').find(button => button.text() === '创建并生成')!
+    await submit.trigger('click')
+    await flushPromises()
+
+    const selector = dialog.get('[data-test="planning-create-model-selector"]')
+    expect(selector.attributes('data-model')).toBe('model-1')
+    expect(selector.attributes('data-disabled')).toBe('true')
+    expect(submit.attributes('disabled')).toBeDefined()
+    expect(mocks.create).toHaveBeenCalledWith('project-1', expect.objectContaining({
+      title: '模型联动规划',
+      goal: '验证模型选择进入请求',
+      modelConfigId: 'model-1',
+    }))
+
+    resolveCreate(response(plan()))
+    await flushPromises()
     wrapper.unmount()
   })
 })

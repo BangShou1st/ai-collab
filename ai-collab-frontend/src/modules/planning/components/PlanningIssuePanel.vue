@@ -54,9 +54,8 @@ const severityLabel = (s: string) => {
 }
 
 const severityColor = (s: string) => {
-  if (s === 'HARD') return 'var(--color-danger)'
-  if (s === 'BLOCKING_EDITABLE') return 'var(--color-warning)'
-  return 'var(--color-info)'
+  if (s === 'HARD' || s === 'BLOCKING_EDITABLE') return 'var(--color-danger)'
+  return 'var(--color-text-secondary)'
 }
 
 const formatIssue = (issue: StructuredValidationIssue) => {
@@ -103,7 +102,6 @@ function collapseIssues(): void {
           'blocking-item': issue.severity === 'HARD' || issue.severity === 'BLOCKING_EDITABLE',
           'warning-item': issue.severity === 'WARNING',
         }"
-        :style="{ borderLeftColor: severityColor(issue.severity) }"
         :data-severity="issue.severity"
       >
         <div
@@ -153,10 +151,11 @@ function collapseIssues(): void {
 <style scoped>
 .issue-panel {
   border: 1px solid var(--color-border);
-  border-radius: 8px;
+  border-radius: var(--radius-surface);
   padding: 14px 16px;
   margin-bottom: 16px;
-  background: var(--color-warning-soft);
+  background: var(--color-surface-raised);
+  box-shadow: var(--shadow-card);
 }
 .issue-panel-header {
   display: flex;
@@ -167,7 +166,7 @@ function collapseIssues(): void {
 .title-main {
   font-size: 14px;
   font-weight: 700;
-  color: var(--color-text-primary, #1e293b);
+  color: var(--color-text);
   letter-spacing: -0.01em;
 }
 .issue-panel-summary {
@@ -197,16 +196,19 @@ function collapseIssues(): void {
   display: flex;
   align-items: center;
   gap: 8px;
-  border: 0;
+  border: 1px solid var(--color-border);
   border-bottom: 1px solid var(--color-border);
-  border-left: 3px solid transparent;
   padding: 6px 8px;
-  background: transparent;
-  border-radius: 0;
+  margin-bottom: 4px;
+  background: var(--color-surface);
+  border-radius: var(--radius-control);
 }
 .issue-item:last-child {
+  margin-bottom: 0;
   border-bottom: 0;
 }
+.issue-item.blocking-item { border-color: var(--color-danger-border); background: var(--color-danger-soft); }
+.issue-item.warning-item { border-color: var(--color-border); background: var(--color-surface); }
 .issue-content {
   cursor: pointer;
   display: flex;
@@ -242,14 +244,14 @@ function collapseIssues(): void {
 .btn-sm {
   font-size: 12px;
   padding: 3px 8px;
-  border: 1px solid var(--color-border-strong, #cbd5e1);
+  border: 1px solid var(--color-border-strong);
   border-radius: 4px;
-  background: var(--color-surface, #ffffff);
+  background: var(--color-surface);
   cursor: pointer;
   transition: background-color 0.15s ease;
 }
 .btn-sm:hover {
-  background: var(--color-surface-raised, #f8fafc);
+  background: var(--color-surface-raised);
 }
 .issue-collapse-footer {
   display: flex;
@@ -260,7 +262,7 @@ function collapseIssues(): void {
 }
 .toggle-btn {
   font-size: 12.5px;
-  color: var(--color-primary, #2563eb);
+  color: var(--color-primary);
   background: transparent;
   border: none;
   cursor: pointer;
@@ -273,7 +275,7 @@ function collapseIssues(): void {
   transition: background-color 0.15s ease, color 0.15s ease;
 }
 .toggle-btn:hover {
-  background: rgba(37, 99, 235, 0.08);
+  background: rgba(36, 87, 168, 0.08);
 }
 .toggle-btn:focus-visible {
   outline: 2px solid var(--color-primary);

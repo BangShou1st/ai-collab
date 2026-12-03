@@ -28,6 +28,7 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
@@ -49,6 +50,7 @@ import java.util.stream.Collectors;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -209,6 +211,69 @@ class CredentialLeaseServiceTest {
         doThrow(new BusinessException(ErrorCode.AI_MODEL_CREDENTIAL_INVALID))
                 .when(userProviders).requireSnapshotAuthorized(revoked);
         assertUnavailable(() -> service.lease(req(LeasePurpose.QUERY_PLAN, USER, PROJECT, null), queryPlanClaims()));
+        verify(leases, never()).insert(any());
+    }
+
+    @Test
+    void activePlanningAttemptCanLeaseGenerationEmbeddingAndRerank() {
+        UUID planId = UUID.randomUUID();
+        UUID attemptId = UUID.randomUUID();
+        UUID generationId = UUID.randomUUID();
+        long epoch = 4L;
+        JdbcTemplate jdbc = mock(JdbcTemplate.class);
+        NonChatLeaseRouter router = mock(NonChatLeaseRouter.class);
+        service = new CredentialLeaseService(
+                userProviders, secrets, access, jobs, leases, shared, router, jdbc, CLOCK);
+        when(jdbc.queryForObject(any(String.class), eq(Boolean.class), any(Object[].class)))
+                .thenReturn(Boolean.TRUE);
+        when(jobs.findEmbeddingConfigForGeneration(generationId)).thenReturn(Optional.of(PROVIDER));
+        NonChatLeaseRouter.Route route = new NonChatLeaseRouter.Route(
+                PROVIDER, "OLLAMA", "OPENAI_EMBEDDINGS", "http://127.0.0.1:11434", null,
+                "embedding-model", null, Map.of("dimensions", 1024, "batchSize", 32), List.of("EMBEDDING"));
+        when(router.route(any(LeasePurpose.class), eq(PROJECT))).thenReturn(route);
+        when(router.embedding(PROVIDER)).thenReturn(route);
+        InternalAiClaims planningAttempt = InternalAiClaims.from(Map.of(
+                InternalTokenIssuer.CLAIM_UID, USER.toString(),
+                InternalTokenIssuer.CLAIM_PID, PROJECT.toString(),
+                InternalTokenIssuer.CLAIM_PURP, List.of("PLANNING", "EMBEDDING", "RERANK"),
+                InternalTokenIssuer.CLAIM_PLID, planId.toString(),
+                InternalTokenIssuer.CLAIM_AID, attemptId.toString(),
+                InternalTokenIssuer.CLAIM_EP, epoch,
+                "scope", InternalTokenIssuer.planAttemptScope(attemptId) + " credentials:lease"));
+
+        service.lease(new CredentialLeaseService.Request(
+                LeasePurpose.EMBEDDING, USER, PROJECT, null, null, generationId), planningAttempt);
+        service.lease(req(LeasePurpose.RERANK, USER, PROJECT, null), planningAttempt);
+
+        verify(router).embedding(PROVIDER);
+        verify(router).route(LeasePurpose.RERANK, PROJECT);
+        verify(leases, org.mockito.Mockito.times(2)).insert(any());
+        verify(jdbc, org.mockito.Mockito.times(2))
+                .queryForObject(any(String.class), eq(Boolean.class), any(Object[].class));
+    }
+
+    @Test
+    void stalePlanningAttemptCannotLeaseEmbeddingOrRerank() {
+        UUID attemptId = UUID.randomUUID();
+        JdbcTemplate jdbc = mock(JdbcTemplate.class);
+        NonChatLeaseRouter router = mock(NonChatLeaseRouter.class);
+        service = new CredentialLeaseService(
+                userProviders, secrets, access, jobs, leases, shared, router, jdbc, CLOCK);
+        when(jdbc.queryForObject(any(String.class), eq(Boolean.class), any(Object[].class)))
+                .thenReturn(Boolean.FALSE);
+        InternalAiClaims planningAttempt = InternalAiClaims.from(Map.of(
+                InternalTokenIssuer.CLAIM_UID, USER.toString(),
+                InternalTokenIssuer.CLAIM_PID, PROJECT.toString(),
+                InternalTokenIssuer.CLAIM_PURP, List.of("PLANNING", "EMBEDDING", "RERANK"),
+                InternalTokenIssuer.CLAIM_PLID, UUID.randomUUID().toString(),
+                InternalTokenIssuer.CLAIM_AID, attemptId.toString(),
+                InternalTokenIssuer.CLAIM_EP, 4L,
+                "scope", InternalTokenIssuer.planAttemptScope(attemptId) + " credentials:lease"));
+
+        assertForbidden(() -> service.lease(
+                req(LeasePurpose.RERANK, USER, PROJECT, null), planningAttempt));
+
+        verify(router, never()).route(any(LeasePurpose.class), any());
         verify(leases, never()).insert(any());
     }
 

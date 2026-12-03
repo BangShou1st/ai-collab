@@ -56,4 +56,44 @@ describe('SemanticDiff real shapes', () => {
     const w = mount(SemanticDiff, { props: { diff: { operation: 'CREATE', after: { title: 'x', meta: { a: 1, b: 2 } } } } })
     expect(textOf(w)).not.toContain('[object Object]')
   })
+  it('hides assignee and milestone IDs when nested before/after names are present', () => {
+    const w = mount(SemanticDiff, { props: { diff: {
+      before: { assigneeId: 'assignee-old-id', assigneeName: '旧负责人', milestoneId: 'milestone-old-id', milestoneName: '旧里程碑' },
+      after: { assigneeId: 'assignee-new-id', assigneeName: '新负责人', milestoneId: 'milestone-new-id', milestoneName: '新里程碑' },
+    } } })
+
+    const rows = w.findAll('.semantic-diff__row')
+    const visible = textOf(w)
+    expect(visible).toContain('旧负责人')
+    expect(visible).toContain('新负责人')
+    expect(visible).toContain('旧里程碑')
+    expect(visible).toContain('新里程碑')
+    expect(visible).not.toContain('assignee-old-id')
+    expect(visible).not.toContain('milestone-new-id')
+    expect(rows.map(row => row.attributes('data-field-key'))).toEqual(['assigneeName', 'milestoneName'])
+  })
+  it('hides IDs in flat changes when readable names are present', () => {
+    const w = mount(SemanticDiff, { props: { diff: { fields: {
+      assigneeId: { before: 'assignee-old-id', after: 'assignee-new-id' },
+      assigneeDisplayName: { before: '旧负责人', after: '新负责人' },
+      milestoneId: { before: 'milestone-old-id', after: 'milestone-new-id' },
+      milestoneName: { before: '旧里程碑', after: '新里程碑' },
+    } } } })
+    const visible = textOf(w)
+    expect(visible).toContain('旧负责人')
+    expect(visible).toContain('新负责人')
+    expect(visible).toContain('旧里程碑')
+    expect(visible).toContain('新里程碑')
+    expect(visible).not.toContain('assignee-old-id')
+    expect(visible).not.toContain('milestone-new-id')
+  })
+  it('uses source-field keys when multiple readable fields share one label', () => {
+    const w = mount(SemanticDiff, { props: { diff: { fields: {
+      assignee: '项目负责人',
+      assigneeName: '显示名称',
+    } } } })
+    const rows = w.findAll('.semantic-diff__row')
+    expect(rows.map(row => row.find('.semantic-diff__field').text())).toEqual(['负责人', '负责人'])
+    expect(rows.map(row => row.attributes('data-field-key'))).toEqual(['assignee', 'assigneeName'])
+  })
 })

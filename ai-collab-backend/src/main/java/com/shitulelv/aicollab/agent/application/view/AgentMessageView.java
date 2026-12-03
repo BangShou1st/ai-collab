@@ -13,5 +13,6 @@ public record AgentMessageView(
         String content,
         JsonNode citations,
         JsonNode inferences,
+        String modelName,
         OffsetDateTime createdAt) {
 }

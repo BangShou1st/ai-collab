@@ -26,6 +26,7 @@ from ai_collab_worker.contract.knowledge_qa import (
     CODE_QA_DEADLINE_EXCEEDED,
     CODE_UNAUTHORIZED,
     CODE_VALIDATION_ERROR,
+    SEARCH_DEADLINE_MS,
     QaRejectedError,
     authorize_qa,
     error_event,
@@ -58,11 +59,45 @@ QA_STREAM_PATH: Final[str] = "/v1/knowledge/qa:stream"
 QA_CAPABILITIES_PATH: Final[str] = "/v1/knowledge/qa/capabilities"
 #: 请求级 deadline 上限（与 Java SseEmitter 300s 超时同口径）。
 QA_STREAM_DEADLINE_MS_CAP: Final[int] = 300_000
+QA_STREAM_HEARTBEAT_SECONDS: Final[float] = 15.0
 
 _SSE_HEADERS: Final[dict[str, str]] = {
     "Cache-Control": "no-cache, no-transform",
     "X-Accel-Buffering": "no",
 }
+
+
+async def _stream_with_heartbeats(
+    events: AsyncIterator[bytes], *, interval_seconds: float = QA_STREAM_HEARTBEAT_SECONDS
+) -> AsyncIterator[bytes]:
+    """在检索或模型首 token 静默期间发 SSE 注释帧，且不取消等待中的上游事件。"""
+
+    if interval_seconds <= 0:
+        raise ValueError("interval_seconds must be positive")
+    iterator = events.__aiter__()
+    pending: asyncio.Future[bytes] | None = None
+    try:
+        while True:
+            if pending is None:
+                pending = asyncio.ensure_future(iterator.__anext__())
+            done, _ = await asyncio.wait({pending}, timeout=interval_seconds)
+            if not done:
+                yield b": keep-alive\n\n"
+                continue
+            try:
+                event = pending.result()
+            except StopAsyncIteration:
+                return
+            pending = None
+            yield event
+    finally:
+        if pending is not None:
+            if not pending.done():
+                pending.cancel()
+            await asyncio.gather(pending, return_exceptions=True)
+        close = getattr(iterator, "aclose", None)
+        if close is not None:
+            await close()
 
 
 class KnowledgeQaService:
@@ -75,11 +110,13 @@ class KnowledgeQaService:
         prompt_store: PromptStore,
         plan_service: QueryPlanService | None = None,
         plan_enabled: bool = True,
+        search_deadline_ms: int = SEARCH_DEADLINE_MS,
     ) -> None:
         self._kernel = kernel
         self._prompt_store = prompt_store
         self._plan_service = plan_service
         self._plan_enabled = plan_enabled
+        self._search_deadline_ms = search_deadline_ms
 
     def pipeline_for(self, request: Request) -> KnowledgeQaPipeline:
         search_pipeline = getattr(request.app.state, "knowledge_search_pipeline", None)
@@ -89,6 +126,7 @@ class KnowledgeQaService:
             search_pipeline=search_pipeline,
             plan_service=self._plan_service,
             plan_enabled=self._plan_enabled,
+            search_deadline_ms=self._search_deadline_ms,
         )
 
 
@@ -166,7 +204,9 @@ async def stream_knowledge_qa(request: Request, service: QaServiceDep) -> Respon
         nonlocal outcome
         try:
             async with asyncio.timeout(deadline_seconds):
-                async for event in pipeline.stream_events(qa_request, bearer_token=token):
+                async for event in _stream_with_heartbeats(
+                    pipeline.stream_events(qa_request, bearer_token=token)
+                ):
                     yield event
         except TimeoutError:
             outcome = "deadline"

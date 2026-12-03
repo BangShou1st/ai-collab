@@ -74,6 +74,8 @@ class KnowledgeQaRequest(ContractModel):
     request_id: uuid.UUID
     project_id: uuid.UUID
     user_id: uuid.UUID
+    #: 本次问答显式选择的模型配置；Java 用它校验并签发对应模型的租约。
+    model_config_id: uuid.UUID | None = None
     #: 仅作调用追溯；worker 不校验会话属主（属主校验在 Java 入站）。
     session_id: uuid.UUID
     question: str = Field(min_length=1)

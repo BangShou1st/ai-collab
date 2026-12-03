@@ -75,7 +75,7 @@ class AiTaskCompensationIntegrationTest {
         InternalTokenIssuer issuer = new InternalTokenIssuer(
                 KeyPairGenerator.getInstance("Ed25519").generateKeyPair().getPrivate(), "k1", 300);
         publisher = new AiTaskStreamPublisher(redis, issuer, new SimpleMeterRegistry());
-        service = new AiJobService(new AiJobRepository(jdbc), new AiJobProperties(true, 3, 60),
+        service = new AiJobService(new AiJobRepository(jdbc), new AiJobProperties(3, 60),
                 new SimpleMeterRegistry(), new ObjectMapper(), event -> {
                     if (event instanceof AiJobQueuedEvent queued) {
                         publisher.onQueued(queued);

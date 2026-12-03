@@ -1,34 +1,40 @@
 <script setup lang="ts">
-import { MoreFilled } from '@element-plus/icons-vue'
-import { computed, nextTick, ref, watch } from 'vue'
+import {
+  ArrowUp, CircleCheck, CircleClose, Close, DataAnalysis, Document, EditPen,
+  Expand, Loading, Search, VideoPause, WarningFilled,
+} from '@element-plus/icons-vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import DocumentBodyReader from '../document/DocumentBodyReader.vue'
 import AgentPlanningCards from './AgentPlanningCards.vue'
-import PageHeader from '../../shared/PageHeader.vue'
-import EmptyState from '../../shared/EmptyState.vue'
 import AgentContextChips from './AgentContextChips.vue'
-import AgentRunTimeline from './AgentRunTimeline.vue'
 import AgentApprovalCard from './AgentApprovalCard.vue'
 import AgentMemoryDrawer from './AgentMemoryDrawer.vue'
 import ActivitySummaryBar from './ActivitySummaryBar.vue'
 import ActivityGroupList from './ActivityGroupList.vue'
-import RunStatusCard from './RunStatusCard.vue'
-import SemanticDiff from '../../shared/SemanticDiff.vue'
+import ToolWorkspaceHeader from '../../shared/ToolWorkspaceHeader.vue'
+import SessionRail, { type SessionRailItem } from '../../shared/SessionRail.vue'
+import { submitComposerOnEnter } from '../../shared/chat-composer-keyboard'
 import { markdown } from '../knowledge/knowledge-render'
+import AiModelSelector from '../ai/AiModelSelector.vue'
 import { parseAgentProse, agentQuestionLines } from './agent-prose'
+import { agentMemoryApi, type AgentMemory } from './agent-memory-api'
+import type { AgentActivity } from './agent-activity'
 import { useAgentWorkspace } from './use-agent-workspace'
 
 const {
-  projectId, currentUserId, mobileView, showInspector, runTone,
-  pendingApprovals, resolvedApprovals, sessions, summaries, sessionId, messages,
-  approvals, runDetail, activities, conversationBlocks, activeModel, contentPreview,
+  projectId, currentUserId, mobileView, showInspector,
+  pendingApprovals, resolvedApprovals, sessions, sessionId, messages,
+  runDetail, activities, conversationBlocks, activeModel, contentPreview,
   summaryOf, isCreator, relativeTime, runStatusLabel, evidenceTitle, evidenceDetail,
-  statusDot, members, skills, selectedSkillCode, question, busy, sending,
+  statusDot, members, skills, selectedSkillCode, question, busy, restoringSession, sending,
   activeRun, timeline, activeRunState, pageContext, hasPageContext,
   selectedTaskTitle, selectedMilestoneName, selectedDocumentName, selectedPlanTitle,
   sseDiagnostics, describeAgentSseDisconnect,
   newSession, renameSession, deleteSession, send, removeContext, clearContext, toggleStrictDocumentScope,
-  approve, reject, approvalBusy, continueRunHandler, retryActiveRun, cancelActiveRun,
-  pauseActiveRun, pauseBusy, pausePending, canPause, time,
+  approve, reject, approvalBusy, continueRunHandler, retryActiveRun,
+  pauseActiveRun, pauseBusy, pausePending, canPause,
+  draftMode, documents, focusedDocuments, toggleFocusedDocument, removeFocusedDocument,
+  modelConfigId, modelSelectionLocked, modelSelectionDisabledReason, autoCompressHint,
 } = useAgentWorkspace()
 const source = ref<{ documentId: string; chunkId: string } | null>(null)
 const showMemoryDrawer = ref(false)
@@ -36,8 +42,52 @@ const canManageMemory = computed(() => {
   const current = members.value.find((member) => member.userId === currentUserId.value)
   return current?.role === 'OWNER' || current?.role === 'ADMIN'
 })
+const projectMemories = ref<AgentMemory[]>([])
+const pendingMemoryCandidateCount = ref<number | null>(null)
+const memoryMetricsGeneration = ref(0)
+const memoryBadgeLabel = computed(() => {
+  if (memoryMetricsGeneration.value === 0) return '同步中'
+  const parts = [`${projectMemories.value.length} 条`]
+  if (canManageMemory.value && pendingMemoryCandidateCount.value !== null) {
+    parts.push(`${pendingMemoryCandidateCount.value} 待审`)
+  }
+  return parts.join(' · ')
+})
+let memoryMetricsRequest = 0
+async function refreshMemoryMetrics() {
+  const requestId = ++memoryMetricsRequest
+  const currentProjectId = projectId.value
+  if (!currentProjectId) return
+  try {
+    const result = await agentMemoryApi.listMemories(currentProjectId, true)
+    if (requestId !== memoryMetricsRequest) return
+    projectMemories.value = result.data
+  } catch {
+    if (requestId === memoryMetricsRequest) projectMemories.value = []
+  }
+  if (canManageMemory.value) {
+    try {
+      const result = await agentMemoryApi.listCandidates(currentProjectId, 'PENDING_REVIEW')
+      if (requestId === memoryMetricsRequest) pendingMemoryCandidateCount.value = result.data.length
+    } catch {
+      if (requestId === memoryMetricsRequest) pendingMemoryCandidateCount.value = null
+    }
+  } else {
+    pendingMemoryCandidateCount.value = null
+  }
+  if (requestId === memoryMetricsRequest) memoryMetricsGeneration.value += 1
+}
+watch([projectId, canManageMemory], () => { void refreshMemoryMetrics() }, { immediate: true })
+watch(showMemoryDrawer, (open, wasOpen) => {
+  if (wasOpen && !open) void refreshMemoryMetrics()
+})
+onBeforeUnmount(() => { memoryMetricsRequest += 1 })
 // 会话栏收起状态：视图层本地状态，不进入运行状态投影
 const showSessions = ref(true)
+const inspectorTab = ref<'context' | 'trace' | 'artifacts'>('context')
+const showSkillMenu = ref(false)
+const showDocumentMenu = ref(false)
+const composerTools = ref<HTMLDivElement | null>(null)
 function sourceIdentity(c: unknown): { documentId: string; chunkId: string } | null {
   if (!c || typeof c !== 'object') return null
   const value = c as Record<string, unknown>
@@ -66,9 +116,10 @@ const questionLinesById = computed<Record<string, string[]>>(() => {
 // 预览走与最终回答同一条 marked + DOMPurify 渲染管线：流式过程中 Markdown 即时成型，
 // 避免先闪出 #/表格/加粗源码再跳变为排好版的结果；渲染失败回退为纯文本插值
 const previewParsed = computed(() => parseAgentProse(contentPreview.value?.text ?? ''))
-const previewProse = computed(() => {
-  const parsed = previewParsed.value
-  return parsed.questions == null ? parsed.text : parsed.text + (parsed.text ? '\n\n' : '') + parsed.questions
+const previewProse = computed(() => previewParsed.value.text)
+const previewQuestions = computed(() => {
+  const questions = previewParsed.value.questions
+  return questions == null ? [] : questions.split('\n').map(line => line.trim()).filter(Boolean)
 })
 const previewHtml = computed(() => {
   if (!previewProse.value) return ''
@@ -79,25 +130,6 @@ const previewHtml = computed(() => {
   }
 })
 
-/**
- * 用量行：新策略（累计 token 只统计）下不展示"剩余额度/百分比"，只展示实际用量与估算来源；
- * 旧运行（累计上限非 null）保留 x/y 形式，但仍不推断百分比。
- * 父运行的步骤/工具只展示**自身**计数——不把全树消耗与父自身额度比较。
- */
-const tokenUsageLine = computed(() => {
-  const run = activeRun.value
-  if (!run) return ''
-  const estimated = (run as { tokenUsageEstimated?: boolean }).tokenUsageEstimated
-  const basis = estimated ? '（含估算）' : ''
-  const inputPart = run.maxInputTokens == null
-    ? `输入 ${run.inputTokensUsed}${basis}（累计只统计）`
-    : `输入 ${run.inputTokensUsed}/${run.maxInputTokens}${basis}`
-  const outputPart = run.maxOutputTokens == null
-    ? `输出 ${run.outputTokensUsed}${basis}（累计只统计）`
-    : `输出 ${run.outputTokensUsed}/${run.maxOutputTokens}${basis}`
-  const selfScope = run.contextPolicyVersion === 2 ? ' · 本运行自身执行额度（不含子运行）' : ''
-  return `Tokens ${inputPart} · ${outputPart}${selfScope} · Run ${runDetail.value?.run.id ?? run.id}`
-})
 /**
  * SSE 连接状态说明：区分「已连接 / 重连中 / 传输已重连（等待事件续接）/ 已恢复」。
  * "已恢复"只在持久事件或运行状态对齐后才显示——仅收到 HTTP 200 只算"传输已重连"，
@@ -121,10 +153,9 @@ const sseStatusLine = computed(() => {
 const livePhase = computed(() => {
   const run = activeRun.value
   if (!run || activeRunState.value?.terminal) return null
-  if (run.status === 'QUEUED') return '排队等待调度…'
-  if (run.status === 'WAITING_FOR_APPROVAL') return '等待人类审批…'
-  if (run.status === 'WAITING_FOR_USER_INPUT') return '等待你的补充输入…'
-  if (run.status === 'PAUSED') return '已暂停，等待继续…'
+  if (pausePending.value) return null
+  if (run.status === 'QUEUED' || run.status === 'WAITING_FOR_APPROVAL'
+    || run.status === 'WAITING_FOR_USER_INPUT' || run.status === 'PAUSED') return null
   const last = timeline.value.events.at(-1)
   if (!last) return '正在准备上下文…'
   if (last.type === 'TOOL_CALL_STARTED') {
@@ -142,6 +173,125 @@ const livePhase = computed(() => {
   return 'Agent 正在推进…'
 })
 const currentSessionTitle = computed(() => sessions.value.find((item) => item.id === sessionId.value)?.title ?? '')
+const workspaceTitle = computed(() => draftMode.value ? '新会话' : (currentSessionTitle.value || '协作 Agent'))
+const activeModelName = computed(() => activeModel.value?.model
+  ?? runDetail.value?.modelConfiguration?.model
+  ?? null)
+function assistantModelName(message: { runId: string | null; modelName?: string | null }): string | null {
+  if (message.modelName?.trim()) return message.modelName.trim()
+  return message.runId && message.runId === activeRun.value?.id ? activeModel.value?.model ?? null : null
+}
+// 等待澄清是对话的一部分，而不是执行过程里的一行技术记录：从主对话流直接展示问题。
+const waitingQuestion = computed(() => {
+  if (activeRun.value?.status !== 'WAITING_FOR_USER_INPUT') return null
+  const waiting = activities.value.find(activity => activity.kind === 'waiting')
+  return waiting?.detail?.trim() || null
+})
+const sessionRailItems = computed<SessionRailItem[]>(() =>
+  sessions.value.map((item) => {
+    const summary = summaryOf(item.id)
+    return {
+      id: item.id,
+      title: item.title,
+      updatedAt: summary?.latestActivityAt ?? item.updatedAt,
+      timeLabel: relativeTime(summary?.latestActivityAt ?? item.updatedAt),
+      statusTone: statusDot(summary?.latestRunStatus),
+      statusLabel: summary?.latestRunStatus ? runStatusLabel(summary.latestRunStatus) : null,
+      canManage: isCreator(item),
+    }
+  }),
+)
+const contextPercent = computed(() => {
+  const run = activeRun.value
+  if (!run?.contextWindowTokens || !run.contextTokensUsed) return 0
+  return Math.min(100, Math.round((run.contextTokensUsed / run.contextWindowTokens) * 100))
+})
+const injectedMemoryIds = computed<string[]>(() => {
+  const raw = activeRun.value?.injectedMemoryIdsJson
+  if (!raw) return []
+  try {
+    const parsed = JSON.parse(raw)
+    return Array.isArray(parsed) ? parsed.map(String) : []
+  } catch { return [] }
+})
+const memoryById = computed(() => new Map(projectMemories.value.map(memory => [memory.id, memory])))
+const injectedMemories = computed(() => injectedMemoryIds.value.flatMap(id => {
+  const memory = memoryById.value.get(id)
+  return memory ? [{
+    id: memory.id,
+    title: memory.title,
+    verificationState: memory.verificationState === 'VERIFIED' ? 'VERIFIED' : '未复核',
+  }] : []
+}))
+function traceIcon(activity: AgentActivity) {
+  if (activity.status === 'running') return Loading
+  if (activity.status === 'failed') return CircleClose
+  if (activity.status === 'waiting') return WarningFilled
+  if (activity.kind === 'search') return Search
+  if (activity.kind === 'read') return Document
+  if (activity.kind === 'proposal' || activity.kind === 'approval') return EditPen
+  return CircleCheck
+}
+function traceStatusLabel(status: AgentActivity['status']) {
+  return status === 'running' ? '进行中'
+    : status === 'failed' ? '失败'
+      : status === 'waiting' ? '待确认' : '完成'
+}
+function traceDuration(durationMs: number | null | undefined) {
+  if (durationMs == null || !Number.isFinite(durationMs)) return '—'
+  return durationMs < 1000 ? `${Math.max(0, Math.round(durationMs))} ms`
+    : `${(durationMs / 1000).toFixed(durationMs < 10_000 ? 1 : 0)} s`
+}
+function traceSummary(activity: AgentActivity) {
+  if (activity.detail?.trim()) return activity.detail.trim().slice(0, 280)
+  const payload = activity.raw.at(-1)?.payload as Record<string, unknown> | undefined
+  const summary = [payload?.summary, payload?.resultSummary, payload?.message, payload?.error]
+    .find((value): value is string => typeof value === 'string' && value.trim().length > 0)
+  return summary?.trim().slice(0, 280) ?? '无其他摘要'
+}
+const skillName = computed(() => skills.value.find(item => item.code === selectedSkillCode.value)?.displayName ?? selectedSkillCode.value)
+const canSubmit = computed(() => Boolean(question.value.trim()) && !sending.value
+  && (activeRun.value?.status === 'WAITING_FOR_USER_INPUT' || Boolean(modelConfigId.value)))
+const hasRunningAgent = computed(() => Boolean(activeRun.value && ['QUEUED', 'RUNNING'].includes(activeRun.value.status)))
+const primaryActionIsPause = computed(() => canPause.value || hasRunningAgent.value)
+function primaryComposerAction() {
+  if (primaryActionIsPause.value) {
+    if (canPause.value) void pauseActiveRun()
+    return
+  }
+  if (activeRun.value?.status === 'WAITING_FOR_USER_INPUT') continueRunHandler()
+  else void send()
+}
+function onComposerKeydown(event: KeyboardEvent) {
+  submitComposerOnEnter(event, () => {
+    if (!primaryActionIsPause.value) primaryComposerAction()
+  })
+}
+function closeComposerMenus(event: PointerEvent) {
+  if (!showSkillMenu.value && !showDocumentMenu.value) return
+  if (event.target instanceof Node && composerTools.value?.contains(event.target)) return
+  showSkillMenu.value = false
+  showDocumentMenu.value = false
+}
+function chooseSkill(code: string) {
+  selectedSkillCode.value = code || null
+  showSkillMenu.value = false
+}
+function chooseDocument(id: string, filename: string) {
+  const doc = documents.value.find(item => item.id === id)
+  if (doc) toggleFocusedDocument(doc)
+  else focusedDocuments.value.push({ id, filename })
+  showDocumentMenu.value = false
+}
+function selectSession(id: string) {
+  draftMode.value = false
+  sessionId.value = id
+  mobileView.value = 'chat'
+}
+function createSession() {
+  newSession()
+  mobileView.value = 'chat'
+}
 
 /** 主区轻量状态行：只放摘要条覆盖不到、或审批入口在右栏可能被收起的状态；
  *  失败详情、重试与诊断仍以右栏为准，这里不重复技术信息 */
@@ -149,13 +299,14 @@ const mainStateLine = computed(() => {
   const run = activeRun.value
   if (!run) return null
   switch (run.status) {
-    case 'QUEUED': return '已排队，等待 Agent 处理'
-    case 'RUNNING': return activities.value.length ? null : '正在处理…'
+    case 'QUEUED': return null
+    // 运行中的状态已由暂停操作和执行过程表达，不再在主区重复提示。
+    case 'RUNNING': return null
     case 'FAILED_RETRYABLE':
     case 'FAILED':
     case 'BUDGET_EXCEEDED': return activeRunState.value?.title ?? null
     case 'CANCELED': return '本次运行已取消'
-    case 'WAITING_FOR_APPROVAL': return showInspector.value ? '提案等待批准，可在右侧审批' : '提案等待批准，打开「详情」处理'
+    case 'WAITING_FOR_APPROVAL': return null
     default: return null
   }
 })
@@ -213,75 +364,80 @@ watch(sessionId, () => {
 </script>
 
 <template>
-  <section class="workspace-page agent-page" v-loading="busy">
-    <PageHeader title="项目协作 Agent" eyebrow="AI 工作区">
-      <template #actions>
-        <el-button data-test="agent-memory-open" @click="showMemoryDrawer = true">项目记忆</el-button>
-        <el-tag v-if="activeRunState" :type="runTone" effect="light">{{ activeRunState.title }}</el-tag>
-        <el-button class="rail-toggle" data-test="agent-sessions-toggle" @click="showSessions = !showSessions">
-          {{ showSessions ? '收起会话' : '会话' }}
-        </el-button>
-        <el-button class="inspector-toggle" data-test="agent-inspector-toggle" @click="showInspector = !showInspector">
-          {{ showInspector ? '隐藏详情' : '详情' }}
-        </el-button>
-      </template>
-    </PageHeader>
+  <section class="workspace-page agent-page" @pointerdown.capture="closeComposerMenus">
+    <ToolWorkspaceHeader title="协作 Agent" subtitle="把问题转成可审批的项目行动" />
+    <p v-if="sseDiagnostics.category && !showInspector" class="sr-only" data-test="agent-sse-diagnostic">
+      断线诊断：{{ sseStatusLine }}
+    </p>
     <div class="mobile-switch">
       <el-segmented v-model="mobileView" :options="[{ label: '会话', value: 'sessions' }, { label: '对话', value: 'chat' }, { label: '详情', value: 'inspector' }]" />
     </div>
     <div class="agent-layout agent-workspace" :class="{ 'hide-inspector': !showInspector, 'hide-sessions': !showSessions }" :data-view="mobileView">
-      <aside v-if="showSessions" class="agent-rail agent-sessions" aria-label="会话历史" :data-view="mobileView">
-            <el-button type="primary" plain class="new-session" @click="newSession">新建会话</el-button>
-            <div v-for="item in sessions" :key="item.id" class="session-row" :class="{ active: item.id === sessionId }">
-              <button class="session" :class="{ active: item.id === sessionId }" :title="item.title" @click="sessionId = item.id; mobileView = 'chat'">
-                <span class="session-title">{{ item.title }}</span>
-                <span class="session-meta">
-                  <i class="dot" :class="statusDot(summaryOf(item.id)?.latestRunStatus)" />
-                  <span v-if="summaryOf(item.id)?.latestRunStatus">{{ runStatusLabel(summaryOf(item.id)?.latestRunStatus ?? '') }}</span>
-                  <span>{{ relativeTime(summaryOf(item.id)?.latestActivityAt ?? item.updatedAt) }}</span>
-                </span>
-              </button>
-              <el-dropdown v-if="isCreator(item)" trigger="click" class="session-overflow" placement="bottom-end">
-                <button class="overflow-trigger" type="button" aria-label="会话更多操作" title="更多操作" @click.stop>
-                  <el-icon><MoreFilled /></el-icon>
-                </button>
-                <template #dropdown>
-                  <el-dropdown-menu>
-                    <el-dropdown-item data-test="rename-agent-session" @click="renameSession(item)">重命名</el-dropdown-item>
-                    <el-dropdown-item data-test="delete-agent-session" divided class="danger-item" @click="deleteSession(item)">删除</el-dropdown-item>
-                  </el-dropdown-menu>
-                </template>
-              </el-dropdown>
-            </div>
-            <EmptyState v-if="!sessions.length" compact title="还没有协作会话" description="创建第一个会话，开始与 Agent 协作">
-              <el-button type="primary" @click="newSession">创建会话</el-button>
-            </EmptyState>
-          </aside>
+      <SessionRail
+        v-if="showSessions"
+        class="agent-sessions"
+        :items="sessionRailItems"
+        :active-id="sessionId"
+        :data-view="mobileView"
+        :loading="busy"
+        loading-test-id="agent-session-loading"
+        :on-rename="renameSession"
+        :on-delete="deleteSession"
+        empty-title="还没有协作会话"
+        empty-description="从右侧任意意图开始，首条消息发送时才创建会话"
+        @select="selectSession"
+        @create="createSession"
+        @toggle="showSessions = false"
+      >
+        <template #footer>
+          <button class="memory-entry" type="button" @click="showMemoryDrawer = true">
+            <span>项目记忆</span>
+            <span class="badge">{{ memoryBadgeLabel }}</span>
+          </button>
+        </template>
+      </SessionRail>
           <main class="agent-main conversation" :data-view="mobileView">
             <div class="conversation-head">
-              <span v-if="currentSessionTitle" class="conversation-title">{{ currentSessionTitle }}</span>
+              <button v-if="!showSessions" class="icon-button subtle" type="button" title="展开会话" data-test="agent-sessions-toggle" @click="showSessions = true"><el-icon><Expand /></el-icon></button>
+              <span class="conversation-title">{{ workspaceTitle }}</span>
+              <span v-if="livePhase" class="live-phase-chip">{{ livePhase }}</span>
               <span v-if="ssePill" class="sse-pill" data-test="agent-sse-status">{{ ssePill }}</span>
-              <span v-if="activeModel" class="model-chip" :class="{ live: activeRun?.status === 'RUNNING' }" :title="activeModel.provider || activeModel.model">
-                <span class="model-dot" aria-hidden="true" />{{ activeModel.model }}
-              </span>
-              <span v-else-if="activeRun" class="model-chip">模型未读取</span>
-            </div>
-            <div v-if="mainStateLine" class="run-state-line" :class="mainStateTone" data-test="agent-main-state">
-              <i class="dot" :class="statusDot(activeRun?.status)" aria-hidden="true" />{{ mainStateLine }}
-              <el-button v-if="activeRun && activeRunState?.canRetry" size="small" text type="primary" class="state-retry" @click="retryActiveRun">重试</el-button>
+              <span class="head-spacer" />
+              <button class="icon-button subtle" type="button" :title="showInspector ? '收起检查器' : '运行检查器'" data-test="agent-inspector-toggle" @click="showInspector = !showInspector"><el-icon><DataAnalysis /></el-icon></button>
+              <div v-if="mainStateLine || (activeRun && (!activeRunState?.terminal || activeRun.stepsUsed > 0 || activeRun.toolCallsUsed > 0))" class="agent-run-status" aria-label="当前运行状态">
+                <div v-if="activeRun && (!activeRunState?.terminal || activeRun.stepsUsed > 0 || activeRun.toolCallsUsed > 0)" class="run-progress-line" data-test="agent-run-progress" aria-live="polite">
+                  <strong :class="{ 'sr-only': activeRun.status === 'RUNNING' && !pausePending }">
+                    运行 · {{ pausePending ? '正在暂停' : runStatusLabel(activeRun.status) }}
+                  </strong>
+                  <span class="run-progress-metric">第 {{ activeRun.stepsUsed }} 步 <small>/ 共 {{ activeRun.maxSteps }} 步</small></span>
+                  <span class="run-progress-metric">工具调用 {{ activeRun.toolCallsUsed }} 次</span>
+                  <span v-if="activeRun.compactionCount" class="run-progress-metric">上下文压缩 {{ activeRun.compactionCount }} 次</span>
+                </div>
+                <div v-if="mainStateLine" class="run-state-line" :class="mainStateTone" data-test="agent-main-state">
+                  <i class="dot" :class="statusDot(activeRun?.status)" aria-hidden="true" />{{ mainStateLine }}
+                  <el-button v-if="activeRun && activeRunState?.canRetry" size="small" text type="primary" class="state-retry" data-test="agent-retry" @click="retryActiveRun">重试</el-button>
+                </div>
+              </div>
             </div>
             <div class="messages-wrap">
               <div ref="messagesEl" class="messages" @scroll="onMessagesScroll">
-                <div v-if="!conversationBlocks.length" class="conversation-empty">
-                  <h3>从一个问题开始</h3>
-                  <p>我可以检查风险、整理进度，或生成下一步行动建议。</p>
-                  <div class="suggested-prompts">
-                    <el-button plain size="small" @click="question = '检查本周风险，并给出来源'">检查本周风险</el-button>
-                    <el-button plain size="small" @click="question = '整理项目进度'">整理项目进度</el-button>
-                    <el-button plain size="small" @click="question = '生成下一步行动建议'">生成下一步行动建议</el-button>
+                <div class="messages-content" data-test="agent-message-content">
+                <div v-if="(busy || restoringSession) && !conversationBlocks.length" class="conversation-loading-state" data-test="agent-restore-loading" role="status">
+                  <span class="loading-line wide" /><span class="loading-line medium" /><span class="loading-line short" />
+                  <span>正在恢复会话…</span>
+                </div>
+                <div v-else-if="!conversationBlocks.length" class="conversation-empty">
+                  <div class="welcome-mark">AI</div>
+                  <h3>{{ draftMode ? '开始一段新的协作' : '从一个问题开始' }}</h3>
+                  <p>无需先选场景。直接描述目标，Agent 会按需调用工具并自动进入人工审批。</p>
+                  <div class="intent-grid">
+                    <button type="button" @click="question = '/周报 生成本周项目周报，列出风险与下一步'"><strong>周报</strong><span>汇总进展、风险与计划</span></button>
+                    <button type="button" @click="question = '/纪要转任务 把会议纪要拆成可执行任务'"><strong>纪要转任务</strong><span>识别行动项与负责人</span></button>
+                    <button type="button" @click="question = '检查项目风险、阻塞和逾期事项，并给出证据'"><strong>风险检查</strong><span>定位阻塞与逾期信号</span></button>
+                    <button type="button" @click="question = '/迭代规划 根据当前目标生成下个迭代计划'"><strong>迭代规划</strong><span>生成可审批的规划草稿</span></button>
                   </div>
                 </div>
-                <template v-for="block in conversationBlocks" :key="block.kind === 'message' ? block.message.id : `activities-${activeRun?.id ?? 'none'}`">
+                <template v-for="block in conversationBlocks" :key="block.kind === 'message' ? block.message.id : `activities-${block.runId}`">
                 <article v-if="block.kind === 'message'" :class="['msg', block.message.role.toLowerCase()]">
                   <div v-if="block.message.role === 'ASSISTANT'" class="answer-body" v-html="answerHtmlById[block.message.id]" />
                   <div v-if="block.message.role === 'ASSISTANT' && (questionLinesById[block.message.id]?.length ?? 0) > 0" class="question-block" data-test="agent-question-block">
@@ -305,39 +461,69 @@ watch(sessionId, () => {
                     </ul>
                     <details class="tech-details"><summary>技术详情</summary><pre>{{ JSON.stringify(block.message.inferences, null, 2) }}</pre></details>
                   </details>
+                  <div v-if="block.message.role === 'ASSISTANT' && assistantModelName(block.message)" class="message-model" data-test="agent-message-model">
+                    {{ assistantModelName(block.message) }}
+                  </div>
                 </article>
                 <div v-else class="activity-group" aria-label="执行过程">
-                  <ActivitySummaryBar :items="block.items" :run-status="activeRun?.status ?? null" />
-                  <details class="activity-detail-toggle">
+                  <details
+                    class="activity-detail-toggle"
+                    :open="block.active"
+                    :data-run-id="block.runId"
+                    data-test="agent-activity-details"
+                  >
                     <summary>
-                      <span class="detail-toggle-label">执行详情</span>
-                      <span class="activity-meta">{{ block.items.length }} 项事件</span>
+                      <span class="detail-toggle-label">执行过程</span>
+                      <span class="activity-step-count">{{ block.items.length }} 步</span>
+                      <ActivitySummaryBar :items="block.items" :run-status="block.active ? activeRun?.status ?? null : null" />
+                      <span class="detail-toggle-caret" aria-hidden="true" />
                     </summary>
-                    <div class="group-items">
+                    <div class="execution-details">
                       <ActivityGroupList :items="block.items" />
                     </div>
                   </details>
                 </div>
                 </template>
-                <!-- 临时正文预览：当前请求的实时输出，与最终回答同一渲染管线（marked+DOMPurify）；
-                     最终回答落库后由持久消息收口，回答只出现一次 -->
-                <div v-if="previewProse" class="streaming-preview answer-body" data-test="agent-content-preview">
-                  <div v-if="previewHtml" class="preview-html" v-html="previewHtml" />
-                  <p v-else>{{ previewProse }}</p>
-                  <span v-if="!contentPreview?.finalized" class="preview-cursor" aria-hidden="true">▍</span>
-                  <span v-if="contentPreview?.truncated" class="preview-note">内容较长，已停止预览追加，后台仍在继续生成</span>
+                <!-- 临时正文预览：与持久 ASSISTANT 消息卡完全同构（白底、间距、Markdown 管线一致）；
+                     最终回答落库后由持久消息原子接管，回答只出现一次 -->
+                <article v-if="previewProse || previewQuestions.length" class="msg assistant streaming-preview" data-test="agent-content-preview">
+                  <div class="answer-body">
+                    <div v-if="previewHtml" class="preview-html" v-html="previewHtml" />
+                    <p v-else-if="previewProse">{{ previewProse }}</p>
+                    <span v-if="previewProse && !contentPreview?.finalized" class="preview-cursor" aria-hidden="true">▍</span>
+                    <span v-if="contentPreview?.truncated" class="preview-note">内容较长，已停止预览追加，后台仍在继续生成</span>
+                  </div>
+                  <div v-if="previewQuestions.length" class="question-block" data-test="agent-preview-question-block">
+                    <p class="question-label">需要你的确认</p>
+                    <ol class="question-options">
+                      <li v-for="(line, i) in previewQuestions" :key="i">{{ line.replace(/^\d+[.、]\s*/, '') }}</li>
+                    </ol>
+                  </div>
+                  <div v-if="activeModel?.model" class="message-model" data-test="agent-stream-model">
+                    {{ activeModel.model }}
+                  </div>
+                </article>
+                <section v-if="waitingQuestion" class="msg assistant agent-waiting-question" data-test="agent-waiting-question" role="status">
+                  <p class="waiting-question-label">需要你确认</p>
+                  <p class="waiting-question-text">{{ waitingQuestion }}</p>
+                </section>
+                <section v-if="pendingApprovals.length" class="inline-approvals" aria-label="待审批提案">
+                  <header>
+                    <strong>等待你确认</strong>
+                    <span>{{ pendingApprovals.length }} 个写操作尚未落库</span>
+                  </header>
+                  <AgentApprovalCard v-for="item in pendingApprovals" :key="item.id" :approval="item" :members="members" :busy-action="approvalBusy?.id === item.id ? approvalBusy.action : null" @approve="approve" @reject="reject" />
+                </section>
+                <section v-if="resolvedApprovals.length" class="inline-approvals resolved" aria-label="已处理审批">
+                  <header>
+                    <strong>已处理提案</strong>
+                    <span>{{ resolvedApprovals.length }} 个结果已归档</span>
+                  </header>
+                  <AgentApprovalCard v-for="item in resolvedApprovals" :key="item.id" :approval="item" :members="members" :busy-action="approvalBusy?.id === item.id ? approvalBusy.action : null" @approve="approve" @reject="reject" />
+                </section>
                 </div>
               </div>
               <button v-if="hasNewContent" class="new-content-pill" type="button" @click="scrollToBottom(true)">查看新内容 ↓</button>
-            </div>
-            <div v-if="activeRun?.status === 'WAITING_FOR_USER_INPUT'" class="waiting-for-input">
-              <el-alert title="Agent 需要你的输入" type="info" :closable="false" show-icon />
-            </div>
-            <div v-if="pausePending" class="waiting-for-input" data-test="agent-pausing-banner">
-              <el-alert title="正在暂停，当前步骤完成后保留进度" type="warning" :closable="false" show-icon />
-            </div>
-            <div v-else-if="activeRun?.status === 'PAUSED'" class="waiting-for-input" data-test="agent-paused-banner">
-              <el-alert title="已暂停，进度已保留。输入“继续”，接着完成当前任务" type="warning" :closable="false" show-icon />
             </div>
             <div class="composer">
               <AgentContextChips
@@ -351,87 +537,170 @@ watch(sessionId, () => {
                 @clear="clearContext"
                 @toggle-strict-document-scope="toggleStrictDocumentScope"
               />
-              <fieldset v-if="skills.length" class="capability">
-                <legend>Agent 场景</legend>
-                <div class="capability-options">
-                  <el-button
-                    size="small"
-                    :type="selectedSkillCode === null ? 'primary' : 'default'"
-                    :aria-pressed="selectedSkillCode === null"
-                    plain
-                    @click="selectedSkillCode = null"
-                  >自动识别（按页面）</el-button>
-                  <el-button
-                    v-for="skill in skills"
-                    :key="skill.code"
-                    size="small"
-                    :type="selectedSkillCode === skill.code ? 'primary' : 'default'"
-                    :aria-pressed="selectedSkillCode === skill.code"
-                    :title="skill.description"
-                    plain
-                    @click="selectedSkillCode = skill.code"
-                  >{{ skill.displayName }}</el-button>
+              <div v-if="focusedDocuments.length || selectedSkillCode" class="composer-chips">
+                <span v-for="document in focusedDocuments" :key="document.id" class="focus-chip">@ {{ document.filename }}<button type="button" aria-label="移除聚焦文档" @click="removeFocusedDocument(document.id)"><el-icon><Close /></el-icon></button></span>
+                <span v-if="selectedSkillCode" class="focus-chip skill">/ {{ skillName }}<button type="button" aria-label="移除技能" @click="selectedSkillCode = null"><el-icon><Close /></el-icon></button></span>
+              </div>
+              <div class="composer-card">
+                <textarea
+                  v-model="question"
+                  class="composer-textarea"
+                  maxlength="4000"
+                  :placeholder="activeRun?.status === 'WAITING_FOR_USER_INPUT' ? '输入你的回复…' : (activeRun?.status === 'PAUSED' ? '输入“继续”，接着完成当前任务' : '描述目标，或用 / 选择技能、@ 引用文档…')"
+                  @keydown="onComposerKeydown"
+                />
+                <div class="composer-toolbar">
+                  <div ref="composerTools" class="composer-tools">
+                    <div class="popover-anchor">
+                      <button class="tool-button" type="button" title="选择技能" @click="showSkillMenu = !showSkillMenu; showDocumentMenu = false">/</button>
+                      <div v-if="showSkillMenu" class="mini-popover skill-menu">
+                        <button type="button" @click="chooseSkill('')">通用对话</button>
+                        <button v-for="skill in skills" :key="skill.code" type="button" @click="chooseSkill(skill.code)">
+                          <strong>/{{ skill.displayName }}</strong><span>{{ skill.description }}</span>
+                        </button>
+                      </div>
+                    </div>
+                    <div class="popover-anchor">
+                      <button class="tool-button" type="button" title="引用项目文档" @click="showDocumentMenu = !showDocumentMenu; showSkillMenu = false">@</button>
+                      <div v-if="showDocumentMenu" class="mini-popover document-menu">
+                        <button v-for="document in documents" :key="document.id" type="button" @click="chooseDocument(document.id, document.displayName)">
+                          <strong>{{ document.displayName }}</strong><span>{{ document.chunkCount }} 块 · {{ document.originalFilename }}</span>
+                        </button>
+                        <p v-if="!documents.length">暂无已就绪文档</p>
+                      </div>
+                    </div>
+                    <span class="composer-hint">Enter 发送 · Shift+Enter 换行</span>
+                  </div>
+                  <div class="composer-send">
+                    <AiModelSelector
+                      v-model="modelConfigId"
+                      inline
+                      :prefer-stored-selection="draftMode"
+                      :disabled="modelSelectionLocked"
+                      :disabled-reason="modelSelectionDisabledReason"
+                      :context-tokens-used="autoCompressHint ? (activeRun?.contextTokensUsed ?? runDetail?.run.contextTokensUsed ?? 0) : 0"
+                      aria-label="选择协作 Agent 模型"
+                      placeholder="选择模型"
+                      data-test="agent-model-selector"
+                    />
+                    <button
+                      class="send-button"
+                      :class="{ 'pause-action': primaryActionIsPause }"
+                      type="button"
+                      :data-test="primaryActionIsPause ? 'agent-pause' : 'agent-send'"
+                      :aria-label="primaryActionIsPause ? '暂停 Agent' : '发送'"
+                      :disabled="primaryActionIsPause ? (pauseBusy || pausePending) : !canSubmit"
+                      :title="primaryActionIsPause ? (pausePending ? '正在暂停' : '暂停 Agent') : '发送'"
+                      @click="primaryComposerAction"
+                    >
+                      <span v-if="sending || pauseBusy" class="spinner" />
+                      <span v-else-if="primaryActionIsPause"><el-icon><VideoPause /></el-icon></span>
+                      <span v-else><el-icon><ArrowUp /></el-icon></span>
+                      <span class="sr-only">{{ primaryActionIsPause ? '暂停 Agent' : '发送' }}</span>
+                    </button>
+                  </div>
                 </div>
-                <p class="capability-hint">创建或修改任务需人工审批。</p>
-              </fieldset>
-            <el-input v-model="question" type="textarea" :rows="3" maxlength="4000" show-word-limit
-              :placeholder="activeRun?.status === 'WAITING_FOR_USER_INPUT' ? '请输入你的回复...' : (activeRun?.status === 'PAUSED' ? '输入“继续”，接着完成当前任务' : '例如：检查本周进度和高风险事项，并给出来源')"
-              @keydown.ctrl.enter.prevent="activeRun?.status === 'WAITING_FOR_USER_INPUT' ? continueRunHandler() : send()" />
-            <div class="composer-actions">
-              <el-button v-if="activeRun?.status === 'WAITING_FOR_USER_INPUT'"
-                type="primary" :loading="sending" :disabled="!question.trim()"
-                @click="continueRunHandler">
-                回复 Agent（Ctrl+Enter）
-              </el-button>
-              <el-button v-else type="primary" :loading="sending" :disabled="!question.trim()" @click="send">发送（Ctrl+Enter）</el-button>
-              <el-button v-if="canPause" data-test="agent-pause" plain :loading="pauseBusy" @click="pauseActiveRun">暂停</el-button>
-              <el-button v-if="activeRun && !activeRunState?.terminal && activeRun?.status !== 'WAITING_FOR_USER_INPUT'" type="danger" plain @click="cancelActiveRun">结束本次运行</el-button>
-            </div>
+              </div>
             </div>
           </main>
       <aside v-if="showInspector" class="agent-inspector" aria-label="运行详情" :data-view="mobileView">
-        <button class="inspector-close" type="button" aria-label="关闭详情" data-test="agent-inspector-close" @click="showInspector = false">×</button>
-        <div v-if="!activeRun" class="inspector-empty-state">
-          <h2>运行详情</h2>
-          <p>执行 Agent 后，这里会展示审批、规划和运行状态。</p>
+        <div class="inspector-head">
+          <strong>运行检查器</strong>
+          <button class="icon-button" type="button" aria-label="关闭详情" data-test="agent-inspector-close" @click="showInspector = false"><el-icon><Close /></el-icon></button>
         </div>
-        <section v-if="activeRun && pendingApprovals.length" class="inspector-block inspector-primary">
-          <h2>待审批（{{ pendingApprovals.length }}）</h2>
-          <AgentApprovalCard v-for="item in pendingApprovals" :key="item.id" :approval="item" :members="members" :busy-action="approvalBusy?.id === item.id ? approvalBusy.action : null" @approve="approve" @reject="reject" />
-        </section>
-        <RunStatusCard
-          v-if="activeRun"
-          :run="activeRun"
-          :state="activeRunState"
-          :model="activeModel?.model ?? null"
-          :sse-line="sseStatusLine"
-          :sse-paused="activeRun.status === 'PAUSED'"
-          :sending="sending"
-          :live-phase="livePhase"
-          @retry="retryActiveRun"
-        />
-        <section v-if="activeRun" class="inspector-block">
-          <h2>参考步骤与查询事实</h2>
-          <AgentRunTimeline :plan="timeline.plan" :status="activeRun?.status" :events="timeline.events" />
-        </section>
-        <section v-if="activeRun && resolvedApprovals.length" class="inspector-block">
-          <h2>已处理提案（{{ resolvedApprovals.length }}）</h2>
-          <AgentApprovalCard v-for="item in resolvedApprovals" :key="item.id" :approval="item" :members="members" :busy-action="approvalBusy?.id === item.id ? approvalBusy.action : null" @approve="approve" @reject="reject" />
-        </section>
-        <details v-if="activeRun" class="inspector-block tech-details inspector-diag">
-          <summary>诊断与资源</summary>
-          <p v-if="runDetail?.modelConfiguration" class="inspector-meta">{{ runDetail.modelConfiguration.provider }} · {{ runDetail.modelConfiguration.model }} · {{ runDetail.modelConfiguration.mode }}</p>
-          <p v-if="runDetail?.modelConfiguration" class="inspector-meta">单次输出上限 {{ runDetail.modelConfiguration.maxOutputTokens }} · {{ runDetail.modelConfiguration.budgetEnforced ? '请求已设置上限' : '提供商请求不支持该上限' }}</p>
-          <p v-if="runDetail?.recoveryCounters" class="inspector-meta">模型重试 {{ runDetail.recoveryCounters.MODEL_RETRY ?? 0 }} · 格式修复 {{ runDetail.recoveryCounters.FORMAT_REPAIR ?? 0 }} · 参数纠正 {{ runDetail.recoveryCounters.PARAMETER_CORRECTION ?? 0 }}</p>
-          <p class="inspector-meta">{{ tokenUsageLine }}</p>
-          <p class="inspector-meta">{{ timeline.connected ? '实时流已连接' : (activeRunState?.terminal ? '已关闭（终态）' : '未连接') }}</p>
-          <p v-if="sseDiagnostics.category" class="inspector-meta" data-test="agent-sse-diagnostic">
-            断线诊断：{{ sseStatusLine }}
-          </p>
-        </details>
+        <div v-if="!activeRun" class="inspector-empty-state">
+          <h2>暂无运行</h2>
+          <p>发送首条消息后，这里会展示上下文水位、干净轨迹与产物。</p>
+        </div>
+        <template v-else>
+          <nav class="inspector-tabs" aria-label="检查器分区">
+            <button type="button" :class="{ active: inspectorTab === 'context' }" @click="inspectorTab = 'context'">上下文</button>
+            <button type="button" :class="{ active: inspectorTab === 'trace' }" @click="inspectorTab = 'trace'">轨迹</button>
+            <button type="button" :class="{ active: inspectorTab === 'artifacts' }" @click="inspectorTab = 'artifacts'">产物</button>
+          </nav>
+          <section v-if="inspectorTab === 'context'" class="inspector-panel">
+            <div class="context-meter">
+              <div class="meter-head">
+                <span>上下文窗口</span>
+              <strong>{{ activeRun.contextTokensUsed ?? 0 }} / {{ activeRun.contextWindowTokens ?? '未知窗口' }}</strong>
+              </div>
+              <div class="meter-track"><i :style="{ width: `${contextPercent}%` }" /></div>
+              <div class="meter-foot">
+                <span>软压缩触发线 85%</span>
+                <span v-if="activeRun.compactionCount">已压缩 {{ activeRun.compactionCount }} 次</span>
+                <span v-else>{{ contextPercent >= 85 ? '已触发压缩' : '未触发压缩' }}</span>
+              </div>
+            </div>
+            <div class="kpi-grid">
+              <div><span>输入 Token</span><strong>{{ activeRun.inputTokensUsed ?? 0 }}</strong></div>
+              <div><span>输出 Token</span><strong>{{ activeRun.outputTokensUsed ?? 0 }}</strong></div>
+              <div><span>缓存命中</span><strong>{{ activeRun.cachedInputTokens ?? 0 }}</strong></div>
+              <div><span>模型</span><strong>{{ activeModelName ?? '—' }}</strong></div>
+            </div>
+            <div class="inspector-section">
+              <h3>L1 / L2 记忆</h3>
+              <div v-if="injectedMemories.length" class="memory-chip-list">
+                <button v-for="memory in injectedMemories" :key="memory.id" type="button" class="memory-chip" @click="showMemoryDrawer = true">
+                  <span>{{ memory.title }}</span><small>{{ memory.verificationState }}</small>
+                </button>
+              </div>
+              <p v-else class="muted">本轮未注入项目记忆</p>
+            </div>
+            <div class="inspector-section">
+              <h3>聚焦与技能</h3>
+              <p class="muted">{{ activeRun.activeSkillCode ? `Skill：${activeRun.activeSkillCode}` : '通用对话 · 按需加载 Skill' }}</p>
+              <p class="muted">{{ focusedDocuments.length ? focusedDocuments.map(document => document.filename).join('、') : '全项目智能检索' }}</p>
+            </div>
+          </section>
+          <section v-else-if="inspectorTab === 'trace'" class="inspector-panel">
+            <div class="trace-overview">
+              <strong>{{ runStatusLabel(activeRun.status) }}</strong>
+              <span>{{ activities.length }} 个节点</span>
+            </div>
+            <div v-if="activeRunState?.severity === 'error'" class="trace-run-error" role="alert">
+              <el-icon><WarningFilled /></el-icon>
+              <div><strong>{{ activeRunState.title }}</strong>
+                <el-button v-if="activeRunState.canRetry" size="small" text type="primary" @click="retryActiveRun">重试</el-button>
+              </div>
+            </div>
+            <div v-if="sseDiagnostics.category" class="trace-sse-card" role="status" data-test="agent-sse-diagnostic">
+              <el-icon><WarningFilled /></el-icon>
+              <div>
+                <strong>{{ describeAgentSseDisconnect(sseDiagnostics.category) }}</strong>
+                <p>连接状态：{{ sseDiagnostics.state }} · 最后事件序号：{{ sseDiagnostics.lastSequence }}</p>
+                <p>{{ sseStatusLine }}</p>
+              </div>
+            </div>
+            <ol v-if="activities.length" class="trace-list" data-test="agent-trace-timeline">
+              <li v-for="activity in activities" :key="activity.key" :class="`status-${activity.status}`">
+                <span class="trace-node"><el-icon><component :is="traceIcon(activity)" /></el-icon></span>
+                <details class="trace-step">
+                  <summary>
+                    <strong>{{ activity.title }}</strong>
+                    <span class="trace-status">{{ traceStatusLabel(activity.status) }}</span>
+                    <span class="trace-duration">{{ traceDuration(activity.durationMs) }}</span>
+                  </summary>
+                  <p>{{ traceSummary(activity) }}</p>
+                </details>
+              </li>
+            </ol>
+            <p v-else class="muted">尚无运行步骤</p>
+          </section>
+          <section v-else class="inspector-panel">
+            <div class="inspector-section">
+              <h3>待审批（{{ pendingApprovals.length }}）</h3>
+              <AgentApprovalCard v-for="item in pendingApprovals" :key="item.id" :approval="item" :members="members" :busy-action="approvalBusy?.id === item.id ? approvalBusy.action : null" @approve="approve" @reject="reject" />
+              <p v-if="!pendingApprovals.length" class="muted">暂无待审批提案</p>
+            </div>
+            <div class="inspector-section">
+              <h3>已处理提案（{{ resolvedApprovals.length }}）</h3>
+              <AgentApprovalCard v-for="item in resolvedApprovals" :key="item.id" :approval="item" :members="members" :busy-action="approvalBusy?.id === item.id ? approvalBusy.action : null" @approve="approve" @reject="reject" />
+            </div>
+            <AgentPlanningCards :project-id="projectId" :session-id="sessionId" :run-version="runDetail?.lastEventSequence" />
+          </section>
+        </template>
       </aside>
     </div>
-    <AgentPlanningCards :project-id="projectId" :session-id="sessionId" :run-version="runDetail?.lastEventSequence" />
     <AgentMemoryDrawer
       v-model="showMemoryDrawer"
       :project-id="projectId"
@@ -451,10 +720,10 @@ watch(sessionId, () => {
 .agent-workspace.hide-sessions{grid-template-columns:minmax(0,1fr) 316px}
 .agent-workspace.hide-sessions.hide-inspector{grid-template-columns:minmax(0,1fr)}
 .agent-workspace.hide-inspector{grid-template-columns:228px minmax(0,1fr)}
-.agent-sessions,.agent-inspector{background:var(--color-surface);padding:14px 12px;display:flex;flex-direction:column;gap:6px;min-height:0;border:0;border-radius:0}
+.agent-inspector{background:var(--color-surface);padding:14px 12px;display:flex;flex-direction:column;gap:6px;min-height:0;border:0;border-radius:0}
 .agent-rail{border-right:1px solid var(--color-border)}
 .agent-inspector{border-left:1px solid var(--color-border);background:var(--color-surface-raised)}
-.agent-sessions{min-height:0;overflow-y:auto}
+.agent-sessions{min-height:0;overflow:hidden}
 .new-session{width:100%;margin-bottom:4px}
 .conversation-empty{display:grid;gap:8px;justify-items:center;text-align:center;padding:48px 20px}
 .conversation-empty h3{margin:0;font-size:16px}
@@ -483,28 +752,32 @@ watch(sessionId, () => {
 .agent-workspace .conversation{border:0;border-radius:0;background:var(--color-surface)}
 .agent-main{min-width:0;min-height:0;display:flex;flex-direction:column}
 .conversation-head{display:flex;align-items:center;justify-content:flex-end;gap:8px;min-height:24px}
-.model-chip{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--color-text-secondary);padding:2px 10px;border:1px solid var(--color-border);border-radius:999px;background:var(--color-surface-raised)}
-.model-dot{width:6px;height:6px;border-radius:50%;background:var(--color-text-muted)}
-.model-chip.live{color:var(--color-primary);border-color:var(--color-primary-soft);background:var(--color-primary-soft)}
-.model-chip.live .model-dot{background:var(--color-primary);animation:pulse 1.2s infinite}
 .messages-wrap{position:relative;display:grid;min-height:0;grid-template-rows:minmax(0,1fr)}
 .messages{min-height:0;overflow:auto}
 .conversation-title{font-size:13px;font-weight:600;color:var(--color-text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:32ch}
-.sse-pill{display:inline-flex;align-items:center;font-size:12px;color:var(--color-warning);padding:2px 10px;border:1px solid rgba(173,118,40,.35);border-radius:999px;background:var(--color-warning-soft)}
+.sse-pill{display:inline-flex;align-items:center;font-size:12px;color:var(--color-warning);padding:2px 10px;border:1px solid rgba(163, 83, 26,.35);border-radius:999px;background:var(--color-warning-soft)}
 .run-state-line{display:flex;align-items:center;gap:8px;font-size:13px;padding:6px 12px;border-radius:8px}
 .run-state-line.info{color:var(--color-text-secondary);background:var(--el-fill-color-lighter)}
 .run-state-line.warning{color:var(--color-warning);background:var(--color-warning-soft)}
-.run-state-line.error{color:var(--color-danger);background:var(--color-danger-soft)}
+.run-state-line.error{width:fit-content;max-width:100%;padding:5px 10px;border-color:var(--color-danger-border);border-radius:var(--radius-control);color:var(--color-danger);background:var(--color-danger-soft);font-size:12.5px;line-height:1.45}
+.run-progress-line{display:flex;min-height:44px;align-items:center;flex-wrap:wrap;gap:8px 14px;padding:8px 18px;border-bottom:1px solid var(--color-border);background:var(--color-surface-raised);color:var(--color-text-secondary);font-size:12.5px;line-height:1.45}
+.run-progress-line strong{color:var(--color-text);font-size:13px;font-weight:650}
+.run-progress-metric{display:inline-flex;align-items:baseline;gap:4px;padding:3px 9px;border:1px solid var(--color-border);border-radius:999px;background:var(--color-surface);font-variant-numeric:tabular-nums}
+.run-progress-metric small{color:var(--color-text-muted);font-size:11.5px}
 .state-retry{margin-left:auto}
 .new-content-pill{position:absolute;bottom:8px;left:50%;transform:translateX(-50%);border:1px solid var(--color-border);background:var(--color-surface);color:var(--color-text-secondary);font-size:12px;padding:4px 14px;border-radius:999px;cursor:pointer;box-shadow:var(--shadow-card);z-index:5}
 .new-content-pill:hover{color:var(--color-primary);border-color:var(--color-primary-soft)}
 /* 消息排版：助手回答为通栏阅读正文（稳定行宽），用户消息保持紧凑右对齐区分 */
 .msg{margin:16px 0}
+.msg.assistant{width:100%;padding:16px 20px;border:1px solid var(--color-border);border-radius:var(--radius-surface);background:var(--color-surface-raised);box-shadow:var(--shadow-card)}
 .msg.user{display:flex;justify-content:flex-end}
 .msg.user .user-text{max-width:78%;margin:0;padding:10px 14px;border-radius:14px 14px 4px 14px;background:var(--el-color-primary-light-9);white-space:pre-wrap;font-size:14px;line-height:1.65}
 .msg.user{scroll-margin-bottom:8px}
 /* 阅读正文：取消窄气泡约束，max-width 限行宽，标题分级还原层级 */
-.answer-body{max-width:76ch;font-size:15px;line-height:1.8;color:var(--color-text);overflow-wrap:break-word}
+.answer-body{max-width:92ch;font-size:15px;line-height:1.8;color:var(--color-text);overflow-wrap:break-word}
+.msg.assistant .answer-body{max-width:100%;margin:0}
+.message-model{display:flex;align-items:baseline;gap:8px;margin-top:12px;padding-top:8px;border-top:1px solid var(--color-border);color:var(--color-text-muted);font-size:11.5px;overflow-wrap:anywhere}
+.message-model::before{content:"模型";flex:none;color:var(--color-text-secondary)}
 .answer-body :deep(p){margin:12px 0}
 .answer-body :deep(h1){margin:26px 0 12px;font-size:21px;line-height:1.35;font-weight:650}
 .answer-body :deep(h2){margin:24px 0 10px;font-size:17.5px;line-height:1.4;font-weight:650;padding-bottom:5px;border-bottom:1px solid var(--color-border)}
@@ -526,7 +799,7 @@ watch(sessionId, () => {
 .answer-body :deep(th),.answer-body :deep(td){border:1px solid var(--color-border);padding:6px 12px;text-align:left;vertical-align:top}
 .answer-body :deep(th){background:var(--el-fill-color-lighter);font-weight:600;white-space:nowrap}
 .answer-body :deep(code){background:var(--el-fill-color-light);padding:1px 6px;border-radius:4px;font-size:13px}
-.answer-body :deep(pre){background:#0f172a;color:#e2e8f0;padding:14px;border-radius:8px;overflow-x:auto;font-size:13px;line-height:1.6}
+.answer-body :deep(pre){background:var(--color-text);color:var(--color-border);padding:14px;border-radius:8px;overflow-x:auto;font-size:13px;line-height:1.6}
 .answer-body :deep(pre code){background:transparent;padding:0;color:inherit}
 .answer-body :deep(blockquote){margin:12px 0;padding:8px 14px;background:var(--el-fill-color-lighter);color:var(--color-text-secondary);border-radius:8px}
 .answer-body :deep(blockquote p){margin:4px 0}
@@ -539,7 +812,6 @@ watch(sessionId, () => {
 .evidence-list li{font-size:13px;padding:8px 12px;border:1px solid var(--color-border);border-radius:8px;background:var(--color-surface)}
 .evidence-list li p{margin:4px 0 0;color:var(--color-text-secondary)}
 .empty{text-align:center;padding:80px;color:var(--el-text-color-secondary)}
-.waiting-for-input{margin:8px 0}
 .composer-actions{display:flex;gap:8px;flex-wrap:wrap}
 .agent-inspector{min-height:0;overflow-y:auto}
 .inspector-block{display:grid;gap:8px;padding-bottom:12px;margin-bottom:4px;border-bottom:1px solid var(--color-border)}
@@ -556,11 +828,11 @@ watch(sessionId, () => {
 .rail-toggle,.inspector-toggle{display:inline-flex}
 /* 关闭按钮只属于中等窗口的详情覆盖层：全尺寸/窄屏不显示 */
 .inspector-close{display:none}
-.dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:#d1d5db;margin-right:6px;flex:none}
-.dot.run{background:var(--color-primary);box-shadow:0 0 0 3px rgba(37,99,235,.15)}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--color-border-strong);margin-right:6px;flex:none}
+.dot.run{background:var(--color-primary);box-shadow:0 0 0 3px rgba(36, 87, 168,.15)}
 .dot.wait{background:var(--color-warning)}
 .dot.fail{background:var(--color-danger)}
-.dot.done{background:#16a34a}
+.dot.done{background:var(--color-success)}
 .session-title{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .session-meta{display:flex;gap:8px;font-size:12px;color:var(--el-text-color-secondary);align-items:center}
 /* 过程区：摘要条常显 + 执行详情默认折叠；活动行渲染在 ActivityGroupList 内 */
@@ -577,10 +849,14 @@ watch(sessionId, () => {
 .preview-html :deep(p:last-child){margin-bottom:0}
 .preview-cursor{display:inline-block;margin-left:2px;color:var(--color-primary);animation:pulse 1.2s infinite}
 .preview-note{font-size:12px;color:var(--color-text-muted);margin-top:4px}
+.agent-waiting-question{max-width:100%;margin:16px 0;padding:14px 20px;border:1px solid var(--color-border);border-radius:var(--radius-surface);background:var(--color-surface-raised);box-shadow:var(--shadow-card)}
+.waiting-question-label{margin:0 0 5px;color:var(--color-warning);font-size:12px;font-weight:650;letter-spacing:.02em}
+.waiting-question-text{margin:0;color:var(--color-text);font-size:14px;line-height:1.7;white-space:pre-wrap;overflow-wrap:anywhere}
 .activity-meta{display:flex;gap:8px;font-size:12px;color:var(--el-text-color-secondary);flex:none}
 .tech-details pre{background:var(--el-fill-color-lighter);border:1px solid var(--color-border);color:var(--color-text-secondary);padding:10px;border-radius:8px;overflow-x:auto;font-size:12px;margin:6px 0}
 .tech-details summary{cursor:pointer;font-size:12px;color:var(--color-text-muted)}
 @keyframes pulse{0%{opacity:1}50%{opacity:.35}100%{opacity:1}}
+@keyframes agent-loading{0%{background-position:100% 0}100%{background-position:-100% 0}}
 .mobile-switch{display:none}
 /* 中等桌面窗口：对话优先。会话栏并入可开合的详情抽屉逻辑——对话始终占满剩余宽度，
    详情作为右侧覆盖层（含可点击的关闭入口），不再出现 300px 窄列 + 400px 固定详情双层遮挡 */
@@ -589,7 +865,7 @@ watch(sessionId, () => {
   .agent-workspace.hide-sessions{grid-template-columns:minmax(0,1fr)}
   .agent-workspace.hide-inspector{grid-template-columns:220px minmax(0,1fr)}
   .agent-workspace.hide-sessions.hide-inspector{grid-template-columns:minmax(0,1fr)}
-  .agent-inspector{position:fixed;top:0;right:0;bottom:0;width:min(400px,92vw);z-index:60;background:var(--color-surface);border-left:1px solid var(--color-border);box-shadow:-12px 0 32px rgba(15,23,42,.12);padding:16px;overflow-y:auto;max-height:none}
+  .agent-inspector{position:fixed;top:0;right:0;bottom:0;width:min(400px,92vw);z-index:60;background:var(--color-surface);border-left:1px solid var(--color-border);box-shadow:-12px 0 32px rgba(28, 29, 26,.12);padding:16px;overflow-y:auto;max-height:none}
   .inspector-close{position:absolute;top:10px;right:12px;width:32px;height:32px;display:grid;place-items:center;font-size:20px;line-height:1;color:var(--color-text-secondary);cursor:pointer;border-radius:8px;background:var(--color-surface-raised);border:1px solid var(--color-border)}
   .inspector-close:hover{color:var(--color-text);background:var(--el-fill-color)}
   .agent-workspace.hide-inspector .agent-inspector{display:none}
@@ -604,5 +880,217 @@ watch(sessionId, () => {
   .conversation{padding:10px 14px 14px}
   .answer-body{max-width:100%;font-size:14px}
   .msg.user .user-text{max-width:88%}
+}
+
+/* Next-gen workspace overrides */
+.agent-page{width:100%;max-width:none;height:100dvh;min-height:0;margin:0;padding:16px;gap:12px;overflow:hidden;box-sizing:border-box;background:var(--color-page)}
+.agent-page{padding-inline:24px}
+.agent-page :deep(.tool-workspace-header){min-height:56px;padding-inline:16px;border:1px solid var(--color-border);border-radius:var(--radius-card);background:var(--color-surface)}
+.agent-page :deep(.tool-workspace-copy strong){font-size:18px}
+.agent-page :deep(.tool-workspace-copy small){font-size:14px}
+.icon-button{width:30px;height:30px;display:inline-grid;place-items:center;border:1px solid transparent;border-radius:8px;background:transparent;color:var(--color-text-secondary);cursor:pointer;font-size:16px;flex:none}
+.icon-button:hover{background:var(--el-fill-color-light);color:var(--color-text);border-color:var(--color-border)}
+.icon-button.subtle{width:26px;height:26px}
+.agent-workspace{height:auto;min-height:0;flex:1;grid-template-columns:240px minmax(0,1fr) 320px;border:1px solid var(--color-border);border-radius:var(--radius-card)}
+.agent-inspector{padding:12px 10px}
+.agent-sessions{overflow:hidden}
+.rail-head{display:flex;min-height:64px;align-items:center;justify-content:space-between;padding:10px 4px;font-size:13px}
+.new-session{display:flex;align-items:center;justify-content:center;gap:6px;width:100%;height:34px;border:1px solid var(--color-border);border-radius:9px;background:var(--color-surface-raised);color:var(--color-text);cursor:pointer;font-size:13px}
+.new-session:hover{border-color:var(--color-primary-soft);color:var(--color-primary)}
+.agent-session-skeleton{display:grid;gap:10px;padding:10px 8px}
+.agent-session-skeleton span,.conversation-loading-state .loading-line{display:block;height:14px;border-radius:999px;background:linear-gradient(90deg,var(--color-surface-raised),var(--color-border),var(--color-surface-raised));background-size:200% 100%;animation:agent-loading 1.4s ease-in-out infinite}
+.agent-session-skeleton span:nth-child(2){width:78%}.agent-session-skeleton span:nth-child(3){width:58%}
+.conversation-loading-state{display:grid;align-content:center;justify-items:start;gap:12px;width:min(100%,720px);min-height:100%;margin:0 auto;padding:28px;color:var(--color-text-muted);font-size:13px}
+.conversation-loading-state .loading-line{height:18px}.conversation-loading-state .loading-line.wide{width:88%}.conversation-loading-state .loading-line.medium{width:64%}.conversation-loading-state .loading-line.short{width:42%}
+.session-groups{flex:1;min-height:0;overflow-y:auto;padding:8px 0}
+.session-group-label{margin:8px 8px 4px;font-size:11px;letter-spacing:.04em;color:var(--color-text-muted)}
+.session-row{padding:2px}
+.session{height:auto;min-height:42px;padding:6px 8px;display:grid;gap:2px;white-space:normal}
+.session-title{font-size:13px}
+.session-meta{font-size:11px;gap:6px;flex-wrap:wrap}
+.memory-entry{display:flex;align-items:center;justify-content:space-between;margin-top:8px;padding:9px 10px;border:1px solid var(--color-border);border-radius:9px;background:var(--color-surface-raised);color:var(--color-text-secondary);font-size:12.5px;cursor:pointer}
+.memory-entry:hover{border-color:var(--color-primary-soft);color:var(--color-primary)}
+.badge{font-size:11px;color:var(--color-primary);background:var(--color-primary-soft);border-radius:999px;padding:2px 7px}
+.text-action{border:0;background:transparent;color:var(--color-primary);cursor:pointer;font-size:13px}
+.conversation{padding:0;display:flex;flex-direction:column;gap:0;background:var(--color-surface);height:100%;flex:1}
+.conversation-head{height:auto;min-height:48px;padding:8px 18px;border-bottom:1px solid var(--color-border);display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-start;gap:6px 8px}
+.head-spacer{flex:1}
+.messages-wrap{padding:0}
+.messages-wrap{flex:1;min-height:0}
+.messages{width:100%;max-width:none;margin:0;padding:18px 20px 24px;overflow:auto}
+.messages-content{width:min(100%,1040px);min-height:100%;margin:0 auto}
+.conversation-empty{min-height:100%;align-content:center;padding:40px 12px}
+.welcome-mark{width:42px;height:42px;border-radius:13px;display:grid;place-items:center;background:var(--color-primary);color:var(--color-surface-raised);font-size:13px;font-weight:700;letter-spacing:.06em}
+.conversation-empty h3{font-size:18px}
+.conversation-empty p{max-width:48ch;line-height:1.65}
+.intent-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;width:min(560px,100%);margin-top:10px}
+.intent-grid button{display:grid;gap:3px;text-align:left;padding:11px 13px;border:1px solid var(--color-border);border-radius:11px;background:var(--color-surface);cursor:pointer}
+.intent-grid button:hover{border-color:var(--color-primary-soft);box-shadow:var(--shadow-card)}
+.intent-grid strong{font-size:13px}
+.intent-grid span{font-size:11.5px;color:var(--color-text-secondary)}
+.msg.user .user-text{background:var(--color-primary-soft);border:1px solid rgba(36, 87, 168,.12)}
+.answer-body{max-width:100%}
+.inline-approvals{max-width:100%;margin:18px 0;padding:12px;border:1px solid var(--color-border);border-radius:var(--radius-surface);background:var(--color-surface);display:grid;gap:9px}
+.inline-approvals header{display:flex;align-items:baseline;justify-content:space-between;gap:10px}
+.inline-approvals header strong{font-size:13px;color:var(--color-text)}
+.inline-approvals header span{font-size:11.5px;color:var(--color-text-secondary)}
+.composer{position:relative;padding:8px 18px 16px;background:var(--color-surface);border-top:0}
+.composer-chips{max-width:780px;margin:0 auto 7px;display:flex;gap:6px;flex-wrap:wrap}
+.focus-chip{display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border:1px solid var(--color-primary-soft);border-radius:999px;background:var(--color-primary-soft);color:var(--color-primary);font-size:11.5px}
+.focus-chip.skill{color:var(--color-primary);border-color:rgba(36, 87, 168,.2);background:rgba(36, 87, 168,.08)}
+.focus-chip button{border:0;background:transparent;color:inherit;cursor:pointer;font-size:13px;line-height:1;padding:0}
+.composer-card{max-width:780px;margin:0 auto;border:1px solid var(--color-border);border-radius:16px;background:var(--color-surface-raised);box-shadow:0 8px 28px rgba(28, 29, 26,.06);overflow:visible}
+.composer-textarea{display:block;width:100%;height:84px;min-height:84px;max-height:84px;resize:none;border:0;outline:none;background:transparent;padding:13px 15px 4px;font:inherit;font-size:14px;line-height:1.55;color:var(--color-text)}
+.composer-textarea::placeholder{color:var(--color-text-muted)}
+.composer-toolbar{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:5px 8px 8px 10px}
+.composer-tools{display:flex;align-items:center;gap:4px;min-width:0}
+.tool-button{width:28px;height:28px;border:1px solid transparent;border-radius:8px;background:transparent;color:var(--color-text-secondary);font-weight:650;cursor:pointer}
+.tool-button:hover{background:var(--el-fill-color-light);border-color:var(--color-border);color:var(--color-primary)}
+.composer-hint{font-size:11px;color:var(--color-text-muted);margin-left:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.popover-anchor{position:relative}
+.mini-popover{position:absolute;bottom:36px;left:0;width:320px;max-height:320px;overflow:auto;padding:6px;border:1px solid var(--color-border);border-radius:12px;background:var(--color-surface);box-shadow:0 16px 40px rgba(28, 29, 26,.18);z-index:30}
+.mini-popover button{display:grid;gap:2px;width:100%;text-align:left;padding:8px 9px;border:0;border-radius:8px;background:transparent;color:var(--color-text);cursor:pointer}
+.mini-popover button:hover{background:var(--el-fill-color-light)}
+.mini-popover strong{font-size:12.5px}
+.mini-popover span,.mini-popover p{font-size:11.5px;color:var(--color-text-secondary);margin:0}
+.document-menu{width:360px}
+.composer-send{display:flex;min-width:0;align-items:center;gap:6px}
+.composer-send :deep(.ai-model-selector){max-width:220px}
+.send-button{width:34px;height:34px;border:0;border-radius:50%;display:grid;place-items:center;background:var(--color-primary);color:var(--color-surface-raised);font-size:17px;cursor:pointer}
+.send-button.pause-action{border:1px solid var(--color-primary-soft);background:var(--color-primary-soft);color:var(--color-primary)}
+.send-button.pause-action:hover{border-color:var(--color-primary);background:var(--color-primary);color:var(--color-surface-raised)}
+.send-button:disabled{opacity:.35;cursor:default}
+.spinner{width:13px;height:13px;border:2px solid rgba(255,255,255,.45);border-top-color:var(--color-surface-raised);border-radius:50%;animation:spin .8s linear infinite}
+.agent-inspector{padding:0;overflow:hidden}
+.inspector-head{height:48px;display:flex;align-items:center;justify-content:space-between;padding:0 12px;border-bottom:1px solid var(--color-border);font-size:13px}
+.inspector-tabs{display:grid;grid-template-columns:repeat(3,1fr);gap:3px;padding:8px 10px;border-bottom:1px solid var(--color-border)}
+.inspector-tabs button{border:0;border-radius:7px;background:transparent;padding:6px 4px;font-size:12px;color:var(--color-text-secondary);cursor:pointer}
+.inspector-tabs button.active{background:var(--color-primary-soft);color:var(--color-primary);font-weight:600}
+.inspector-panel{padding:12px;display:grid;align-content:start;gap:14px;overflow-y:auto;height:calc(100% - 96px)}
+.trace-overview{display:flex;align-items:center;justify-content:space-between;gap:8px;padding-bottom:8px;border-bottom:1px solid var(--color-border);font-size:12px;color:var(--color-text-secondary)}
+.trace-overview strong{color:var(--color-text);font-size:13px}
+.trace-list{display:grid;gap:6px;margin:0;padding:0;list-style:none}
+.trace-list>li{display:grid;grid-template-columns:22px minmax(0,1fr);gap:7px;align-items:start}
+.trace-node{display:inline-grid;width:20px;height:20px;place-items:center;border:1px solid var(--color-border);border-radius:50%;background:var(--color-surface-raised);color:var(--color-success);font-size:11px}
+.trace-list li.status-running .trace-node{border-color:var(--color-primary);background:var(--color-primary-soft);color:var(--color-primary)}
+.trace-list li.status-failed .trace-node{border-color:var(--color-danger-border);background:var(--color-danger-soft);color:var(--color-danger)}
+.trace-list li.status-waiting .trace-node{border-color:var(--color-warning);background:var(--color-warning-soft);color:var(--color-warning)}
+.trace-step{min-width:0;overflow:hidden;border:1px solid var(--color-border);border-radius:var(--radius-control);background:var(--color-surface-raised)}
+.trace-step>summary{display:flex;align-items:center;gap:8px;padding:7px 9px;cursor:pointer;list-style:none}
+.trace-step>summary::-webkit-details-marker{display:none}
+.trace-step>summary strong{flex:1;min-width:0;overflow-wrap:anywhere;font-size:12px;font-weight:600;color:var(--color-text)}
+.trace-status{flex:none;color:var(--color-text-muted);font-size:11px}
+.trace-list li.status-failed .trace-step{border-color:var(--color-danger-border);background:var(--color-danger-soft)}
+.trace-list li.status-failed .trace-status{color:var(--color-danger)}
+.context-meter{display:grid;gap:7px;padding:10px;border:1px solid var(--color-border);border-radius:10px;background:var(--color-surface-raised)}
+.meter-head,.meter-foot{display:flex;justify-content:space-between;gap:8px;font-size:11.5px;color:var(--color-text-secondary)}
+.meter-head strong{color:var(--color-text);font-size:12px}
+.meter-track{height:7px;border-radius:999px;background:var(--el-fill-color);overflow:hidden}
+.meter-track i{display:block;height:100%;border-radius:inherit;background:var(--color-primary);transition:width .3s ease}
+.kpi-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:7px}
+.kpi-grid>div{display:grid;gap:3px;padding:9px 10px;border:1px solid var(--color-border);border-radius:9px;background:var(--color-surface)}
+.kpi-grid span{font-size:11px;color:var(--color-text-secondary)}
+.kpi-grid strong{font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.inspector-section{display:grid;gap:7px}
+.inspector-section h3{margin:0;font-size:12px;color:var(--color-text-secondary);font-weight:600}
+.muted{margin:0;font-size:12px;color:var(--color-text-muted);line-height:1.55}
+.memory-chip-list{display:flex;gap:5px;flex-wrap:wrap}
+.memory-chip{border:1px solid var(--color-primary-soft);background:var(--color-primary-soft);color:var(--color-primary);border-radius:999px;padding:3px 8px;font-size:11px;cursor:pointer}
+.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+@keyframes spin{to{transform:rotate(360deg)}}
+@media(max-width:1100px){
+  .agent-workspace{grid-template-columns:220px minmax(0,1fr)}
+  .agent-workspace:not(.hide-inspector) .agent-inspector{position:fixed;top:64px;right:0;bottom:0;width:min(340px,92vw);z-index:60;border-left:1px solid var(--color-border);box-shadow:-14px 0 36px rgba(28, 29, 26,.16)}
+  .agent-workspace.hide-inspector{grid-template-columns:220px minmax(0,1fr)}
+}
+@media(max-width:760px){
+  .agent-page{height:calc(100dvh - 70px)}
+  .agent-workspace,.agent-workspace.hide-inspector,.agent-workspace.hide-sessions,.agent-workspace.hide-sessions.hide-inspector{grid-template-columns:1fr}
+  .composer-hint{display:none}
+  .messages-wrap{padding:0}
+  .messages{padding:14px 10px 18px}
+  .messages-content{max-width:none}
+  .composer{padding:6px 10px 10px}
+  .intent-grid{grid-template-columns:1fr}
+}
+
+/* Agent follows the shared warm paper and cobalt palette. */
+.agent-page { color: var(--color-text); background: var(--color-page); }
+.agent-page .agent-workspace {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-card);
+}
+.agent-page .agent-sessions { background: var(--color-surface-raised); border-right: 1px solid var(--color-border); }
+.agent-page .agent-inspector { background: var(--color-surface); border-left: 1px solid var(--color-border); }
+.agent-page .conversation-head { background: var(--color-surface); border-bottom: 1px solid var(--color-border); }
+.agent-run-status{display:flex;flex:1 0 100%;flex-wrap:wrap;align-items:center;gap:6px 10px;width:100%;min-width:0}
+.agent-run-status>.run-state-line.error{width:fit-content;max-width:100%;padding:6px 10px;border:1px solid var(--color-danger-border);border-radius:var(--radius-surface);background:var(--color-danger-soft)}
+.agent-page .run-progress-line{width:100%;min-height:30px;padding:2px 0;border:0;background:transparent;gap:6px 10px}
+.agent-page .run-progress-metric{padding:2px 8px}
+.agent-page .live-phase-chip { border-color: var(--color-primary-soft); border-radius: 999px; background: var(--color-primary-soft); color: var(--color-primary); }
+.agent-page .welcome-mark { border-radius: var(--radius-surface); background: var(--color-primary); color: var(--color-surface-raised); box-shadow: none; }
+.agent-page .intent-grid button { border-radius: var(--radius-control); background: var(--color-surface); }
+.agent-page .intent-grid button:hover { outline: 2px solid var(--color-primary); box-shadow: none; background: var(--color-surface-raised); }
+.agent-page .msg.user .user-text { border: 1px solid var(--color-border-strong); border-radius: var(--radius-surface); background: var(--color-primary-soft); color: var(--color-text); }
+.agent-page .inline-approvals { border: 1px solid var(--color-border); border-radius: var(--radius-surface); background: var(--color-surface); box-shadow: none; }
+.agent-page .inline-approvals.resolved { border-color: var(--color-border); background: var(--color-surface-raised); }
+.agent-page .inline-approvals header { align-items: center; }
+.agent-page .composer { width: 100%; padding: 12px 24px 16px; border-top: 1px solid var(--color-border); background: var(--color-surface); }
+.agent-page .composer-chips { width: min(100%, 1040px); max-width: 1040px; }
+.agent-page .composer-card { width: min(100%, 1040px); max-width: 1040px; min-height: 144px; border-radius: var(--radius-dialog); border-color: var(--color-border); background: var(--color-surface-raised); box-shadow: var(--shadow-raised); }
+.agent-page .composer-textarea { height: 112px; min-height: 112px; max-height: 240px; resize: vertical; padding: 14px 16px 6px; }
+.agent-page .composer-textarea:focus-visible { outline: none; box-shadow: none; }
+.agent-page .composer-toolbar { border-top: 1px solid var(--color-border); padding: 8px 12px; }
+.agent-page .composer-send :deep(.ai-model-selector.is-inline) { max-width: 220px; }
+.agent-page .focus-chip.skill { border-color: var(--color-primary-soft); background: var(--color-primary-soft); color: var(--color-primary); }
+.agent-page .agent-inspector { border-radius: 0; }
+.agent-page .inspector-head { background: var(--color-surface-raised); border-bottom-color: var(--color-border); }
+.agent-page .inspector-tabs { gap: 4px; padding: 8px 10px; border-bottom-color: var(--color-border); }
+.agent-page .inspector-tabs button { border-radius: var(--radius-control); }
+.agent-page .context-meter, .agent-page .kpi-grid>div { border-color: var(--color-border); border-radius: var(--radius-surface); background: var(--color-surface-raised); }
+.agent-page .meter-track { border-radius: 999px; background: var(--el-fill-color); }
+.agent-page .meter-track i { border-radius: inherit; background: var(--color-primary); }
+.agent-page .kpi-grid { gap: 8px; border: 0; background: transparent; }
+.agent-page .kpi-grid>div { border: 1px solid var(--color-border); }
+.agent-page .memory-chip { border-color: var(--color-primary-soft); border-radius: 999px; background: var(--color-primary-soft); }
+.agent-page .memory-chip small { border-left-color: var(--color-border-strong); }
+.agent-page .run-state-line { border: 1px solid var(--color-border); border-radius: var(--radius-control); }
+.agent-page .icon-button { border-radius: var(--radius-control); }
+.agent-page .icon-button:hover { border-color: var(--color-border); background: var(--color-surface-raised); }
+.agent-page .trace-run-error { display:flex; align-items:flex-start; gap:10px; margin:10px 0; padding:10px 12px; border:1px solid var(--color-danger-border); border-radius:var(--radius-surface); background:var(--color-danger-soft); color:var(--color-danger); font-size:13px; line-height:1.5; }
+.agent-page .trace-run-error>strong,.agent-page .trace-run-error strong { font-size:13px; font-weight:650; }
+.agent-page .run-state-line.error { border-color:var(--color-danger-border); border-radius:var(--radius-control); }
+.agent-page .trace-sse-card { border-color: var(--color-warning); background: var(--color-warning-soft); color: var(--color-warning); }
+.agent-page ::selection { background: var(--color-primary-soft); color: var(--color-text); }
+.agent-page :focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+.agent-page .messages,.agent-page .session-groups,.agent-page .inspector-panel,.agent-page .agent-inspector { scrollbar-width: thin; scrollbar-color: var(--color-border) transparent; }
+.agent-page .messages::-webkit-scrollbar,.agent-page .session-groups::-webkit-scrollbar,.agent-page .inspector-panel::-webkit-scrollbar,.agent-page .agent-inspector::-webkit-scrollbar { width: 6px; height: 6px; }
+.agent-page .messages::-webkit-scrollbar-thumb,.agent-page .session-groups::-webkit-scrollbar-thumb,.agent-page .inspector-panel::-webkit-scrollbar-thumb,.agent-page .agent-inspector::-webkit-scrollbar-thumb { border: 2px solid transparent; border-radius: 999px; background: var(--color-border-strong); background-clip: padding-box; }
+.agent-page .activity-group { margin: 12px 0; display: grid; gap: 0; }
+.agent-page .activity-detail-toggle { overflow: hidden; border: 1px solid var(--color-border); border-radius: var(--radius-surface); background: var(--color-surface-raised); }
+.agent-page .activity-detail-toggle>summary { display: flex; align-items: center; gap: 10px; padding: 9px 12px; cursor: pointer; list-style: none; color: var(--color-text-secondary); }
+.agent-page .activity-detail-toggle>summary::-webkit-details-marker { display: none; }
+.agent-page .activity-detail-toggle>summary:hover { background: var(--color-surface); }
+.agent-page .activity-detail-toggle>summary .detail-toggle-label { flex: none; color: var(--color-text); font-size: 12.5px; font-weight: 600; }
+.agent-page .activity-detail-toggle>summary .activity-step-count { flex: none; color: var(--color-text-muted); font-size: 11px; }
+.agent-page .activity-detail-toggle>summary .summary-bar { flex: 1; min-width: 0; gap: 7px; padding: 0; border: 0; border-radius: 0; background: transparent; transition: none; }
+.agent-page .activity-detail-toggle>summary .summary-inflight { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-page .detail-toggle-caret { width: 8px; height: 8px; margin-left: auto; border: solid var(--color-text-muted); border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); transition: transform 160ms ease; }
+.agent-page .activity-detail-toggle[open] .detail-toggle-caret { transform: rotate(225deg); }
+.agent-page .execution-details { display: grid; gap: 6px; padding: 6px 12px 12px; border-top: 1px solid var(--color-border); }
+.agent-page .streaming-preview { border: 1px solid var(--color-border); border-radius: var(--radius-surface); background: var(--color-surface-raised); box-shadow: var(--shadow-card); }
+.agent-page .streaming-preview .answer-body { max-width: 100%; margin: 0; }
+.agent-page .streaming-preview .message-model { margin-top: 12px; padding-top: 8px; }
+@media(max-width:760px) {
+  .agent-page { height: calc(100dvh - 70px); padding: 10px 12px; gap: 10px; }
+  .agent-page :deep(.tool-workspace-header) { min-height: 54px; padding-inline: 12px; }
+  .agent-page .conversation-head { padding-inline: 12px; }
+  .agent-page .agent-run-status { flex-basis: 100%; }
+  .agent-page .run-progress-line { gap: 6px 8px; }
+  .agent-page .agent-workspace { border-radius: var(--radius-control); }
+  .agent-page .composer { padding: 8px 10px 12px; }
+  .agent-page .composer-card,.agent-page .composer-chips { width: 100%; max-width: none; }
 }
 </style>

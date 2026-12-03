@@ -50,7 +50,6 @@ export function validate(values, { checkCertificate = true } = {}) {
   bad(isIP(values.PUBLIC_BIND_IP || '0.0.0.0') !== 4, 'PUBLIC_BIND_IP 必须是明确的 IPv4 地址')
   const port = Number(values.HTTPS_PORT || '443')
   bad(port !== 443, '生产 HTTPS_PORT 必须为 443；其他端口需要重新设计和验证代理信任边界')
-  bad(!['true', 'false', ''].includes(values.CHAT_ENABLED || ''), 'CHAT_ENABLED 必须是 true 或 false')
   bad(!['true', 'false', ''].includes(values.AGENT_ENABLED || ''), 'AGENT_ENABLED 必须是 true 或 false')
   bad(!['true', 'false', ''].includes(values.AGENT_RUNTIME_ALLOWED || ''), 'AGENT_RUNTIME_ALLOWED 必须是 true 或 false')
   bad(!['true', 'false', ''].includes(values.MQ_ENABLED || ''), 'MQ_ENABLED 必须是 true 或 false')

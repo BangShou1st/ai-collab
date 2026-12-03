@@ -4,6 +4,7 @@ import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { normalizeApiError, showApiError } from '../../api/api-result'
 import PageHeader from '../../shared/PageHeader.vue'
+import EmptyState from '../../shared/EmptyState.vue'
 import {
   documentStatusLabel,
   documentStatusType,
@@ -20,6 +21,7 @@ import {
 } from './document-upload'
 import type { ProjectDocument } from './types'
 import DocumentBodyReader from './DocumentBodyReader.vue'
+import SemanticNotice from './SemanticNotice.vue'
 import { documentFailureGuide } from './document-failure'
 
 const route = useRoute()
@@ -293,9 +295,8 @@ onUnmounted(() => {
 <template>
   <main class="workspace-page document-page">
     <PageHeader
-      eyebrow="项目知识资产"
       title="项目文档"
-      :context="project?.name"
+      description="管理项目文档、解析状态与检索索引。"
     >
       <template #actions>
         <el-button v-if="canManage" type="primary" @click="uploadVisible = true">
@@ -304,9 +305,19 @@ onUnmounted(() => {
       </template>
     </PageHeader>
 
-    <el-alert v-if="listLoadFailed" title="文档列表加载失败，请刷新" type="warning" :closable="false" show-icon />
+    <SemanticNotice
+      v-if="listLoadFailed"
+      tone="danger"
+      title="文档列表加载失败，请刷新"
+      description="请刷新页面重试；在状态恢复前，暂不提供重试处理。"
+    />
     <p v-if="retryFeedback" role="status" class="retry-feedback">{{ retryFeedback }}</p>
-    <el-alert v-if="projectReadOnly" title="当前项目只读，不能重试文档；请联系项目所有者确认项目状态。" type="info" :closable="false" />
+    <SemanticNotice
+      v-if="projectReadOnly"
+      tone="info"
+      title="当前项目只读"
+      description="只读项目不能重试或重新索引文档，请联系项目所有者确认项目状态。"
+    />
 
     <el-card v-loading="loading" class="document-list-card">
       <template #header>
@@ -324,15 +335,23 @@ onUnmounted(() => {
           </el-button>
         </div>
       </template>
-      <el-alert
+      <SemanticNotice
         v-if="reindexProgress && reindexProgress.total > 0"
+        tone="info"
         :title="`批量重建索引进度：${reindexProgress.completed}/${reindexProgress.total} 完成，${reindexProgress.failed} 失败`"
-        type="info"
-        show-icon
-        :closable="false"
         class="reindex-progress"
       />
-      <el-table :data="documents" empty-text="暂无项目文档" @row-click="openDetail">
+      <EmptyState
+        v-if="!loading && documents.length === 0"
+        compact
+        title="暂无项目文档"
+        description="上传 PDF、DOCX、Markdown 或 TXT 文档，解析后即可用于检索与问答。"
+      >
+        <el-button v-if="canManage" type="primary" size="small" @click="uploadVisible = true">
+          上传文档
+        </el-button>
+      </EmptyState>
+      <el-table v-else :data="documents" empty-text="" @row-click="openDetail">
         <el-table-column label="文档名称" min-width="220">
           <template #default="{ row }">
             <div class="document-name">
@@ -448,11 +467,10 @@ onUnmounted(() => {
             </small>
           </div>
         </div>
-        <el-alert
+        <SemanticNotice
           v-if="uploadValidationMessage"
+          tone="warning"
           :title="uploadValidationMessage"
-          type="warning"
-          :closable="false"
         />
         <div class="actions">
           <el-button @click="uploadVisible = false">取消</el-button>
@@ -470,7 +488,12 @@ onUnmounted(() => {
 
     <el-drawer v-model="drawerVisible" title="文档详情" size="min(520px, 100vw)">
       <template v-if="selected">
-        <el-alert v-if="listLoadFailed" title="文档列表加载失败，请刷新" type="warning" :closable="false" show-icon />
+        <SemanticNotice
+          v-if="listLoadFailed"
+          tone="danger"
+          title="文档列表加载失败，请刷新"
+          description="请刷新页面重试；以下详情可能已过时。"
+        />
         <section v-if="selected.status === 'FAILED'" class="document-failure-guide" aria-label="失败处理建议">
           <h3>{{ documentFailureGuide(selected.errorMessage).title }}</h3>
           <p>{{ documentFailureGuide(selected.errorMessage).next }}</p>
@@ -536,9 +559,31 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
+.document-page > .semantic-notice + .semantic-notice { margin-top: 8px; }
+.document-page > .semantic-notice { margin-bottom: 12px; }
+.reindex-progress { margin-bottom: 12px; }
+.document-card-header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.document-card-header > span { margin-right: auto; font-weight: 600; }
+.upload-candidate-list { display: grid; gap: 8px; margin-bottom: 12px; }
+.upload-candidate {
+  display: grid;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-surface);
+  background: var(--color-surface);
+}
+.upload-candidate__heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; }
+.upload-candidate__heading span { min-width: 0; overflow-wrap: anywhere; }
+.upload-candidate__error { color: var(--color-danger); font-size: 12px; overflow-wrap: anywhere; }
 .document-failure-summary { color: var(--el-color-danger-dark-2); font: inherit; font-size: 12px; text-align: start; text-decoration: underline; text-underline-offset: 3px; background: transparent; border: 0; padding: 0; cursor: pointer; }
 .document-failure-guide { margin-block: 16px; overflow-wrap: anywhere; }
 .document-failure-guide h3 { margin-block: 0 8px; font-size: 16px; }
 .document-failure-guide p, .retry-feedback { line-height: 1.6; overflow-wrap: anywhere; }
 .document-detail dd { min-width: 0; overflow-wrap: anywhere; }
+@media (max-width: 640px) {
+  .document-card-header > span { width: 100%; margin-right: 0; }
+  .document-detail { grid-template-columns: 1fr; gap: 4px 0; }
+  .document-detail dd { margin-bottom: 10px; }
+}
 </style>

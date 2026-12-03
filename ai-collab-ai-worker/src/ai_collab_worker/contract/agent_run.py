@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import uuid
 from enum import StrEnum
 from typing import Any, Final, Literal
 
@@ -42,6 +43,7 @@ ALLOWED_EVENT_TYPES: Final[frozenset[str]] = frozenset(
         "DELEGATION_FAILED",
         "WAITING_FOR_USER_INPUT",
         "RESULT_VERIFIED",
+        "CONTEXT_COMPACTED",
     }
 )
 
@@ -61,9 +63,10 @@ class RunOutcome(StrEnum):
 
 
 class SessionBudgetLevel(StrEnum):
-    """会话预算水位（§3.5）。``EXHAUSTED`` 时 worker 剥空工具列表。"""
+    """Java 会话预算水位；旧版本 ``SOFT`` / ``HARD`` 仍接受。"""
 
     OK = "OK"
+    FINALIZE = "FINALIZE"
     SOFT = "SOFT"
     HARD = "HARD"
     EXHAUSTED = "EXHAUSTED"
@@ -95,6 +98,7 @@ class PendingResumeKind(StrEnum):
     NONE = "NONE"
     APPROVAL = "APPROVAL"
     USER_INPUT = "USER_INPUT"
+    PAUSED_CONTINUATION = "PAUSED_CONTINUATION"
 
 
 class _ResponseWire(BaseModel):
@@ -155,8 +159,8 @@ class RunLimits(_ResponseWire):
     max_steps: int = Field(default=12, ge=0)
     max_tool_calls: int = Field(default=8, ge=0)
     max_children: int = Field(default=3, ge=0)
-    max_input_tokens: int = Field(default=50_000, ge=0)
-    max_output_tokens: int = Field(default=20_000, ge=0)
+    max_input_tokens: int | None = Field(default=None, ge=0)
+    max_output_tokens: int | None = Field(default=None, ge=0)
     steps_used: int = Field(default=0, ge=0)
     tool_calls_used: int = Field(default=0, ge=0)
     children_used: int = Field(default=0, ge=0)
@@ -166,6 +170,46 @@ class SessionBudget(_ResponseWire):
     """会话预算水位。"""
 
     level: SessionBudgetLevel = SessionBudgetLevel.OK
+
+
+class ContextBudget(_ResponseWire):
+    """Java ``AgentContextBudget`` 下发的 H/T/L 单次请求预算（V112）。"""
+
+    model_window_tokens: int = Field(default=0, ge=0)
+    hard_input_tokens: int = Field(default=50_000, ge=0)
+    soft_trigger_tokens: int = Field(default=42_500, ge=0)
+    compaction_target_tokens: int = Field(default=21_250, ge=0)
+    conservative_mode: bool = True
+    session_budget_level: SessionBudgetLevel = SessionBudgetLevel.OK
+    session_tokens_used: int = Field(default=0, ge=0)
+    session_token_cap: int | None = Field(default=None, ge=0)
+
+
+class MemoryIndexEntry(_ResponseWire):
+    """L1 项目记忆目录的一条精简投影（不含完整正文）。"""
+
+    id: str = Field(min_length=1, max_length=64)
+    type: str = Field(default="FACT", max_length=32)
+    verification_state: str = Field(default="UNVERIFIED", max_length=32)
+    title: str = Field(default="", max_length=240)
+    summary: str = Field(default="", max_length=2_000)
+    updated_at: str | None = Field(default=None, max_length=64)
+
+
+class FocusedDocument(_ResponseWire):
+    """本轮显式聚焦文档的元信息（不传全文）。"""
+
+    id: str = Field(min_length=1, max_length=64)
+    filename: str = Field(default="", max_length=512)
+    content_type: str = Field(default="", max_length=160)
+    chunk_count: int = Field(default=0, ge=0)
+
+
+class ActiveSkill(_ResponseWire):
+    """用户显式 ``/技能`` 触发的按需 Skill。"""
+
+    code: str = Field(min_length=1, max_length=64)
+    display_name: str = Field(default="", max_length=160)
 
 
 class PendingResume(_ResponseWire):
@@ -190,6 +234,8 @@ class AgentRunContext(_ResponseWire):
     session_id: str = Field(min_length=1, max_length=64)
     project_id: str = Field(min_length=1, max_length=64)
     user_id: str = Field(min_length=1, max_length=64)
+    #: 本次 run 生命周期锁定的模型配置；run_id 仍保留给 Java 反查与租约绑定。
+    model_config_id: uuid.UUID | None = None
     goal: str = Field(default="", max_length=8_000)
     scenario: ScenarioSpec = Field(default_factory=lambda: ScenarioSpec(key="project_research"))
     messages: tuple[ContextMessage, ...] = ()
@@ -199,6 +245,11 @@ class AgentRunContext(_ResponseWire):
     mcp_tools: tuple[ToolDefinition, ...] = ()
     limits: RunLimits = Field(default_factory=RunLimits)
     session_budget: SessionBudget = Field(default_factory=SessionBudget)
+    budget: ContextBudget = Field(default_factory=ContextBudget)
+    memory_index: tuple[MemoryIndexEntry, ...] = ()
+    compaction_summary: str | None = Field(default=None, max_length=64_000)
+    focused_documents: tuple[FocusedDocument, ...] = ()
+    active_skill: ActiveSkill | None = None
     pending_resume: PendingResume = Field(default_factory=PendingResume)
     event_seq_base: int = Field(default=0, ge=0)
     time_context: str = Field(default="", max_length=2_000)
@@ -210,7 +261,11 @@ class AgentRunContext(_ResponseWire):
 
     @property
     def is_budget_exhausted(self) -> bool:
-        return self.session_budget.level is SessionBudgetLevel.EXHAUSTED
+        level = self.budget.session_budget_level
+        legacy_not_ok = self.session_budget.level is not SessionBudgetLevel.OK
+        if level is SessionBudgetLevel.OK and legacy_not_ok:
+            level = self.session_budget.level
+        return level is SessionBudgetLevel.EXHAUSTED
 
 
 # ---- §3.6 工具调用 -----------------------------------------------------------
@@ -312,20 +367,6 @@ class FailRequest(_RequestWire):
     retryable: bool = False
 
 
-class CompleteTokenUsage(_RequestWire):
-    """``complete`` 的 tokens 小节。"""
-
-    input: int = Field(default=0, ge=0)
-    output: int = Field(default=0, ge=0)
-
-
-class CompleteModelInfo(_RequestWire):
-    """``complete`` 的 model 小节（provider/name 只含分类与模型名，不含任何凭据）。"""
-
-    provider: str = Field(default="", max_length=64)
-    name: str = Field(default="", max_length=256)
-
-
 class CitationWire(_RequestWire):
     """``complete.citations[]`` 的一条（P2 §6 引用身份；Java 落库后前端消费）。"""
 
@@ -351,8 +392,16 @@ class CompleteRequest(_RequestWire):
     final_message: str | None = Field(default=None, max_length=64_000)
     citations: tuple[CitationWire, ...] = ()
     steps_used: int = Field(default=0, ge=0)
-    tokens: CompleteTokenUsage = Field(default_factory=CompleteTokenUsage)
-    model: CompleteModelInfo = Field(default_factory=CompleteModelInfo)
+    tool_calls_used: int = Field(default=0, ge=0)
+    input_tokens: int = Field(default=0, ge=0)
+    output_tokens: int = Field(default=0, ge=0)
+    cached_tokens: int = Field(default=0, ge=0)
+    model_provider: str = Field(default="", max_length=64)
+    model_name: str = Field(default="", max_length=256)
+    context_tokens_used: int = Field(default=0, ge=0)
+    context_window_tokens: int = Field(default=0, ge=0)
+    compaction_count: int = Field(default=0, ge=0)
+    compaction_summary: str | None = Field(default=None, max_length=64_000)
     error: str | None = Field(default=None, max_length=256)
 
 
@@ -361,15 +410,17 @@ __all__ = [
     "DELTAS_MAX_BATCH",
     "EVENTS_MAX_BATCH",
     "TASK_TYPE_AGENT_RUN",
+    "ActiveSkill",
     "AgentClaimResponse",
     "AgentHeartbeatResponse",
     "AgentRunContext",
     "CitationWire",
-    "CompleteModelInfo",
     "CompleteRequest",
-    "CompleteTokenUsage",
+    "ContextBudget",
     "ContextMessage",
     "FailRequest",
+    "FocusedDocument",
+    "MemoryIndexEntry",
     "PendingResume",
     "PendingResumeKind",
     "RunDeltaItem",

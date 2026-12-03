@@ -18,6 +18,14 @@ const mocks = vi.hoisted(() => ({
   skills: vi.fn(),
 }))
 
+vi.mock('../ai/AiModelSelector.vue', () => ({
+  default: {
+    props: ['modelValue', 'disabled', 'disabledReason', 'contextTokensUsed', 'ariaLabel', 'placeholder'],
+    emits: ['update:modelValue'],
+    template: '<div data-test="agent-model-selector-stub" :data-disabled="String(disabled)" :data-model="modelValue ?? \'\'" />',
+  },
+}))
+
 vi.mock('vue-router', () => ({
   useRoute: () => (g.__testRoute as unknown) ?? { params: { projectId: 'project-1' }, query: {} },
   useRouter: () => ({ replace: vi.fn() }),
@@ -85,6 +93,9 @@ const runOf = (id: string, status: string, sessionId = 'session-1') => ({
 const evt = (sequence: number, type: AgentRunEvent['type'], payload: Record<string, unknown> = {}, runId = 'run-1'): AgentRunEvent => ({
   id: `e${sequence}`, projectId: 'project-1', runId, sequence, type, payload,
   createdAt: '2026-09-10T00:00:00Z',
+})
+const message = (id: string, role: 'USER' | 'ASSISTANT', runId: string, content: string, sessionId = 'session-1') => ({
+  id, role, runId, content, sessionId, citations: [], inferences: [], createdAt: '2026-09-10T00:00:00Z',
 })
 
 const stubs = {
@@ -169,6 +180,8 @@ describe('AgentView activity block identity', () => {
     await settle(6)
 
     const block = wrapper.get('[aria-label="执行过程"]')
+    expect((wrapper.get('[data-test="agent-activity-details"]').element as HTMLDetailsElement).open,
+      '运行中的执行过程默认展开').toBe(true)
     const toolRow = block.find('details.activity.done')
     expect(toolRow.exists(), '应存在已完成的工具活动行').toBe(true)
     const summary = toolRow.find('summary')
@@ -219,14 +232,19 @@ describe('AgentView activity block identity', () => {
         ? { run: runOf('run-1', 'RUNNING'), plan: null, lastEventSequence: 3, pendingApprovalId: null }
         : { run: runOf('run-2', 'RUNNING', 'session-2'), plan: null, lastEventSequence: 1, pendingApprovalId: null },
     )))
-    mocks.runEvents.mockImplementation((_pid: string, rid: string) => Promise.resolve(response(
-      rid === 'run-1'
-        ? [
+    mocks.messages.mockImplementation((_pid: string, sid: string) => Promise.resolve(response(
+      sid === 'session-1'
+        ? [message('u1', 'USER', 'run-1', '第一轮'), message('a1', 'ASSISTANT', 'run-1', '第一轮结果')]
+        : [message('u2', 'USER', 'run-2', '第二轮', 'session-2')],
+    )))
+    mocks.runEvents.mockImplementation((_pid: string, sid: string) => Promise.resolve(response(
+      sid === 'session-1'
+        ? { 'run-1': [
           evt(1, 'MODEL_STARTED', { model: 'acceptance-a' }),
           evt(2, 'TOOL_CALL_COMPLETED', { callId: 'c1', toolName: 'list_tasks', count: 12 }),
           evt(3, 'TOOL_CALL_COMPLETED', { callId: 'c2', toolName: 'list_milestones', count: 4 }),
-        ]
-        : [evt(1, 'TOOL_CALL_STARTED', { callId: 'c9', toolName: 'get_task' }, 'run-2')],
+        ] }
+        : { 'run-2': [evt(1, 'TOOL_CALL_STARTED', { callId: 'c9', toolName: 'get_task' }, 'run-2')] },
     )))
     mocks.run.mockResolvedValue(response({ run: runOf('run-1', 'RUNNING') }))
     installGrowingStream([evt(4, 'TOOL_CALL_STARTED', { callId: 'c3', toolName: 'get_task' }, 'run-2')])
@@ -250,6 +268,57 @@ describe('AgentView activity block identity', () => {
     expect(block.exists(), '新运行的活动块应正常渲染').toBe(true)
     expect(block.findAll('details.activity').some(r => (r.element as HTMLDetailsElement).open),
       '切换运行后不得沿用旧运行的展开状态').toBe(false)
+    wrapper.unmount()
+  })
+
+  it('renders a separate collapsed trace for each historical turn and opens the running turn', async () => {
+    mocks.messages.mockResolvedValue(response([
+      message('old-u', 'USER', 'run-old', '第一轮目标'),
+      message('old-a', 'ASSISTANT', 'run-old', '第一轮回答'),
+      message('new-u', 'USER', 'run-1', '当前目标'),
+    ]))
+    mocks.latestRun.mockResolvedValue(response({
+      run: runOf('run-1', 'RUNNING'), plan: null, lastEventSequence: 3, pendingApprovalId: null,
+    }))
+    mocks.runEvents.mockResolvedValue(response({
+      'run-old': [evt(1, 'TOOL_CALL_COMPLETED', { callId: 'old-call', toolName: 'list_tasks' }, 'run-old')],
+      'run-1': [
+        evt(1, 'MODEL_STARTED', { model: 'acceptance-a' }),
+        evt(2, 'TOOL_CALL_COMPLETED', { callId: 'live-call', toolName: 'get_task' }),
+      ],
+    }))
+    mocks.run.mockResolvedValue(response({ run: runOf('run-1', 'RUNNING') }))
+    installGrowingStream([evt(3, 'TOOL_CALL_STARTED', { callId: 'next-call', toolName: 'list_milestones' })])
+
+    const wrapper = mount(AgentView, { attachTo: document.body, global: { directives: { loading: () => undefined }, stubs } })
+    await settle(8)
+
+    const traces = wrapper.findAll('[data-test="agent-activity-details"]')
+    expect(traces).toHaveLength(2)
+    expect(traces[0]?.attributes('data-run-id')).toBe('run-old')
+    expect((traces[0]?.element as HTMLDetailsElement).open).toBe(false)
+    expect(traces[1]?.attributes('data-run-id')).toBe('run-1')
+    expect((traces[1]?.element as HTMLDetailsElement).open).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('collapses the execution process after a terminal result', async () => {
+    mocks.latestRun.mockResolvedValue(response({
+      run: runOf('run-1', 'SUCCEEDED'), plan: null, lastEventSequence: 2, pendingApprovalId: null,
+    }))
+    mocks.runEvents.mockResolvedValue(response([
+      evt(1, 'MODEL_STARTED', { model: 'acceptance-a' }),
+      evt(2, 'TOOL_CALL_COMPLETED', { callId: 'c1', toolName: 'list_tasks', count: 1 }),
+      evt(3, 'RUN_SUCCEEDED'),
+    ]))
+    mocks.run.mockResolvedValue(response({ run: runOf('run-1', 'SUCCEEDED') }))
+    installGrowingStream([evt(3, 'RUN_SUCCEEDED')])
+
+    const wrapper = mount(AgentView, { attachTo: document.body, global: { directives: { loading: () => undefined }, stubs } })
+    await settle(6)
+
+    const details = wrapper.get('[data-test="agent-activity-details"]').element as HTMLDetailsElement
+    expect(details.open, '终态结果应收起执行步骤').toBe(false)
     wrapper.unmount()
   })
 })

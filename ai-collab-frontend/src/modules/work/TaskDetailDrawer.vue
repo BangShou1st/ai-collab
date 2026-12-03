@@ -2,6 +2,7 @@
 import { useRoute } from 'vue-router'
 import { computed } from 'vue'
 import { formatDate, formatDateTime, taskPriorityLabel, taskStatusLabel } from '../../shared/display-labels'
+import EmptyState from '../../shared/EmptyState.vue'
 import type { Task, TaskComment } from './types'
 const route = useRoute()
 const projectId = computed(() => String(route.params.projectId ?? ''))
@@ -46,8 +47,11 @@ function dependencyName(dependencyId: string): string {
     size="min(560px, 100vw)"
     @update:model-value="$emit('update:visible', $event)"
   >
-    <p v-if="loading" role="status">正在加载任务详情…</p>
-    <el-alert v-else-if="error" :title="error" type="warning" :closable="false" show-icon role="alert" />
+    <p v-if="loading" class="drawer-loading" role="status">正在加载任务详情…</p>
+    <div v-else-if="error" class="inline-notice drawer-error" role="alert">
+      <span class="status-dot wait" />
+      <span>{{ error }}</span>
+    </div>
     <template v-else-if="selected">
       <div v-if="canManage" class="actions task-detail-actions">
         <el-button type="primary" :disabled="deletingTask" @click="$emit('editTask')">编辑任务</el-button>
@@ -104,6 +108,12 @@ function dependencyName(dependencyId: string): string {
 
       <section class="drawer-section">
         <h3>评论</h3>
+        <EmptyState
+          v-if="comments.length === 0"
+          compact
+          title="暂无评论"
+          description="留下第一条评论，记录判断或交接说明。"
+        />
         <div v-for="comment in comments" :key="comment.id" class="comment">
           <div class="comment-header">
             <strong>{{ comment.authorDisplayName }}</strong>
@@ -134,7 +144,6 @@ function dependencyName(dependencyId: string): string {
             </el-button>
           </div>
         </div>
-        <el-empty v-if="comments.length === 0" description="暂无评论" :image-size="64" />
         <el-form-item label="评论内容">
           <el-input
             :model-value="commentContent"
@@ -145,12 +154,9 @@ function dependencyName(dependencyId: string): string {
             @update:model-value="$emit('update:commentContent', $event)"
           />
         </el-form-item>
-        <el-alert
-          v-if="commentContent && commentValidationMessage"
-          :title="commentValidationMessage"
-          type="warning"
-          :closable="false"
-        />
+        <div v-if="commentContent && commentValidationMessage" class="form-message" role="alert">
+          {{ commentValidationMessage }}
+        </div>
         <el-button
           type="primary"
           :loading="addingComment"
@@ -163,3 +169,27 @@ function dependencyName(dependencyId: string): string {
     </template>
   </el-drawer>
 </template>
+
+<style scoped>
+.drawer-loading {
+  margin: 0;
+  color: var(--color-text-secondary);
+  font-size: 13px;
+}
+
+.drawer-error {
+  border-color: var(--color-danger-border);
+  background: var(--color-danger-soft);
+  color: var(--color-danger);
+}
+
+.form-message {
+  margin: 0 0 14px;
+  padding: 9px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  background: var(--color-surface-raised);
+  color: var(--color-text-secondary);
+  font-size: 13px;
+}
+</style>

@@ -27,13 +27,15 @@ const stubs = {
   ElButton: { props: ['disabled'], template: '<button :disabled="disabled"><slot /></button>' },
   ElDialog: { props: ['modelValue'], template: '<div v-if="modelValue"><slot /><slot name="footer" /></div>' },
   ElDrawer: { template: '<div><slot /></div>' },
-  ElAlert: { template: '<div><slot /></div>' },
   ElForm: { template: '<form><slot /></form>' },
   ElFormItem: { template: '<div><slot /></div>' },
   ElSelect: { props: ['modelValue'], emits: ['update:modelValue', 'change'],
     template: '<select :value="modelValue" @change="$emit(\'update:modelValue\', $event.target.value); $emit(\'change\', $event.target.value)"><slot /></select>' },
   ElOption: { props: ['value', 'label'], template: '<option :value="value">{{ label }}</option>' },
-  ElInput: true, ElCheckbox: true, ElTable: true, ElTableColumn: true, ElTag: true, ElEmpty: true,
+  ElInput: true, ElCheckbox: true, ElTable: true, ElTableColumn: true, ElTag: true,
+  ElDivider: true,
+  RouterLink: true,
+  EmptyState: { props: ['title'], template: '<div class="empty-state">{{ title }}</div>' },
 }
 
 beforeEach(() => {

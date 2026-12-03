@@ -14,8 +14,8 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Agent 2.0 的模型轮次路由器。
- * 根据调用者 userId + purpose 解析个人模型配置，projectId 仅为业务上下文。
+ * Java 管理面能力探针使用的模型轮次网关。生产 Agent Run 在 Java 控制面锁定显式 modelConfigId，
+ * Worker 按该 ID 租借凭据；本网关保留已绑定 Provider 快照的探针和历史兼容调用。
  */
 @Component
 public class RoutingModelTurnGateway implements ModelTurnGateway {

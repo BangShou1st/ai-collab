@@ -1,6 +1,7 @@
 # P4 协作 Agent 迁 Python LangGraph：Java 控制面 ↔ Python 推理面接口契约（FROZEN v1）
 
 > **状态**：FROZEN v1（2026-11-28 编制并冻结；常规设计取舍由实现方依据上位设计与代码事实决定并记录在 §9，需要用户裁决的事项单独暂停）
+> **实施补充（2026-12-03）**：仅新增 PAUSED_CONTINUATION 恢复载荷的现代码事实与边界说明（§3.5、§5.5）；原审批/澄清 wire 形状保持不变。
 > **日期**：2026-11-28
 > **上位设计**：[ai-service-split-and-redis-2026-11-25.md](ai-service-split-and-redis-2026-11-25.md) §6（Stream 派发）、§7（Agent 图 + 控制面）、§11（删除清单）、§13 P4、§14 用例 2–5、§15（E3/E4）、§16
 > **沿用契约**：[p1-ai-kernel-contract-2026-11-26.md](p1-ai-kernel-contract-2026-11-26.md)（令牌、scope、租借、用量、错误体、casCancel 备注）与 [p2-rag-contract-2026-11-27.md](p2-rag-contract-2026-11-27.md) §4.4（检索接口）、[p3-qa-contract-2026-11-28.md](p3-qa-contract-2026-11-28.md)（中继范本、qa 管线复用）
@@ -94,6 +95,7 @@
 
 - `complete` 对已终态 run 幂等（200 不变）；epoch 不符 409。
 - `stepsUsed/tokens` 用于回填 `agent_run.steps_used / input_tokens_used / output_tokens_used`（上限裁剪沿用 CHECK 约束）。
+- 最终 `citations[]` 可来自 Python 本地知识检索及成功的 Java 只读正文工具实际返回的引用身份（例如 `read_document_section`）；Worker 去重后保留最新 50 条，Java 仍按文档、chunk、content hash 与 snapshot 身份逐条复核，不能接受模型编造来源。
 
 ### 3.5 运行上下文
 
@@ -119,7 +121,7 @@ GET /internal/ai/agent/runs/{runId}/context
               "maxInputTokens": 50000, "maxOutputTokens": 20000,
               "stepsUsed": 0, "toolCallsUsed": 0, "childrenUsed": 0 },
   "sessionBudget": { "level": "OK|SOFT|HARD|EXHAUSTED" },
-  "pendingResume": { "kind": "NONE|APPROVAL|USER_INPUT",
+  "pendingResume": { "kind": "NONE|APPROVAL|USER_INPUT|PAUSED_CONTINUATION",
                      "proposalId": "uuid|null", "proposalStatus": "APPROVED|REJECTED|null",
                      "proposalResult": {...}|null, "userMessageId": "uuid|null", "userAnswer": "...|null" },
   "eventSeqBase": 12,
@@ -131,7 +133,7 @@ GET /internal/ai/agent/runs/{runId}/context
 - `messages` 由 Java 从会话消息表读取后下发（对齐 P3 history 快照口径：Python 过程中不读业务表）。多轮上限裁剪逻辑随上下文组装迁 Python（原 `AgentContextAssembler` 预算逻辑的等价移植，5 turn/字符预算类常量冻结进 worker）。
 - `visibleDocumentIds`：Java 计算（成员可见 + 现有可见性语义），**空集合 ≠ 全项目**（P2 §4.4 口径）；上限 5000，超过 Java 截断到 5000 并在 diagnostics 记录（Agent 工具语义与问答一致：超限走 DB 侧收窄后下发，不报错）。
 - `tools[].parametersSchema` 即现 `AgentToolRegistry.definitionsFor` 的 JSON Schema（模型已消费同源 schema，无新增翻译面）。
-- `pendingResume`：审批 resume 时由 approve 流程写入（提案状态与写执行结果摘要），用户输入 resume 时由消息提交流程写入；Python 用它构造 `Command(resume=...)`。
+- `pendingResume`：审批 resume 时由 approve 流程写入（提案状态与写执行结果摘要），等待澄清的回答由消息提交流程写入；Python 对这两种 interrupt 使用 `Command(resume=...)`。暂停运行收到同一目标内的窄范围补充续跑指令时，Java 持久化 USER 消息并写 `PAUSED_CONTINUATION`，Python 以带原消息 ID 的 `HumanMessage` 追加到 checkpoint；不改写 `working_state` 的原目标、约束或 `latestRequest`。
 - `timeContext`：沿用 Java `TimeContext.beijingTimeContext()` 生成随 context 下发（P3 同款决定：时间语义单点在 Java）。
 
 ### 3.6 工具调用
@@ -245,7 +247,7 @@ QUEUED → RUNNING(claim, epoch=claim_version, 租约 6min, 心跳 20s)
 ### 5.5 取消 / 暂停
 
 - 取消（对齐 P1 §10.2 casCancel 备注）：`QUEUED` → 直接 `CANCELED`；`RUNNING` → 仅置 `cancel_requested_at`（**保留租约与 epoch**），此后 tool-invocations/context 的新调用全拒（409/REJECTED），心跳响应 `cancelRequested=true` → Python 在下一个边界（节点完成/checkpoint）停止 → `complete(CANCELED)`；`WAITING_*` → `CANCELED`。`RUN_CANCELED` 事件 Java 侧记录。
-- 暂停：`RUNNING` → `pause_requested` 信号（复用 cancel 通道的并列字段 `pauseRequested`，不入状态机）；Python 停止并 `complete(PAUSED)` → `RUNNING→PAUSED`（状态机 ✓）+ checkpoint 保留。恢复：`PAUSED→QUEUED`（epoch+1）重派发，从 checkpoint 续跑。
+- 暂停：`RUNNING` → `pause_requested` 信号（复用 cancel 通道的并列字段 `pauseRequested`，不入状态机）；Python 停止并 `complete(PAUSED)` → `RUNNING→PAUSED`（状态机 ✓）+ checkpoint 保留。恢复：`PAUSED→QUEUED`（epoch+1）重派发，从 checkpoint 续跑。除了纯续跑表达，当前还接受明确限定为同一目标内补充/聚焦且以续跑收尾的窄句式（例如“重点补上 K8s 部分，继续吧”）；新项目、新任务、询问或更宽的新要求仍须澄清，不静默创建运行。
 - 取消与工具执行竞态：工具已在执行中（配额池内）→ 执行完成后照常落账本并返回，但 Python 已收到 cancelRequested 不会再发起下一轮；取消后新 invocation 一律拒绝。已建提案不受影响（解耦）。
 
 ### 5.6 子 Agent（文档调研）

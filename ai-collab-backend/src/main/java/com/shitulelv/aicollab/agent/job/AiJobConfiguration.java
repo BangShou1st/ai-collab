@@ -5,7 +5,6 @@ import org.redisson.api.RedissonClient;
 import org.redisson.config.Config;
 import org.redisson.config.SingleServerConfig;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.data.redis.autoconfigure.DataRedisProperties;
 import org.springframework.context.annotation.Bean;
@@ -30,8 +29,6 @@ public class AiJobConfiguration {
 
     @Bean(destroyMethod = "shutdown")
     @ConditionalOnMissingBean(RedissonClient.class)
-    @ConditionalOnExpression("${memory.job.enabled:false} || ${knowledge.index.jobs-enabled:false}"
-            + " || ${collaboration.recovery.enabled:false}")
     public RedissonClient aiTaskRedissonClient(DataRedisProperties redis) {
         return Redisson.create(redissonConfig(redis));
     }
