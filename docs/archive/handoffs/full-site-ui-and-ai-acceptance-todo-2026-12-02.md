@@ -113,5 +113,6 @@
 - [x] 后端 Windows PowerShell 全量 `mvnw verify`：1,951 tests、0 failures、0 errors、23 skipped，`BUILD SUCCESS`。首轮 Redis Testcontainer 瞬时端口冲突后，定向测试 13/13 与第二轮完整 verify 均通过。
 - [x] Worker：1,071 passed / 4 skipped；Ruff check、239 文件格式检查、strict mypy（106 个源文件）通过。前端：lint 0 errors / 46 warnings、typecheck 通过、92 个测试文件 / 622 tests 通过、build 成功。
 - [x] T8 Worker 日志 9 个文件中 `lease_forbidden` / `TypeError` 命中数均为 0；模型配置保持不变，V1–V113 历史迁移无修改。
-- [ ] 清理临时日志与明确的临时资产；检查凭据扫描、图片/视频归档边界、历史迁移改动和最终 staged diff。
-- [ ] 将已授权工作按 2–4 个 Conventional Commits 分组提交到 `dev` 并推送 `origin/dev`；不合并 `main`、不 force push。
+- [ ] 清理收尾：已移除 142 个 `target/**/*.log`、`PRODUCT.md`、Worker 临时启动器及 `.impeccable` 下文件；5 个历史非 UTF-8 日志和空目录壳的直接删除被自动审查按策略拒绝，均未暂存。凭据扫描命中 0、验收目录二进制文件 0、V1–V113 改动 0。
+- [x] 本地实现提交 `29e2ce87` 已创建在 `dev`；它包含当时已暂存的 381 个路径。为遵守不改写历史要求，未拆分该提交。
+- [ ] 创建文档收尾提交并推送 `origin/dev`；不合并 `main`、不 force push。

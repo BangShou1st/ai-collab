@@ -111,4 +111,4 @@
 - T8 UI 与 PostgreSQL 核对：新规划 `e5558ebd-9412-49a3-90aa-d0708099a5dd` 为 `READY v4`，无活动 attempt、未确认、确认记录 0；四个负责人建议已采纳，未分配 0。旧规划 `248d28ea-fdd7-4bbc-b97d-4bd4cd169d85` 仍是 `READY_WITH_ISSUES`。没有正式任务落库。
 - Worker T8 运行日志核对 9 个 `t8-worker*` 文件，`lease_forbidden` 与 `TypeError` 命中均为 0。T8 成功态截图外置路径为 `E:\project\_archive\ai-collab-archive\2026-12-02\full-site-and-ai-readiness\screenshots\t8-planning-ready.png`，SHA-256：`ADC4E4588CCDE22EB617A9D403D0F2ECEDA9EED67437DB624CD28D2FA8CE0C3D`。
 - README 12 张展示图均从本机页面经 BSK 重截，文件哈希见 [UI 路由清单](ui-routes.md)。第 09 张对应当前可访问的项目 MCP 集成页；应用没有对象存储 Connector 页面。`bsk` 验收会话已关闭，`docs/acceptance-evidence/**` 未新增二进制截图。
-- 本轮没有修改个人/共享模型配置、没有修改 V1–V113 历史迁移；Worker `*_API_KEY` 环境变量仅在测试子进程运行期间清除并随后恢复。临时日志清理、凭据与迁移检查、提交推送状态见最终交付记录。
+- 本轮没有修改个人/共享模型配置、没有修改 V1–V113 历史迁移；Worker `*_API_KEY` 环境变量仅在测试子进程运行期间清除并随后恢复。已移除 142 个 `target/**/*.log`、根目录 `PRODUCT.md`、Worker 临时启动器及 `.impeccable` 下全部文件。5 个历史日志为非 UTF-8 内容，自动审查拒绝了对这些日志及空目录壳的直接删除；它们均在忽略的 `target/` / `.impeccable/` 下，没有进入暂存区。
