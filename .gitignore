@@ -116,6 +116,7 @@ docs/development/*
 !docs/development/branch-policy.md
 !docs/development/feishu-oauth-troubleshooting.md
 !docs/development/model-network-proxy.md
+!docs/development/model-request-tuning.md
 docs/agent/
 
 # ===========================
