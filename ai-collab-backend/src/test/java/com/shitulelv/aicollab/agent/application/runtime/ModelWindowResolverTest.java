@@ -75,6 +75,20 @@ class ModelWindowResolverTest {
         assertThat(window.basis()).isEqualTo("UNKNOWN");
     }
 
+    @Test
+    void personalWindowOverridesGlobalProfileAndRemainsMarkedUnverified() {
+        var profiles = mock(ModelProfileService.class);
+        when(profiles.resolve(PROVIDER, BASE_URL, API_PATH, MODEL))
+                .thenReturn(Optional.of(profile(ModelProfileSource.ADMIN_VERIFIED, 128_000)));
+        var resolver = new ModelWindowResolver(profiles, AgentContextProperties.defaults());
+
+        var window = resolver.resolve(PROVIDER, BASE_URL, API_PATH, MODEL, 96_000);
+
+        assertThat(window.windowTokens()).isEqualTo(96_000);
+        assertThat(window.estimated()).isTrue();
+        assertThat(window.basis()).isEqualTo("PERSONAL_CONFIGURED");
+    }
+
     private static ModelProfile profile(ModelProfileSource source, int window) {
         boolean verified = source.verified();
         return new ModelProfile(UUID.randomUUID(), PROVIDER, BASE_URL, API_PATH, MODEL,

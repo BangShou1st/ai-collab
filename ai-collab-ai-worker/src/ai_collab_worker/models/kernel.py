@@ -18,7 +18,7 @@ import inspect
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Final
 
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
@@ -63,6 +63,7 @@ class CallScope:
     task_id: uuid.UUID | None = None
     run_id: uuid.UUID | None = None
     generation_id: uuid.UUID | None = None
+    model_config_id: uuid.UUID | None = None
 
     def lease_request(self) -> LeaseRequest:
         return LeaseRequest(
@@ -72,6 +73,7 @@ class CallScope:
             task_id=self.task_id,
             run_id=self.run_id,
             generation_id=self.generation_id,
+            model_config_id=self.model_config_id,
         )
 
     def __repr__(self) -> str:  # 不输出令牌
@@ -244,6 +246,7 @@ class ModelKernel:
         system_prompt: str,
         user_prompt: str,
         on_delta: Callable[[str], Awaitable[None] | None],
+        request_timeout_seconds: float | None = None,
     ) -> StreamCompletion:
         """system + user 两段 prompt 的流式调用（P3 契约 §2.1 行 8，Q9=a 发送侧预检的前置）。
 
@@ -261,7 +264,13 @@ class ModelKernel:
             HumanMessage(content=user_prompt),
         )
         async with await self.lease(scope) as lease:
-            return await self._complete_stream(scope, lease, messages, on_delta)
+            return await self._complete_stream(
+                scope,
+                lease,
+                messages,
+                on_delta,
+                request_timeout_seconds=request_timeout_seconds,
+            )
 
     async def _complete_stream(
         self,
@@ -269,8 +278,15 @@ class ModelKernel:
         lease: Lease,
         messages: Sequence[BaseMessage],
         on_delta: Callable[[str], Awaitable[None] | None],
+        *,
+        request_timeout_seconds: float | None,
     ) -> StreamCompletion:
-        built = build_chat_model(lease, self._runtime)
+        runtime = self._runtime
+        if request_timeout_seconds is not None:
+            if request_timeout_seconds <= 0:
+                raise ValueError("request_timeout_seconds must be positive")
+            runtime = replace(runtime, timeout_seconds=request_timeout_seconds)
+        built = build_chat_model(lease, runtime)
         callback = UsageCallback()
         status: str | None = None
         failure: BaseException | None = None

@@ -39,11 +39,10 @@ ALLOWED_ENV_NAMES = frozenset(
         "AI_WORKER_ED25519_PUBLIC_KEYS",
         "AI_WORKER_QUERY_PLAN_MODEL_ALIAS",
         "AI_WORKER_QUERY_PLAN_DEADLINE_MS",
-        "AI_WORKER_QA_PLAN_ENABLED",
+        "AI_WORKER_QA_SEARCH_DEADLINE_MS",
         "AI_WORKER_MEMORY_JOB_DEADLINE_MS",
         "AI_WORKER_MEMORY_MAX_CANDIDATES",
         "AI_WORKER_PLANNING_JOB_DEADLINE_MS",
-        "AI_WORKER_PLANNING_REFLECT_ENABLED",
     }
 )
 
@@ -61,6 +60,8 @@ REMOVED_ENV_NAMES = (
     "AI_WORKER_PLANNING_DEADLINE_MS",
     # P1（2026-11-26）：旧 Java 网关地址别名删除，不保留兼容回落。
     "AI_WORKER_JAVA_GATEWAY_URL",
+    "AI_WORKER_QA_PLAN_ENABLED",
+    "AI_WORKER_PLANNING_REFLECT_ENABLED",
 )
 
 
@@ -91,7 +92,6 @@ def test_defaults_follow_readme() -> None:
     assert settings.memory_job_deadline_ms == 60000
     assert settings.memory_max_candidates == 50
     assert settings.planning_job_deadline_ms == 300000
-    assert settings.planning_reflect_enabled is True
 
 
 def test_allowed_names_are_derived_from_fields() -> None:

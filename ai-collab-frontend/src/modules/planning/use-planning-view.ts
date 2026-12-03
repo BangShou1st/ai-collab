@@ -3,6 +3,7 @@ import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vu
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { normalizeApiError, showApiError } from '../../api/api-result'
 import { userAiApi } from '../ai/user-ai-api'
+import { readModelSelection, writeModelSelection } from '../ai/model-selection-storage'
 import {
   isEndDateDisabled,
   isProjectDateDisabled,
@@ -26,6 +27,10 @@ import type { ProjectDocument } from '../document/types'
 import type { Project, ProjectMember } from '../project/types'
 import { dependencyWouldCycle, removeTaskAndDependencies } from './planning-draft'
 import { planningFailureLabel } from './planning-failure'
+
+const MODEL_LOCKED_PLAN_STATUSES = new Set([
+  'SKELETON_GENERATING', 'DETAIL_GENERATING', 'REFLECTING', 'REPAIRING', 'CONFIRMING',
+])
 
 /**
  * AI 任务规划视图的状态与业务逻辑。
@@ -86,6 +91,15 @@ function reconcileSelection(): void {
 }
 const createVisible = ref(false), checked = ref(false), saveDialogVisible = ref(false), saveComment = ref('')
 const aiConfigured = ref(true)
+const selectedModelConfigId = ref<string | null>(readModelSelection())
+const creatingPlan = ref(false)
+const planModelLocked = computed(() => Boolean(selected.value && MODEL_LOCKED_PLAN_STATUSES.has(selected.value.status)))
+const planModelDisabled = computed(() => creatingPlan.value || planModelLocked.value)
+const planModelDisabledReason = computed(() =>
+  creatingPlan.value ? '当前规划正在生成，结束后可切换模型'
+    : planModelLocked.value ? '当前规划正在生成，结束后可切换模型' : '',
+)
+watch(selectedModelConfigId, value => writeModelSelection(value))
 const canCreate = ref(false), pendingConfirmation = ref<{ versionId: string; key: string } | null>(null)
 const documents = ref<ProjectDocument[]>([]), members = ref<ProjectMember[]>([])
 const project = ref<Project | null>(null)
@@ -206,6 +220,7 @@ async function open(plan: TaskPlan): Promise<void> {
   const samePlan = selected.value?.id === plan.id
   const [detail, history] = await Promise.all([planningApi.detail(projectId.value, plan.id), planningApi.versions(projectId.value, plan.id)])
   selected.value = detail.data.data.plan; permissions.value = detail.data.data.permissions; versions.value = history.data.data
+  if (detail.data.data.plan.modelConfigId) selectedModelConfigId.value = detail.data.data.plan.modelConfigId
   structuredIssues.value = detail.data.data.structuredIssues || []
   reflectIssues.value = detail.data.data.reflectIssues || []
   repairDiagnostics.value = detail.data.data.repairDiagnostics || []
@@ -251,12 +266,14 @@ async function requestVersion(id: string): Promise<void> {
   await openVersion(id)
 }
 async function create(): Promise<void> {
+  if (creatingPlan.value) return
   if (!form.title.trim()) return showValidationError('请填写规划标题')
   if (!form.goal.trim()) return showValidationError('请填写规划目标')
   if (!form.planStartDate || !form.planDueDate) return showValidationError('请选择规划开始日期和截止日期')
   if (!Number.isInteger(form.maxTaskCount) || form.maxTaskCount < 1 || form.maxTaskCount > 40) {
     return showValidationError('最大任务数必须是 1 到 40 之间的整数')
   }
+  if (!selectedModelConfigId.value) return showValidationError('请先选择可用模型')
   const dateError = validateDateRange(
     form.planStartDate,
     form.planDueDate,
@@ -264,13 +281,30 @@ async function create(): Promise<void> {
     project.value?.dueDate ?? null,
   )
   if (dateError) return showValidationError(dateError)
-  try { const plan = (await planningApi.create(projectId.value, form)).data.data; createVisible.value = false; await list(); await open(plan); startPolling() }
+  creatingPlan.value = true
+  try {
+    const plan = (await planningApi.create(projectId.value, {
+      ...form,
+      modelConfigId: selectedModelConfigId.value,
+    })).data.data
+    createVisible.value = false
+    await list()
+    await open(plan)
+    startPolling()
+  }
   catch (error) { showApiError(error, '任务规划创建') }
+  finally { creatingPlan.value = false }
 }
 async function action(name: 'cancel' | 'retry-detail' | 'regenerate'): Promise<void> {
   if (!selected.value || !requireLatestVersion() || name === 'regenerate' && dirty.value && !await discard()) return
+  if (name !== 'cancel' && !selectedModelConfigId.value) return showValidationError('请先选择可用模型')
   try {
-    await planningApi.action(projectId.value, selected.value.id, name)
+    await planningApi.action(
+      projectId.value,
+      selected.value.id,
+      name,
+      name === 'cancel' ? undefined : selectedModelConfigId.value,
+    )
     await refresh()
     startPolling()
   } catch (error) {
@@ -281,10 +315,12 @@ async function action(name: 'cancel' | 'retry-detail' | 'regenerate'): Promise<v
 }
 async function repairTask(targetTempKey: string): Promise<void> {
   if (!selected.value?.latestVersionId || !permissions.value?.canPartialRegenerate || !requireLatestVersion()) return
+  if (!selectedModelConfigId.value) return showValidationError('请先选择可用模型')
   if (dirty.value) return showValidationError('请先保存当前修改，再进行 AI 局部修复')
   const mode: PartialRepairMode = 'REGENERATE_SELECTED_TASK_DETAILS'
   try {
     await planningApi.partialRegenerate(projectId.value, selected.value.id, {
+      modelConfigId: selectedModelConfigId.value,
       baseVersionId: selected.value.latestVersionId,
       expectedVersionNo: selected.value.latestVersionNo,
       targetTempKeys: [targetTempKey],
@@ -487,7 +523,7 @@ async function loadWorkspace(): Promise<void> {
     list(),
     documentApi.list(projectId.value),
     projectApi.listMembers(projectId.value),
-    userAiApi.list(),
+    userAiApi.connections(),
   ])
 
   if (projectResult.status === 'fulfilled') {
@@ -528,7 +564,16 @@ async function loadWorkspace(): Promise<void> {
     members.value = []
     showApiError(memberResult.reason, '项目成员加载')
   }
-  aiConfigured.value = aiResult.status === 'fulfilled' && aiResult.value.data.length > 0
+  if (aiResult.status === 'fulfilled') {
+    const models = aiResult.value.data.flatMap(connection => connection.models)
+    aiConfigured.value = models.length > 0
+    if (selectedModelConfigId.value
+      && !models.some(model => model.enabled && model.modelConfigId === selectedModelConfigId.value)) {
+      selectedModelConfigId.value = null
+    }
+  } else {
+    aiConfigured.value = false
+  }
   startPolling()
 }
 async function discard(): Promise<boolean> { try { await ElMessageBox.confirm('未保存修改将被丢弃，是否继续？', '未保存保护'); return true } catch { return false } }
@@ -549,6 +594,7 @@ watch(projectId, async () => {
     projectId, plans, selected, permissions, draft, versions, selectedVersionId,
     expandedMilestone, selectedTaskTempKey, createVisible, checked, saveDialogVisible, saveComment,
     aiConfigured, canCreate, pendingConfirmation, documents, members, project,
+    selectedModelConfigId, creatingPlan, planModelDisabled, planModelDisabledReason,
     structuredIssues, reflectIssues, repairDiagnostics, adoptAssignee, events, form, dirty, editingLatest, canEditCurrent,
     confirmationSummary, targetNames, getTaskCount, getUnassignedCount,
     titleConflictEntries, titleConflictCount, titleConflictSummary, titleConflictLabels,

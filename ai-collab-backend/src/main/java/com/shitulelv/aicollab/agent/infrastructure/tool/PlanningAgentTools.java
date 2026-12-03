@@ -7,11 +7,9 @@ import com.shitulelv.aicollab.common.exception.BusinessException;
 import com.shitulelv.aicollab.common.exception.ErrorCode;
 import com.shitulelv.aicollab.planning.application.TaskPlanQueryService;
 import org.springframework.context.annotation.*;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import java.util.*;
 
 @Configuration
-@ConditionalOnProperty(name="agent.capabilities.planning",havingValue="true",matchIfMissing=true)
 public class PlanningAgentTools {
     private final AgentPlanningOperationService operations;private final TaskPlanQueryService queries;private final ObjectMapper json;
     public PlanningAgentTools(AgentPlanningOperationService operations,TaskPlanQueryService queries,ObjectMapper json){this.operations=operations;this.queries=queries;this.json=json;}

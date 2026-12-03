@@ -55,7 +55,7 @@ class AiJobServiceTest {
     @BeforeEach
     void setUp() {
         repository = mock(AiJobRepository.class);
-        service = new AiJobService(repository, new AiJobProperties(true, 3, 60), registry,
+        service = new AiJobService(repository, new AiJobProperties(3, 60), registry,
                 new com.fasterxml.jackson.databind.ObjectMapper(), published::add, CLOCK);
         when(repository.findAttemptSnapshot(JOB_ID, 1, 0L))
                 .thenReturn(Optional.of(attemptSnapshot()));

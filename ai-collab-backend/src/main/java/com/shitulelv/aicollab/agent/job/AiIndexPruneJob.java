@@ -5,7 +5,6 @@ import org.redisson.api.RedissonClient;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
@@ -16,11 +15,9 @@ import java.util.concurrent.TimeUnit;
  * 孤儿索引行定期 {@code PRUNE} 兜底调度器（P2 契约 §12.6 R4-2/R4-3）。
  *
  * <p>默认每 6 小时执行一次，使用独立 Redisson 锁 {@code aicollab:lock:ai-index-prune}。
- * 与 {@link AiJobConfiguration} / {@link AiTaskCompensationJob} 一致，仅在 {@code memory.job.enabled=true}
- * （{@code RedissonClient} 已装配）时启用，避免默认未启 Redis 场景下启动失败。</p>
+ * Redisson 客户端懒初始化；调度开启不代表启动时连接 Redis。</p>
  */
 @Component
-@ConditionalOnExpression("${memory.job.enabled:false} || ${knowledge.index.jobs-enabled:false}")
 public class AiIndexPruneJob {
 
     public static final String LOCK_KEY = "aicollab:lock:ai-index-prune";

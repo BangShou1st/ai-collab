@@ -42,7 +42,7 @@ class SystemConfigAdminControllerTest {
     @Test
     void getConfigReturnsView() {
         SystemConfigView view = new SystemConfigView(
-                UUID.randomUUID(), false, false, 2, 1000L, 30000L, false, "", true,
+                UUID.randomUUID(), true, true, false, "", true,
                 "", "", 0.55, 12, 1L, adminId, OffsetDateTime.now(), OffsetDateTime.now()
         );
         when(service.getCurrentView(adminId)).thenReturn(view);
@@ -55,10 +55,10 @@ class SystemConfigAdminControllerTest {
     @Test
     void updateConfigDelegatesToService() {
         UpdateSystemConfigRequest request = new UpdateSystemConfigRequest(
-                true, true, 3, 1000L, 30000L, false, "", true, "m1", "m2", 0.6, 10, 1L
+                true, true, false, "", true, "m1", "m2", 0.6, 10, 1L
         );
         SystemConfigView updated = new SystemConfigView(
-                UUID.randomUUID(), true, true, 3, 1000L, 30000L, false, "", true,
+                UUID.randomUUID(), true, true, false, "", true,
                 "m1", "m2", 0.6, 10, 2L, adminId, OffsetDateTime.now(), OffsetDateTime.now()
         );
         when(service.updateConfig(eq(adminId), any(), eq("admin"))).thenReturn(updated);
@@ -73,7 +73,7 @@ class SystemConfigAdminControllerTest {
     void restoreConfigDelegatesToService() {
         UUID auditId = UUID.randomUUID();
         SystemConfigView restored = new SystemConfigView(
-                UUID.randomUUID(), false, false, 2, 1000L, 30000L, false, "", true,
+                UUID.randomUUID(), true, true, false, "", true,
                 "", "", 0.55, 12, 3L, adminId, OffsetDateTime.now(), OffsetDateTime.now()
         );
         when(service.restoreConfig(eq(adminId), eq(auditId), eq("admin"))).thenReturn(restored);
@@ -86,7 +86,7 @@ class SystemConfigAdminControllerTest {
     @Test
     void getRuntimeStatusReturnsDiagnostics() {
         SystemRuntimeStatusView status = new SystemRuntimeStatusView(
-                true, true, true, 3, 1, 0, 1, 0, null, false, OffsetDateTime.now()
+                true, true, true, 1, 0, 1, 0, null, false, OffsetDateTime.now()
         );
         when(service.getRuntimeStatus(adminId)).thenReturn(status);
 

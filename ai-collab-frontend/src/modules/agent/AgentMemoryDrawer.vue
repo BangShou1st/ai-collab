@@ -309,7 +309,7 @@ onBeforeUnmount(() => {
             <span>ACTIVE 记忆会参与后续 Agent 召回。</span>
             <el-button size="small" plain :loading="memoryLoading" @click="loadMemories">刷新</el-button>
           </div>
-          <el-alert v-if="memoryError" :title="memoryError" type="error" :closable="false" show-icon />
+          <p v-if="memoryError" class="memory-error" role="alert">{{ memoryError }}</p>
           <p v-if="memoryLoading && !memories.length" class="muted">正在加载项目记忆…</p>
           <EmptyState
             v-else-if="!memories.length"
@@ -353,7 +353,7 @@ onBeforeUnmount(() => {
               <span>候选批准前不会写入正式记忆。</span>
               <el-button size="small" plain :loading="candidateLoading" @click="loadCandidates">刷新</el-button>
             </div>
-            <el-alert v-if="candidateError" :title="candidateError" type="error" :closable="false" show-icon />
+            <p v-if="candidateError" class="memory-error" role="alert">{{ candidateError }}</p>
             <p v-if="candidateLoading && !candidates.length" class="muted">正在加载待审候选…</p>
             <EmptyState
               v-else-if="!candidates.length"
@@ -416,7 +416,7 @@ onBeforeUnmount(() => {
                 {{ jobActive ? '提取进行中' : '提取记忆候选' }}
               </el-button>
             </div>
-            <el-alert v-if="jobError" :title="jobError" type="error" :closable="false" show-icon />
+            <p v-if="jobError" class="memory-error" role="alert">{{ jobError }}</p>
             <div v-if="job" class="job-card" data-test="memory-job">
               <div class="card-head">
                 <div>
@@ -460,6 +460,7 @@ onBeforeUnmount(() => {
 .memory-intro{margin:0;color:var(--color-text-secondary);font-size:13px}
 .section-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px;font-size:13px;color:var(--color-text-secondary)}
 .muted{margin:4px 0 0;color:var(--color-text-secondary);font-size:12px}
+.memory-error{margin:0 0 10px;padding:8px 11px;border:1px solid var(--color-danger-border);border-radius:var(--radius-control);background:var(--color-danger-soft);color:var(--color-danger);font-size:12.5px;line-height:1.55}
 .memory-list,.candidate-list{display:grid;gap:10px;margin:0;padding:0;list-style:none}
 .memory-card,.job-card{border:1px solid var(--color-border);border-radius:10px;padding:12px;background:var(--color-surface)}
 .card-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}

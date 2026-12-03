@@ -7,6 +7,7 @@ import { resolveSafeRedirect } from '../../shared/safe-redirect'
 import { useAuthStore } from '../../stores/auth-store'
 import { DEFAULT_MAINTENANCE_MESSAGE, useSafeSystemStatusStore } from '../../stores/system-status-store'
 import AuthLayout from './components/AuthLayout.vue'
+import AuthNotice from './components/AuthNotice.vue'
 import './auth-card.css'
 
 const auth = useAuthStore()
@@ -46,20 +47,14 @@ async function submit(): Promise<void> {
     <el-card class="auth-card auth-form-card" shadow="always">
       <template #header>
         <div class="card-header-block">
-          <p class="eyebrow card-eyebrow">
-            <span>AI COLLAB AUTH</span>
-          </p>
           <h1 class="card-title">欢迎登录</h1>
           <p class="subtitle card-subtitle">登录后进入项目、知识库与任务工作台</p>
         </div>
       </template>
 
-      <el-alert
+      <AuthNotice
         v-if="systemStatus.maintenanceMode"
-        class="mb-4"
-        type="warning"
-        :closable="false"
-        show-icon
+        tone="warning"
         title="系统当前处于维护停站模式（仅系统管理员可登录）"
         :description="maintenanceNotice"
         data-test="login-maintenance-alert"

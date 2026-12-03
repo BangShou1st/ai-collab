@@ -135,6 +135,39 @@ def test_complete_stream_yields_deltas_and_aggregates_usage() -> None:
     assert usage["purpose"] == "KNOWLEDGE_CHAT"
 
 
+def test_complete_stream_can_override_provider_read_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import ai_collab_worker.models.kernel as kernel_module
+
+    kernel, _submitted, _lease, reporter = _kernel(_stream_transport())
+    original = kernel_module.build_chat_model
+    observed: list[ModelRuntime] = []
+
+    def capture_runtime(lease: Lease, runtime: ModelRuntime | None = None) -> Any:
+        assert runtime is not None
+        observed.append(runtime)
+        return original(lease, runtime)
+
+    monkeypatch.setattr(kernel_module, "build_chat_model", capture_runtime)
+
+    async def main() -> Any:
+        return await kernel.complete_stream(
+            _scope(),
+            system_prompt="sys",
+            user_prompt="user",
+            on_delta=lambda _text: None,
+            request_timeout_seconds=240.0,
+        )
+
+    result = asyncio.run(main())
+    asyncio.run(reporter.flush())
+
+    assert result.text == "Hello world"
+    assert len(observed) == 1
+    assert observed[0].timeout_seconds == 240.0
+
+
 def test_complete_stream_abort_reports_canceled() -> None:
     kernel, submitted, _lease, reporter = _kernel(_stream_transport())
 

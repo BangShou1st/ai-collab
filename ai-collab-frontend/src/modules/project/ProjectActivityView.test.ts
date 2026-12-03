@@ -39,7 +39,11 @@ const PageHeaderStub = defineComponent({
 function mountView() {
   return mount(ProjectActivityView, {
     global: {
+      directives: {
+        loading: () => undefined,
+      },
       stubs: {
+        RouterLink: { template: '<a><slot /></a>' },
         PageHeader: PageHeaderStub,
         ElButton: ButtonStub,
         ElTag: defineComponent({
@@ -47,7 +51,6 @@ function mountView() {
             return () => h('span', slots.default?.())
           },
         }),
-        ElAlert: true,
         ElCard: defineComponent({
           setup(_, { slots }) {
             return () => h('section', slots.default?.())
@@ -63,7 +66,6 @@ function mountView() {
             return () => h('li', slots.default?.())
           },
         }),
-        ElEmpty: true,
       },
     },
   })
@@ -110,5 +112,14 @@ describe('ProjectActivityView', () => {
 
     expect(mocks.markRead).toHaveBeenCalledWith('project-1')
     expect(wrapper.text()).not.toContain('条未读')
+  })
+
+  it('uses the shared empty state and a neutral presence notice', async () => {
+    const wrapper = mountView()
+    await flushPromises()
+
+    expect(wrapper.get('.empty-state').text()).toContain('暂无项目动态')
+    expect(wrapper.get('.activity-presence').classes()).toContain('inline-notice')
+    expect(wrapper.find('.el-alert').exists()).toBe(false)
   })
 })

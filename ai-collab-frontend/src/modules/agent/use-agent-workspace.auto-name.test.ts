@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
   skills: vi.fn(),
   submit: vi.fn(),
   renameSession: vi.fn(),
+  messageSuccess: vi.fn(),
 }))
 
 vi.mock('vue-router', () => ({
@@ -24,7 +25,7 @@ vi.mock('vue-router', () => ({
 }))
 
 vi.mock('element-plus', () => ({
-  ElMessage: { success: vi.fn(), error: vi.fn() },
+  ElMessage: { success: mocks.messageSuccess, error: vi.fn() },
   ElMessageBox: { prompt: vi.fn(), confirm: vi.fn() },
 }))
 
@@ -97,6 +98,7 @@ function workspaceOf(wrapper: ReturnType<typeof mount>): ReturnType<typeof useAg
 
 beforeEach(() => {
   vi.clearAllMocks()
+  localStorage.setItem('ai-collab:last-model-config-id', 'model-1')
   delete g.__testFetch
   mocks.sessions.mockResolvedValue(response([session('session-1', '项目协作 2026/11/3')]))
   mocks.sessionSummaries.mockResolvedValue(response([]))
@@ -116,6 +118,7 @@ describe('Agent session auto naming', () => {
     await flushPromises()
     const workspace = workspaceOf(wrapper)
 
+    workspace.modelConfigId.value = 'model-1'
     workspace.question.value = '检查本周风险，并给出来源'
     await workspace.send()
     await flushPromises()
@@ -123,6 +126,7 @@ describe('Agent session auto naming', () => {
     expect(mocks.renameSession).toHaveBeenCalledTimes(1)
     expect(mocks.renameSession).toHaveBeenCalledWith('project-1', 'session-1', '检查本周风险，并给出来源')
     expect(workspace.sessions.value[0]?.title).toBe('检查本周风险，并给出来源')
+    expect(mocks.messageSuccess).not.toHaveBeenCalled()
 
     workspace.question.value = '第二个问题，不应再次触发命名'
     await workspace.send()
@@ -141,6 +145,7 @@ describe('Agent session auto naming', () => {
     await flushPromises()
     const workspace = workspaceOf(wrapper)
 
+    workspace.modelConfigId.value = 'model-1'
     workspace.question.value = longQuestion
     await workspace.send()
     await flushPromises()
@@ -166,6 +171,7 @@ describe('Agent session auto naming', () => {
     await flushPromises()
     const workspace = workspaceOf(wrapper)
 
+    workspace.modelConfigId.value = 'model-1'
     workspace.question.value = '检查本周风险'
     await expect(workspace.send()).resolves.toBeUndefined()
     await flushPromises()

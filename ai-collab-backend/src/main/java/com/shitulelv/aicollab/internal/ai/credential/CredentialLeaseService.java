@@ -116,9 +116,16 @@ public class CredentialLeaseService {
 
     /** 租借请求（已从 JSON 解析为强类型；purpose 非法时为空）。 */
     public record Request(LeasePurpose purpose, UUID userId, UUID projectId, UUID taskId, UUID runId,
-            UUID generationId) {
+            UUID generationId, UUID modelConfigId) {
         public Request(LeasePurpose purpose, UUID userId, UUID projectId, UUID taskId, UUID runId) {
-            this(purpose, userId, projectId, taskId, runId, null);
+            this(purpose, userId, projectId, taskId, runId, null, null);
+        }
+        public Request(LeasePurpose purpose, UUID userId, UUID projectId, UUID taskId, UUID runId,
+                UUID generationId) {
+            this(purpose, userId, projectId, taskId, runId, generationId, null);
+        }
+        public Request withModelConfigId(UUID value) {
+            return new Request(purpose, userId, projectId, taskId, runId, generationId, value);
         }
     }
 
@@ -150,7 +157,8 @@ public class CredentialLeaseService {
         ModelPurpose routing = purpose.routingPurpose()
                 .orElseThrow(() -> CredentialLeaseException.unavailable("purpose_not_routable"));
 
-        UserAiProvider provider = resolveProvider(request.userId(), routing);
+        UUID explicitModelId = explicitModelId(request, purpose, claims);
+        UserAiProvider provider = resolveProvider(request.userId(), routing, explicitModelId, request);
         if (provider == null || !provider.enabled() || provider.providerType() == null
                 || !provider.providerType().chatCompatible()) {
             throw CredentialLeaseException.unavailable("provider_unusable");
@@ -189,14 +197,23 @@ public class CredentialLeaseService {
                 capabilitiesOf(provider.capabilities()), expiresAt);
     }
 
-    private UserAiProvider resolveProvider(UUID userId, ModelPurpose routing) {
+    private UserAiProvider resolveProvider(UUID userId, ModelPurpose routing, UUID explicitModelId,
+            Request request) {
         UserAiProvider provider;
-        try {
-            provider = userProviders.resolve(userId, routing);
-        } catch (BusinessException userUnresolved) {
-            provider = firstPublishedChatCapable()
-                    .map(SharedAiProvider::toRuntimeUserAiProvider)
-                    .orElseThrow(() -> CredentialLeaseException.unavailable("provider_unresolved"));
+        if (explicitModelId != null) {
+            try {
+                provider = userProviders.requireExplicit(userId, explicitModelId);
+            } catch (BusinessException unavailable) {
+                throw CredentialLeaseException.unavailable("provider_unresolved");
+            }
+        } else {
+            try {
+                provider = userProviders.resolve(userId, routing);
+            } catch (BusinessException userUnresolved) {
+                provider = firstPublishedChatCapable()
+                        .map(SharedAiProvider::toRuntimeUserAiProvider)
+                        .orElseThrow(() -> CredentialLeaseException.unavailable("provider_unresolved"));
+            }
         }
         try {
             userProviders.requireSnapshotAuthorized(provider);
@@ -204,6 +221,49 @@ public class CredentialLeaseService {
             throw CredentialLeaseException.unavailable("provider_unauthorized");
         }
         return provider;
+    }
+
+    /**
+     * 显式模型来源优先级：请求字段 > 运行锁定 > 记忆任务 payload。缺失时保留旧用途回退，
+     * 供历史运行与尚未升级的 worker 平滑工作；新 UI 路径始终发送 modelConfigId。
+     */
+    private UUID explicitModelId(Request request, LeasePurpose purpose, InternalAiClaims claims) {
+        if (request.modelConfigId() != null) {
+            return request.modelConfigId();
+        }
+        if (jdbc == null) return null;
+        if (purpose == LeasePurpose.AGENT && request.runId() != null) {
+            return jdbc.query("SELECT model_config_id FROM agent_run WHERE id=?",
+                    (rs, row) -> rs.getObject(1, UUID.class), request.runId()).stream()
+                    .filter(Objects::nonNull).findFirst().orElse(null);
+        }
+        if (purpose == LeasePurpose.MEMORY_EXTRACTION && request.taskId() != null) {
+            return jdbc.query("""
+                    SELECT (payload->>'modelConfigId')::uuid FROM ai_job
+                    WHERE id=? AND job_type='MEMORY_EXTRACTION'
+                      AND payload->>'modelConfigId' IS NOT NULL
+                    """, (rs, row) -> rs.getObject(1, UUID.class), request.taskId()).stream()
+                    .filter(Objects::nonNull).findFirst().orElse(null);
+        }
+        if (purpose == LeasePurpose.PLANNING && claims != null) {
+            for (String scope : claims.scopes()) {
+                if (!scope.startsWith(InternalTokenIssuer.PLAN_ATTEMPT_SCOPE_PREFIX)) continue;
+                UUID attemptId;
+                try {
+                    attemptId = UUID.fromString(scope.substring(
+                            InternalTokenIssuer.PLAN_ATTEMPT_SCOPE_PREFIX.length()));
+                } catch (IllegalArgumentException invalid) {
+                    continue;
+                }
+                return jdbc.query("""
+                        SELECT p.model_config_id
+                        FROM ai_task_plan_attempt a JOIN ai_task_plan p ON p.id=a.plan_id
+                        WHERE a.id=?
+                        """, (rs, row) -> rs.getObject(1, UUID.class), attemptId).stream()
+                        .filter(Objects::nonNull).findFirst().orElse(null);
+            }
+        }
+        return null;
     }
 
     /** 原同步模型代理控制器 的选择规则（随该控制器删除迁到这里）。 */
@@ -241,18 +301,6 @@ public class CredentialLeaseService {
         if (request.generationId() != null && purpose != LeasePurpose.EMBEDDING) {
             throw CredentialLeaseException.forbidden("generation_not_allowed");
         }
-        // 代际绑定 EMBEDDING 的合法授权面：知识检索/问答（P3-R1/R2）与 Agent 运行（P4 §3.1：
-        // search_project_knowledge 在 Python 本地检索，必然发起代际绑定租借）。
-        // scope 决定端点访问权，代际绑定是模型解析语义，两者分离。
-        if (request.generationId() != null && request.taskId() == null) {
-            boolean knowledge = claims.scopes().contains("knowledge:search")
-                    || claims.scopes().contains("knowledge:qa");
-            boolean agentRun = claims.runId() != null
-                    && claims.scopes().contains(InternalTokenIssuer.agentRunScope(claims.runId()));
-            if (!knowledge && !agentRun) {
-                throw CredentialLeaseException.forbidden("generation_not_allowed");
-            }
-        }
         if (claims.runId() != null && request.runId() != null
                 && !claims.runId().equals(request.runId())) {
             throw CredentialLeaseException.forbidden("rid_mismatch");
@@ -282,7 +330,62 @@ public class CredentialLeaseService {
         } catch (BusinessException notMember) {
             throw CredentialLeaseException.forbidden("not_member");
         }
+        boolean planAttempt = hasPlanAttemptClaims(claims);
+        if (planAttempt) {
+            requirePlanAttemptBinding(request, claims);
+        }
+        // 代际绑定 EMBEDDING 的合法授权面：知识检索/问答（P3-R1/R2）、Agent 运行
+        // （P4 §3.1）与当前 RUNNING 的 Python 规划 attempt（P5）。scope/claim/数据库租约
+        // 同时绑定，避免旧 attempt 在恢复或取消后继续租借模型凭据。
+        if (request.generationId() != null && request.taskId() == null) {
+            boolean knowledge = claims.scopes().contains("knowledge:search")
+                    || claims.scopes().contains("knowledge:qa");
+            boolean agentRun = claims.runId() != null
+                    && claims.scopes().contains(InternalTokenIssuer.agentRunScope(claims.runId()));
+            if (!knowledge && !agentRun && !planAttempt) {
+                throw CredentialLeaseException.forbidden("generation_not_allowed");
+            }
+        }
         return purpose;
+    }
+
+    private boolean hasPlanAttemptClaims(InternalAiClaims claims) {
+        boolean hasPlanAttemptScope = claims.scopes().stream()
+                .anyMatch(scope -> scope.startsWith(InternalTokenIssuer.PLAN_ATTEMPT_SCOPE_PREFIX));
+        boolean hasPlanAttemptId = claims.planId() != null || claims.attemptId() != null;
+        if (!hasPlanAttemptScope && !hasPlanAttemptId) {
+            return false;
+        }
+        if (!claims.purposes().contains(LeasePurpose.PLANNING.name())
+                || claims.planId() == null || claims.attemptId() == null || claims.epoch() == null
+                || claims.taskId() != null || claims.runId() != null
+                || !claims.scopes().contains(InternalTokenIssuer.planAttemptScope(claims.attemptId()))) {
+            throw CredentialLeaseException.forbidden("plan_attempt_claims_invalid");
+        }
+        return true;
+    }
+
+    private void requirePlanAttemptBinding(Request request, InternalAiClaims claims) {
+        if (jdbc == null) {
+            throw CredentialLeaseException.forbidden("plan_attempt_binding_unavailable");
+        }
+        Boolean active = jdbc.queryForObject("""
+                SELECT EXISTS (
+                    SELECT 1
+                    FROM ai_task_plan_attempt a
+                    JOIN ai_task_plan p ON p.id=a.plan_id
+                    WHERE a.id=? AND a.plan_id=? AND a.claim_epoch=?
+                      AND a.status='RUNNING' AND a.execution_mode='PYTHON'
+                      AND a.cancel_requested=false
+                      AND a.lease_expires_at IS NOT NULL AND a.lease_expires_at > now()
+                      AND p.active_attempt_id=a.id
+                      AND p.project_id=? AND p.created_by=?
+                )
+                """, Boolean.class, claims.attemptId(), claims.planId(), claims.epoch(),
+                request.projectId(), request.userId());
+        if (!Boolean.TRUE.equals(active)) {
+            throw CredentialLeaseException.forbidden("plan_attempt_binding_mismatch");
+        }
     }
 
     /**

@@ -42,7 +42,7 @@ class AiJobRepositoryIntegrationTest {
         Flyway.configure().dataSource(dataSource).locations("classpath:db/migration").load().migrate();
         jdbc = new JdbcTemplate(dataSource);
         service = new AiJobService(new AiJobRepository(jdbc),
-                new AiJobProperties(true, 3, 60), new SimpleMeterRegistry(),
+                new AiJobProperties(3, 60), new SimpleMeterRegistry(),
                 new ObjectMapper(), event -> { }, Clock.systemUTC());
     }
 

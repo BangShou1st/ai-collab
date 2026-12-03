@@ -36,9 +36,9 @@ public final class AgentResourcePolicy {
     /** V2 根运行自身决策模型轮上限（执行保护起点，不是必须用满的计划）。 */
     public static final int V2_ROOT_MAX_MODEL_TURNS = 24;
     /** V2 根运行自身推进步上限。 */
-    public static final int V2_ROOT_MAX_STEPS = 64;
+    public static final int V2_ROOT_MAX_STEPS = 20;
     /** V2 根运行自身工具调用上限（委派本身计 1 次）。 */
-    public static final int V2_ROOT_MAX_TOOL_CALLS = 64;
+    public static final int V2_ROOT_MAX_TOOL_CALLS = 32;
     /** V2 子运行自身决策模型轮上限；独立于父剩余轮次。 */
     public static final int V2_CHILD_MAX_MODEL_TURNS = 12;
     /** V2 子运行自身推进步上限；独立于父剩余步数。 */
@@ -146,7 +146,7 @@ public final class AgentResourcePolicy {
     }
 
     /**
-     * V2 运行自身执行限制：根 24 轮/64 步/64 工具、子 12 轮/16 步/24 工具，
+     * V2 运行自身执行限制：根 24 轮/20 步/32 工具、子 12 轮/16 步/24 工具，
      * 活跃时长根 45 分钟、子 30 分钟，超时与结果字节保护同步放宽。
      *
      * <p>这些是保护上界，不是任务计划；达到用户目标即结束。子运行的上限独立于父剩余额度。</p>

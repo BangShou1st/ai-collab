@@ -3,6 +3,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { showApiError } from '../../api/api-result'
+import EmptyState from '../../shared/EmptyState.vue'
 import PageHeader from '../../shared/PageHeader.vue'
 import { projectApi } from './project-api'
 import type { Project } from './types'
@@ -107,9 +108,7 @@ onMounted(load)
 <template>
   <main class="workspace-page">
     <PageHeader
-      eyebrow="项目设置"
       title="集成与 MCP"
-      :context="project?.name"
       description="项目工具与外部资源集成，由项目管理员维护"
     />
 
@@ -121,7 +120,15 @@ onMounted(load)
             <el-button type="primary" @click="openCreateMcp">添加 MCP 连接</el-button>
           </div>
         </template>
-        <el-table :data="mcpConnections" empty-text="还没有 MCP 连接">
+        <EmptyState
+          v-if="!loading && mcpConnections.length === 0"
+          compact
+          title="还没有 MCP 连接"
+          description="添加只读 MCP 服务，让项目 Agent 能查询外部工具与资源。"
+        >
+          <el-button type="primary" size="small" @click="openCreateMcp">添加 MCP 连接</el-button>
+        </EmptyState>
+        <el-table v-else :data="mcpConnections" empty-text="">
           <el-table-column label="连接" min-width="190">
             <template #default="{ row }">
               <strong>{{ row.name }}</strong>
@@ -148,8 +155,13 @@ onMounted(load)
               <el-button text type="primary" @click="openEditMcp(row)">编辑/轮换凭据</el-button>
               <el-button text :loading="mcpActionId === `${row.id}:test`" @click="runMcpAction(row, 'test')">测试</el-button>
               <el-button text :loading="mcpActionId === `${row.id}:discover`" @click="runMcpAction(row, 'discover')">发现</el-button>
-              <el-button text :type="row.enabled ? 'danger' : 'success'" :disabled="!canToggleMcpConnection(row)"
-                :loading="mcpActionId === `${row.id}:toggle`" @click="runMcpAction(row, 'toggle')">
+              <el-button
+                text
+                :type="row.enabled ? 'danger' : 'success'"
+                :disabled="!canToggleMcpConnection(row)"
+                :loading="mcpActionId === `${row.id}:toggle`"
+                @click="runMcpAction(row, 'toggle')"
+              >
                 {{ row.enabled ? '停用' : '确认并启用' }}
               </el-button>
             </template>
@@ -158,19 +170,43 @@ onMounted(load)
       </el-card>
     </section>
 
-    <el-dialog v-model="mcpDialog" :title="editingMcpId ? '编辑 MCP 连接' : '添加 MCP 连接'" width="680px">
-      <el-alert title="仅支持 HTTPS 地址；更新后需重新检测工具。" type="info" show-icon />
+    <el-dialog v-model="mcpDialog" :title="editingMcpId ? '编辑 MCP 连接' : '添加 MCP 连接'" width="720px">
+      <div class="inline-notice dialog-notice" role="note">
+        <span class="status-dot run" />
+        <span>仅支持 HTTPS 地址；更新后需重新检测工具。</span>
+      </div>
       <el-form label-position="top">
         <div class="form-grid">
-          <el-form-item label="连接代码"><el-input v-model="mcpForm.code" placeholder="github-readonly" /></el-form-item>
-          <el-form-item label="显示名称"><el-input v-model="mcpForm.name" /></el-form-item>
-          <el-form-item label="HTTPS Endpoint"><el-input v-model="mcpForm.endpoint" placeholder="https://mcp.example.com/mcp" /></el-form-item>
-          <el-form-item label="认证方式"><el-select v-model="mcpForm.authType"><el-option label="无认证" value="NONE" /><el-option label="Bearer Token" value="BEARER" /></el-select></el-form-item>
-          <el-form-item :label="editingMcpId ? '凭据（留空保持不变）' : '凭据'"><el-input v-model="mcpForm.credential" type="password" show-password autocomplete="new-password" /></el-form-item>
-          <el-form-item label="超时（毫秒）"><el-input-number v-model="mcpForm.timeoutMs" :min="1000" :max="60000" /></el-form-item>
-          <el-form-item label="最大结果字节数"><el-input-number v-model="mcpForm.maxResultBytes" :min="1024" :max="262144" /></el-form-item>
-          <el-form-item label="确认只读工具白名单（逗号分隔）"><el-input v-model="mcpForm.toolAllowlist" /></el-form-item>
-          <el-form-item label="连接级资源白名单（逗号分隔）"><el-input v-model="mcpForm.resourceAllowlist" /></el-form-item>
+          <el-form-item label="连接代码">
+            <el-input v-model="mcpForm.code" placeholder="github-readonly" />
+          </el-form-item>
+          <el-form-item label="显示名称">
+            <el-input v-model="mcpForm.name" />
+          </el-form-item>
+          <el-form-item label="HTTPS Endpoint">
+            <el-input v-model="mcpForm.endpoint" placeholder="https://mcp.example.com/mcp" />
+          </el-form-item>
+          <el-form-item label="认证方式">
+            <el-select v-model="mcpForm.authType">
+              <el-option label="无认证" value="NONE" />
+              <el-option label="Bearer Token" value="BEARER" />
+            </el-select>
+          </el-form-item>
+          <el-form-item :label="editingMcpId ? '凭据（留空保持不变）' : '凭据'">
+            <el-input v-model="mcpForm.credential" type="password" show-password autocomplete="new-password" />
+          </el-form-item>
+          <el-form-item label="超时（毫秒）">
+            <el-input-number v-model="mcpForm.timeoutMs" :min="1000" :max="60000" />
+          </el-form-item>
+          <el-form-item label="最大结果字节数">
+            <el-input-number v-model="mcpForm.maxResultBytes" :min="1024" :max="262144" />
+          </el-form-item>
+          <el-form-item label="确认只读工具白名单（逗号分隔）">
+            <el-input v-model="mcpForm.toolAllowlist" />
+          </el-form-item>
+          <el-form-item label="连接级资源白名单（逗号分隔）">
+            <el-input v-model="mcpForm.resourceAllowlist" />
+          </el-form-item>
         </div>
       </el-form>
       <template #footer>
@@ -185,8 +221,9 @@ onMounted(load)
 .settings-stack { display: grid; gap: 18px; }
 .card-header { display: flex; align-items: center; justify-content: space-between; }
 .form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.dialog-notice { margin-bottom: 16px; }
 .cell-subtitle { display: block; color: var(--color-text-muted); }
-.cell-warning { color: var(--el-color-warning); margin-left: 6px; }
+.cell-warning { color: var(--color-warning); margin-left: 6px; }
 @media (max-width: 720px) { .form-grid { grid-template-columns: 1fr; } }
 </style>
 

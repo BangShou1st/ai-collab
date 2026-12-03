@@ -37,8 +37,7 @@ public final class AgentScenarioRegistry {
     private final Map<String, AgentScenario> scenarios;
 
     /**
-     * 生产装配：由 Spring 注入唯一的 {@link PromptCatalog}（远端 worker 或内置 fallback，
-     * 取决于 {@code prompt.registry.enabled}）。
+     * 生产装配：由 Spring 注入唯一的 {@link PromptCatalog}（固定内置 fallback）。
      */
     @Autowired
     public AgentScenarioRegistry(PromptCatalog prompts) {

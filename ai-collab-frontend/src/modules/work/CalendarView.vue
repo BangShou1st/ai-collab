@@ -10,7 +10,7 @@ import { visualizationApi, type CalendarEvent } from './visualization-api'
 const route = useRoute()
 const projectId = route.params.projectId as string
 
-const props = withDefaults(defineProps<{
+withDefaults(defineProps<{
   embedded?: boolean
 }>(), {
   embedded: false,
@@ -102,9 +102,8 @@ onMounted(load)
   <main class="workspace-page" :class="{ 'embedded-view': embedded }">
     <PageHeader
       v-if="!embedded"
-      eyebrow="项目执行"
-      title="日历视图"
-      :context="project?.name"
+      title="任务中心"
+      description="日历视图：按日期查看任务安排与截止时间。"
     />
     <section v-loading="loading" class="calendar-container">
       <div class="calendar-header">
@@ -157,7 +156,7 @@ onMounted(load)
 
 <style scoped>
 .calendar-container {
-  padding: 0 24px;
+  padding: 0;
 }
 
 .calendar-header {
@@ -191,19 +190,19 @@ onMounted(load)
 }
 
 .calendar-day {
-  background-color: white;
+  background-color: var(--color-surface-raised);
   min-height: 132px;
   padding: 8px;
   min-width: 0;
 }
 
 .calendar-day.other-month {
-  background-color: #fafafa;
-  color: #c0c4cc;
+  background-color: var(--color-page);
+  color: var(--color-text-muted);
 }
 
 .calendar-day.has-events {
-  background-color: #fbfdff;
+  background-color: var(--color-surface-raised);
 }
 .calendar-day.today {
   box-shadow: inset 0 0 0 2px var(--color-primary);
@@ -219,7 +218,7 @@ onMounted(load)
 .day-number small {
   padding: 1px 6px;
   border-radius: 9px;
-  color: #fff;
+  color: var(--color-surface-raised);
   background: var(--color-primary);
   font-size: 10px;
 }
@@ -238,11 +237,11 @@ onMounted(load)
   gap: 5px;
   padding: 3px 6px;
   border-radius: 6px;
-  color: #245aa5;
-  background: #eaf3ff;
+  color: var(--color-primary);
+  background: var(--color-primary-soft);
   font-size: 11px;
 }
-.calendar-event.milestone { color: #87591a; background: #fff3dc; }
+.calendar-event.milestone { color: var(--color-warning); background: var(--color-warning-soft); }
 .calendar-event strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (max-width: 760px) {
   .calendar-container { padding: 0; overflow-x: auto; }
@@ -253,9 +252,12 @@ onMounted(load)
 }
 .calendar-event.clickable:hover {
   filter: brightness(0.95);
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12);
+  box-shadow: var(--shadow-card);
 }
 .embedded-view {
+  width: 100%;
+  max-width: none;
+  margin: 0;
   padding: 0;
 }
 .embedded-view .calendar-container {

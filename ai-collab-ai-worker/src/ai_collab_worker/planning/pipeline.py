@@ -125,6 +125,7 @@ class _ModelSession:
             user_id=self._context.user_id,
             project_id=self._context.project_id,
             bearer_token=self._token_fn(),
+            model_config_id=self._context.model_config_id,
         )
         completion = await self._kernel.complete(scope, system_prompt=system, user_prompt=user)
         self.metrics.add(completion)
@@ -502,7 +503,12 @@ class PlanningPipeline:
                 system=system,
                 user=user
                 + "\n<ALLOWED_SCOPE>\n"
-                + _xml(json.dumps(scope, ensure_ascii=False))
+                + _xml(
+                    json.dumps(
+                        {key: sorted(fields) for key, fields in scope.items()},
+                        ensure_ascii=False,
+                    )
+                )
                 + "\n</ALLOWED_SCOPE>\n",
                 parse=lambda text: parse_patch(extract_json_object(text)),
             ),

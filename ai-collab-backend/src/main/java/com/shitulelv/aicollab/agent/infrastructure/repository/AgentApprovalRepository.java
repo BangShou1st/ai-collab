@@ -185,6 +185,20 @@ public class AgentApprovalRepository {
     }
 
     /**
+     * 同 Run、同工具、同规范化参数的待审批提案幂等键。用于拦截模型/恢复路径重复生成
+     * 两个语义相同提案；不把不同业务对象误合并。
+     */
+    public Optional<AgentApprovalView> findPendingByRunToolArguments(
+            UUID projectId, UUID runId, String toolName, String argumentsHash) {
+        return jdbc.query("""
+                SELECT * FROM agent_approval
+                WHERE project_id=? AND run_id=? AND tool_name=?
+                  AND status='PENDING' AND arguments_hash=?
+                ORDER BY created_at ASC, id ASC LIMIT 1
+                """, mapper(), projectId, runId, toolName, argumentsHash).stream().findFirst();
+    }
+
+    /**
      * 查找会话内所有待审批和最近已解决的提案。
      * 用于提供可信上下文给 Runtime。
      */

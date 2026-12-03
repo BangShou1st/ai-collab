@@ -224,26 +224,11 @@ const steps = computed<GuideStep[]>(() => [
 
 <style scoped>
 .onboarding-card {
-  position: relative;
-  background: linear-gradient(135deg, rgba(255, 255, 255, 0.98) 0%, rgba(246, 248, 255, 0.95) 100%);
-  border: 1px solid rgba(88, 101, 216, 0.22);
+  background: var(--color-surface-raised);
+  border: 1px solid var(--color-border);
   border-radius: var(--radius-card, 12px);
   padding: 18px 20px 20px;
-  box-shadow:
-    0 4px 20px -2px rgba(88, 101, 216, 0.08),
-    0 1px 3px rgba(24, 32, 51, 0.04);
-  overflow: hidden;
-  transition: all 0.25s ease;
-}
-
-.onboarding-card::before {
-  content: '';
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: 3px;
-  background: linear-gradient(90deg, #5865d8 0%, #38bdf8 100%);
+  box-shadow: var(--shadow-card);
 }
 
 .onboarding-header {
@@ -275,15 +260,14 @@ const steps = computed<GuideStep[]>(() => [
   width: 28px;
   height: 28px;
   border-radius: 8px;
-  background: linear-gradient(135deg, #5865d8 0%, #3b82f6 100%);
-  color: #ffffff;
-  box-shadow: 0 2px 6px rgba(88, 101, 216, 0.3);
+  background: var(--color-primary);
+  color: var(--color-surface-raised);
 }
 
 .onboarding-title {
   font-size: 16px;
   font-weight: 700;
-  color: #182033;
+  color: var(--color-text);
   margin: 0;
   letter-spacing: -0.01em;
 }
@@ -291,16 +275,16 @@ const steps = computed<GuideStep[]>(() => [
 .progress-pill {
   font-size: 11px;
   font-weight: 700;
-  color: #5865d8;
-  background: #eef0ff;
-  border: 1px solid rgba(88, 101, 216, 0.2);
+  color: var(--color-primary);
+  background: var(--color-primary-soft);
+  border: 1px solid var(--color-border);
   padding: 2px 8px;
   border-radius: 999px;
 }
 
 .onboarding-subtitle {
   font-size: 13px;
-  color: var(--color-text-secondary, #596279);
+  color: var(--color-text-secondary);
   margin: 0;
   line-height: 1.45;
 }
@@ -312,7 +296,7 @@ const steps = computed<GuideStep[]>(() => [
   background: transparent;
   border: 1px solid transparent;
   border-radius: 6px;
-  color: var(--color-text-muted, #7c8ba1);
+  color: var(--color-text-muted);
   font-size: 12px;
   padding: 4px 8px;
   cursor: pointer;
@@ -320,15 +304,15 @@ const steps = computed<GuideStep[]>(() => [
 }
 
 .dismiss-btn:hover {
-  background: rgba(24, 32, 51, 0.05);
-  color: var(--color-text-primary, #182033);
+  background: var(--color-surface);
+  color: var(--color-text);
 }
 
 /* 进度条 */
 .progress-track {
   width: 100%;
   height: 4px;
-  background: rgba(88, 101, 216, 0.12);
+  background: var(--color-primary-soft);
   border-radius: 999px;
   margin-bottom: 16px;
   overflow: hidden;
@@ -336,7 +320,7 @@ const steps = computed<GuideStep[]>(() => [
 
 .progress-fill {
   height: 100%;
-  background: linear-gradient(90deg, #5865d8 0%, #38bdf8 100%);
+  background: var(--color-primary);
   border-radius: 999px;
   transition: width 0.35s ease;
 }
@@ -351,27 +335,26 @@ const steps = computed<GuideStep[]>(() => [
 .step-item {
   display: flex;
   gap: 10px;
-  background: #ffffff;
-  border: 1px solid rgba(24, 32, 51, 0.08);
+  background: var(--color-surface-raised);
+  border: 1px solid var(--color-border);
   border-radius: 8px;
   padding: 12px;
-  transition: all 0.2s ease;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
 .step-item:hover:not(.is-disabled) {
-  border-color: rgba(88, 101, 216, 0.35);
-  box-shadow: 0 4px 12px rgba(88, 101, 216, 0.06);
-  transform: translateY(-1px);
+  border-color: var(--color-border-strong);
+  box-shadow: var(--shadow-card);
 }
 
 .step-item.step-completed {
-  background: #fbfdff;
-  border-color: rgba(16, 185, 129, 0.25);
+  background: var(--color-success-soft);
+  border-color: var(--color-border);
 }
 
 .step-item.is-disabled {
   opacity: 0.65;
-  background: #f8fafc;
+  background: var(--color-surface-raised);
 }
 
 .step-icon-wrap {
@@ -379,8 +362,8 @@ const steps = computed<GuideStep[]>(() => [
   width: 32px;
   height: 32px;
   border-radius: 8px;
-  background: #f1f3f9;
-  color: #596279;
+  background: var(--color-page);
+  color: var(--color-text-secondary);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -388,21 +371,21 @@ const steps = computed<GuideStep[]>(() => [
 }
 
 .step-completed .step-icon-wrap {
-  background: #e6f7ef;
-  color: #10b981;
+  background: var(--color-success-soft);
+  color: var(--color-success);
 }
 
 .step-todo .step-icon-wrap {
-  background: #eef0ff;
-  color: #5865d8;
+  background: var(--color-primary-soft);
+  color: var(--color-primary);
 }
 
 .done-mark {
   position: absolute;
   right: -3px;
   bottom: -3px;
-  color: #10b981;
-  background: #ffffff;
+  color: var(--color-success);
+  background: var(--color-surface-raised);
   border-radius: 50%;
   display: flex;
 }
@@ -425,13 +408,13 @@ const steps = computed<GuideStep[]>(() => [
 .step-num {
   font-size: 11px;
   font-weight: 700;
-  color: var(--color-text-muted, #7c8ba1);
+  color: var(--color-text-muted);
 }
 
 .step-title {
   font-size: 13px;
   font-weight: 700;
-  color: var(--color-text-primary, #182033);
+  color: var(--color-text-primary, var(--color-text));
   margin-bottom: 4px;
   line-height: 1.35;
 }
@@ -445,28 +428,28 @@ const steps = computed<GuideStep[]>(() => [
 }
 
 .tag-completed {
-  background: #e6f7ef;
-  color: #059669;
+  background: var(--color-success-soft);
+  color: var(--color-success);
 }
 
 .tag-todo {
-  background: #eef0ff;
-  color: #5865d8;
+  background: var(--color-primary-soft);
+  color: var(--color-primary);
 }
 
 .tag-optional {
-  background: #f3f4f6;
-  color: #4b5563;
+  background: var(--color-surface-raised);
+  color: var(--color-text-secondary);
 }
 
 .tag-disabled {
-  background: #f3f4f6;
-  color: #9ca3af;
+  background: var(--color-surface-raised);
+  color: var(--color-text-muted);
 }
 
 .step-desc {
   font-size: 11.5px;
-  color: var(--color-text-secondary, #596279);
+  color: var(--color-text-secondary);
   line-height: 1.4;
   margin: 0 0 8px;
   display: -webkit-box;
@@ -485,24 +468,24 @@ const steps = computed<GuideStep[]>(() => [
   gap: 3px;
   font-size: 12px;
   font-weight: 600;
-  color: #5865d8;
+  color: var(--color-primary);
   text-decoration: none;
   transition: all 0.15s ease;
 }
 
 .step-link-btn:hover {
-  color: #4351c5;
+  color: var(--color-primary-hover);
   text-decoration: underline;
 }
 
 .step-link-btn.is-primary {
-  color: #3b82f6;
+  color: var(--color-primary);
   font-weight: 700;
 }
 
 .step-disabled-text {
   font-size: 11.5px;
-  color: #9ca3af;
+  color: var(--color-text-muted);
 }
 
 @media (max-width: 1200px) {

@@ -14,11 +14,19 @@ class DefaultOffConfigurationContractTest {
     private final String applicationYaml = readApplicationYaml();
 
     @Test
-    void defaultOffSwitchesRemainFalse() {
+    void zombieAndOverDefensiveSwitchesStayDeleted() {
         assertThat(applicationYaml).contains("${AGENT_MCP_GATEWAY_ENABLED:false}");
-        assertThat(applicationYaml).contains("${MEMORY_JOB_ENABLED:false}");
-        assertThat(applicationYaml).contains("${QUERY_PLAN_ENABLED:false}");
-        assertThat(applicationYaml).contains("${PROMPT_REGISTRY_ENABLED:false}");
+        assertThat(applicationYaml)
+                .doesNotContain("MEMORY_JOB_ENABLED")
+                .doesNotContain("KNOWLEDGE_INDEX_JOBS_ENABLED")
+                .doesNotContain("QUERY_PLAN_ENABLED")
+                .doesNotContain("PROMPT_REGISTRY_ENABLED")
+                .doesNotContain("PLANNING_ENABLED")
+                .doesNotContain("AGENT_SCHEDULING_ENABLED")
+                .doesNotContain("AGENT_WORKER_CONCURRENCY")
+                .doesNotContain("CHAT_ENABLED")
+                .doesNotContain("EMBEDDING_ENABLED")
+                .doesNotContain("agent.capabilities.");
     }
 
     @Test

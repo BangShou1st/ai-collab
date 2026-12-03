@@ -3,6 +3,9 @@ package com.shitulelv.aicollab.document.application.service;
 import com.shitulelv.aicollab.agent.job.AiIndexJobService;
 import com.shitulelv.aicollab.common.exception.BusinessException;
 import com.shitulelv.aicollab.common.exception.ErrorCode;
+import com.shitulelv.aicollab.collaboration.application.port.ProjectEventDraft;
+import com.shitulelv.aicollab.collaboration.application.service.ProjectEventPublicationService;
+import com.shitulelv.aicollab.collaboration.domain.model.ProjectEventType;
 import com.shitulelv.aicollab.document.application.view.DocumentDownloadResource;
 import com.shitulelv.aicollab.document.application.view.DocumentDeletionAcceptedView;
 import com.shitulelv.aicollab.document.application.view.DocumentView;
@@ -52,6 +55,8 @@ public class DocumentApplicationService {
     private final ApplicationEventPublisher events;
     private final DocumentVisibilityRepository visibility;
     private final AiIndexJobService indexJobs;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ProjectEventPublicationService projectEvents;
 
     public DocumentApplicationService(DocumentRepository documents, DocumentStorageGateway storage,
                                       DocumentFilePolicy filePolicy, ProjectAccessGuard accessGuard,
@@ -192,6 +197,7 @@ public class DocumentApplicationService {
         }
         audit.write(projectId, userId, "DOCUMENT_REINDEX_REQUESTED", "PROJECT_DOCUMENT", documentId,
                 Map.of("originalFilename", document.getOriginalFilename()));
+        publishUpdatedEvent(projectId, documentId, userId, document.getOriginalFilename());
         events.publishEvent(new DocumentUploadedEvent(projectId, documentId));
         return view(documents.find(projectId, documentId).orElse(document));
     }
@@ -232,5 +238,20 @@ public class DocumentApplicationService {
                 item.getEmbeddingModel(), item.getEmbeddingDimension(), item.getErrorMessage(),
                 item.getUploadedBy(), item.getUploadedByDisplayName(), item.getIndexedAt(),
                 item.getVersion(), item.getCreatedAt(), item.getUpdatedAt());
+    }
+
+    private void publishUpdatedEvent(UUID projectId, UUID documentId, UUID actorId, String filename) {
+        if (projectEvents == null) return;
+        try {
+            projectEvents.publish(new ProjectEventDraft(projectId, actorId,
+                    ProjectEventType.DOCUMENT_UPDATED, "PROJECT_DOCUMENT", documentId,
+                    "文档「" + filename + "」已请求更新索引",
+                    Map.of("originalFilename", filename)), () -> { });
+        } catch (BusinessException unavailable) {
+            if (unavailable.getErrorCode() != ErrorCode.PROJECT_EVENT_PUBLISH_UNAVAILABLE) {
+                throw unavailable;
+            }
+            log.warn("项目事件 MQ 不可用，文档更新事件仅保留本地审计: documentId={}", documentId);
+        }
     }
 }

@@ -32,6 +32,11 @@ public class CollaborationRateLimiter {
     public static final String PURPOSE_QA = "qa";
     public static final String PURPOSE_AGENT = "agent";
     public static final String PURPOSE_PLANNING = "planning";
+    public static final String PURPOSE_KNOWLEDGE_QA = "KNOWLEDGE_QA";
+    public static final String PURPOSE_AGENT_RUN = "AGENT_RUN";
+    public static final String PURPOSE_TASK_PLAN = "TASK_PLAN";
+
+    private static final long HOUR_MILLIS = 60L * 60L * 1_000L;
 
     private final SlidingWindowRateLimiter window;
     private final Map<String, Deque<Long>> localWindows = new ConcurrentHashMap<>();
@@ -60,6 +65,18 @@ public class CollaborationRateLimiter {
         if (consumeLocal(purpose, userId, limit, windowMillis) > limit) {
             throw new BusinessException(ErrorCode.COLLABORATION_RATE_LIMITED);
         }
+    }
+
+    public void checkKnowledgeQa(UUID userId) {
+        check(PURPOSE_KNOWLEDGE_QA, userId, 60, HOUR_MILLIS);
+    }
+
+    public void checkAgentRun(UUID userId) {
+        check(PURPOSE_AGENT_RUN, userId, 30, 10L * 60L * 1_000L);
+    }
+
+    public void checkTaskPlan(UUID userId) {
+        check(PURPOSE_TASK_PLAN, userId, 10, HOUR_MILLIS);
     }
 
     /**

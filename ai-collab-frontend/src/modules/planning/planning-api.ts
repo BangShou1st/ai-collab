@@ -22,8 +22,8 @@ export const planningApi = {
     httpClient.get<ApiResponse<Array<{ id: string; versionNo: number; sourceType: string; basedOnVersionId: string | null; createdBy: string; createdAt: string }>>>(`${base(projectId)}/${planId}/versions`),
   version: (projectId: string, planId: string, versionId: string) =>
     httpClient.get<ApiResponse<{ version: { id: string; versionNo: number; sourceType: string }; draft: TaskPlanDraft }>>(`${base(projectId)}/${planId}/versions/${versionId}`),
-  action: (projectId: string, planId: string, action: 'cancel' | 'retry-detail' | 'regenerate') =>
-    httpClient.post(`${base(projectId)}/${planId}/${action}`),
+  action: (projectId: string, planId: string, action: 'cancel' | 'retry-detail' | 'regenerate', modelConfigId?: string | null) =>
+    httpClient.post(`${base(projectId)}/${planId}/${action}`, modelConfigId ? { modelConfigId } : undefined),
   save: (projectId: string, planId: string, baseVersionId: string, expectedVersionNo: number, draft: TaskPlanDraft, comment?: string) =>
     httpClient.post(`${base(projectId)}/${planId}/versions`, { baseVersionId, expectedVersionNo, draft, comment }),
   restore: (projectId: string, planId: string, versionId: string) =>

@@ -177,7 +177,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         kernel=kernel,
         prompt_store=store,
         plan_service=app.state.query_plan_service,
-        plan_enabled=resolved.qa_plan_enabled,
+        plan_enabled=True,
+        search_deadline_ms=resolved.qa_search_deadline_ms,
     )
 
     app.state.redis = None
@@ -236,6 +237,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 runtime_db=runtime_db,
                 search_pipeline=app.state.knowledge_search_pipeline,
                 worker_id=worker_id,
+                redis=redis,
             )
             transports[TASK_TYPE_AGENT_RUN] = AgentRunTransport(java, worker_id=worker_id)
         consumer = StreamConsumer(

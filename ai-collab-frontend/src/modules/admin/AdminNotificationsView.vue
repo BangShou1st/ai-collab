@@ -2,15 +2,18 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { Bell, Check, Finished, Refresh, Right } from '@element-plus/icons-vue'
+import { Check, Finished, Refresh, Right } from '@element-plus/icons-vue'
 import { showApiError } from '../../api/api-result'
 import { adminNotificationApi, type AdminNotification } from '../../api/admin-notification-api'
 import { useAdminNotificationStore } from '../../stores/admin-notification-store'
+import EmptyState from '../../shared/EmptyState.vue'
+import PageHeader from '../../shared/PageHeader.vue'
 
 const router = useRouter()
 const notificationStore = useAdminNotificationStore()
 
 const loading = ref(false)
+const loadFailed = ref(false)
 const notifications = ref<AdminNotification[]>([])
 const filterTab = ref<'unread' | 'all'>('unread')
 
@@ -25,6 +28,7 @@ const unreadCount = computed(() => notificationStore.unreadCount)
 
 async function loadNotifications(): Promise<void> {
   loading.value = true
+  loadFailed.value = false
   try {
     const res = await adminNotificationApi.list(false, 100)
     notifications.value = res.data
@@ -34,6 +38,7 @@ async function loadNotifications(): Promise<void> {
       notificationStore.setUnreadCount(notifications.value.filter((n) => !n.isRead).length)
     }
   } catch (err) {
+    loadFailed.value = true
     showApiError(err, '管理通知加载')
   } finally {
     loading.value = false
@@ -94,13 +99,9 @@ onMounted(loadNotifications)
 </script>
 
 <template>
-  <div class="notifications-container">
-    <header class="page-header">
-      <div>
-        <h1 class="page-title">系统通知中心</h1>
-        <p class="page-desc">平台运行事件、模型发布与系统异常告警，与普通项目日常协作消息物理隔离</p>
-      </div>
-      <div class="header-actions">
+  <div class="workspace-page notifications-container">
+    <PageHeader title="系统通知中心" description="集中处理平台通知、模型发布提醒与系统异常告警">
+      <template #actions>
         <el-button :icon="Refresh" @click="loadNotifications">刷新</el-button>
         <el-button
           type="primary"
@@ -111,8 +112,8 @@ onMounted(loadNotifications)
         >
           全部标为已读
         </el-button>
-      </div>
-    </header>
+      </template>
+    </PageHeader>
 
     <!-- 筛选 Tab -->
     <div class="filter-tab-bar">
@@ -128,12 +129,21 @@ onMounted(loadNotifications)
 
     <!-- 通知列表 -->
     <div v-loading="loading" class="notification-list-area">
-      <div v-if="filteredList.length === 0" class="empty-state">
-        <el-icon class="empty-icon"><Bell /></el-icon>
-        <p>{{ filterTab === 'unread' ? '暂无未读系统事件，系统运行良好' : '暂无系统通知记录' }}</p>
+      <div v-if="loadFailed" class="state-panel state-panel--error" role="alert">
+        <div>
+          <strong>通知加载失败</strong>
+          <span>当前状态未知，请重试。</span>
+        </div>
+        <el-button size="small" @click="loadNotifications">重试</el-button>
       </div>
 
-      <div v-else class="notification-stack">
+      <EmptyState
+        v-else-if="filteredList.length === 0 && !loading"
+        :title="filterTab === 'unread' ? '暂无未读事件' : '暂无系统通知'"
+        :description="filterTab === 'unread' ? '系统运行平稳；新事件会在这里提醒。' : '平台运行、模型发布与异常告警会记录在此。'"
+      />
+
+      <div v-else-if="!loadFailed" class="notification-stack">
         <div
           v-for="item in filteredList"
           :key="item.id"
@@ -145,7 +155,7 @@ onMounted(loadNotifications)
               <el-tag
                 size="small"
                 :type="item.level === 'ERROR' ? 'danger' : (item.level === 'WARNING' ? 'warning' : 'primary')"
-                effect="dark"
+                effect="plain"
               >
                 {{ item.level === 'ERROR' ? '异常告警' : (item.level === 'WARNING' ? '重要提醒' : '通知') }}
               </el-tag>
@@ -184,50 +194,38 @@ onMounted(loadNotifications)
 </template>
 
 <style scoped>
-.notifications-container {
-  max-width: 1000px;
-  margin: 0 auto;
-}
-.page-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  margin-bottom: 20px;
-  gap: 16px;
-  flex-wrap: wrap;
-}
-.page-title {
-  font-size: 22px;
-  font-weight: 700;
-  color: #111827;
-  margin: 0 0 4px;
-}
-.page-desc {
-  font-size: 13px;
-  color: #6b7280;
-  margin: 0;
-}
-.header-actions {
-  display: flex;
-  gap: 10px;
-}
+.notifications-container { display: flex; flex-direction: column; gap: 14px; }
 
 .filter-tab-bar {
-  margin-bottom: 16px;
+  padding: 10px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+  background: var(--color-surface);
 }
 
-.empty-state {
-  background: #ffffff;
-  border: 1px dashed #d1d5db;
-  border-radius: 12px;
-  padding: 60px 20px;
-  text-align: center;
-  color: #6b7280;
+.state-panel {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px 16px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+  background: var(--color-surface-raised);
 }
-.empty-icon {
-  font-size: 44px;
-  color: #9ca3af;
-  margin-bottom: 12px;
+.state-panel--error {
+  border-color: var(--color-danger-border);
+  background: var(--color-danger-soft);
+}
+.state-panel strong {
+  display: block;
+  color: var(--color-text);
+}
+.state-panel span {
+  display: block;
+  margin-top: 2px;
+  color: var(--color-text-secondary);
+  font-size: 12px;
 }
 
 .notification-stack {
@@ -236,8 +234,8 @@ onMounted(loadNotifications)
   gap: 12px;
 }
 .notification-card {
-  background: #ffffff;
-  border: 1px solid var(--el-border-color-lighter, #e5e7eb);
+  background: var(--color-surface-raised);
+  border: 1px solid var(--el-border-color-lighter, var(--color-border));
   border-radius: 10px;
   padding: 16px 20px;
   display: flex;
@@ -247,14 +245,16 @@ onMounted(loadNotifications)
   transition: all 0.15s ease;
 }
 .notification-card.is-unread {
-  background: #fdfefe;
-  border-left: 4px solid #2563eb;
+  background: var(--color-surface-raised);
+  border-color: var(--color-primary);
 }
 .notification-card.is-unread.level-error {
-  border-left-color: #ef4444;
+  border-color: var(--color-danger);
+  background: var(--color-danger-soft);
 }
 .notification-card.is-unread.level-warning {
-  border-left-color: #f59e0b;
+  border-color: var(--color-warning);
+  background: var(--color-warning-soft);
 }
 
 .card-left {
@@ -269,18 +269,18 @@ onMounted(loadNotifications)
 }
 .time-stamp {
   font-size: 12px;
-  color: #9ca3af;
+  color: var(--color-text-muted);
   margin-left: 4px;
 }
 .event-title {
   font-size: 15px;
   font-weight: 600;
-  color: #111827;
+  color: var(--color-text);
   margin: 0 0 4px;
 }
 .event-content {
   font-size: 13px;
-  color: #4b5563;
+  color: var(--color-text-secondary);
   margin: 0;
   line-height: 1.5;
 }

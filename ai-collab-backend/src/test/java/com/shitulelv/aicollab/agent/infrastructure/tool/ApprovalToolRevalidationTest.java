@@ -3,6 +3,7 @@ package com.shitulelv.aicollab.agent.infrastructure.tool;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import com.shitulelv.aicollab.agent.application.AgentApprovalService;
 import com.shitulelv.aicollab.agent.application.view.AgentApprovalView;
 import com.shitulelv.aicollab.agent.domain.tool.AgentToolContext;
@@ -43,7 +44,7 @@ import static org.mockito.Mockito.*;
  */
 @ExtendWith(MockitoExtension.class)
 class ApprovalToolRevalidationTest {
-    private final ObjectMapper json = new ObjectMapper();
+    private final ObjectMapper json = new ObjectMapper().registerModule(new JavaTimeModule());
 
     @Mock
     private TaskApplicationService tasks;
@@ -100,6 +101,23 @@ class ApprovalToolRevalidationTest {
 
         // 不抛异常即为成功
         createTaskTool.revalidate(ctx, arguments);
+    }
+
+    @Test
+    void invalidTaskDateOrderIsRejectedBeforeProposalCreation() {
+        AgentToolContext ctx = new AgentToolContext(
+                UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(),
+                "OWNER", false, 0);
+        JsonNode arguments = json.createObjectNode()
+                .put("title", "Invalid dates")
+                .put("startDate", "2026-12-10")
+                .put("dueDate", "2026-12-09");
+
+        assertThatThrownBy(() -> createTaskTool.normalize(ctx, arguments))
+                .isInstanceOf(BusinessException.class)
+                .hasFieldOrPropertyWithValue("errorCode", ErrorCode.VALIDATION_ERROR)
+                .hasMessageContaining("startDate 不能晚于 dueDate");
+        verifyNoInteractions(tasks);
     }
 
     @Test

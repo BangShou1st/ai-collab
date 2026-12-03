@@ -1,6 +1,7 @@
 package com.shitulelv.aicollab.work.application.service;
 
 import com.shitulelv.aicollab.collaboration.application.port.ProjectEventDraft;
+import com.shitulelv.aicollab.collaboration.application.port.ProjectActorSource;
 import com.shitulelv.aicollab.collaboration.application.service.ProjectEventPublicationService;
 import com.shitulelv.aicollab.collaboration.domain.model.ProjectEventType;
 import com.shitulelv.aicollab.common.exception.BusinessException;
@@ -82,7 +83,8 @@ public class MilestoneApplicationService {
         eventPublisher.publish(new ProjectEventDraft(projectId, userId, ProjectEventType.MILESTONE_CREATED,
                         "MILESTONE", entity.getId(),
                         "创建了里程碑「" + entity.getName() + "」",
-                        Map.of("name", entity.getName(), "status", entity.getStatus().name())),
+                        ProjectActorSource.decorate(Map.of("name", entity.getName(),
+                                "status", entity.getStatus().name()))),
                 () -> {
                     milestones.create(entity);
                     audit.write(projectId, userId, "MILESTONE_CREATED", "MILESTONE", entity.getId(),
@@ -110,7 +112,8 @@ public class MilestoneApplicationService {
         eventPublisher.publish(new ProjectEventDraft(projectId, userId, ProjectEventType.MILESTONE_UPDATED,
                         "MILESTONE", milestoneId,
                         "更新了里程碑「" + entity.getName() + "」",
-                        Map.of("name", entity.getName(), "status", entity.getStatus().name())),
+                        ProjectActorSource.decorate(Map.of("name", entity.getName(),
+                                "status", entity.getStatus().name()))),
                 () -> {
                     if (!milestones.update(projectId, entity)) {
                         throw new BusinessException(ErrorCode.VERSION_CONFLICT);
@@ -131,7 +134,8 @@ public class MilestoneApplicationService {
     public void delete(UUID projectId, UUID milestoneId, UUID userId) {
         permissions.requireAdmin(access.requireMember(projectId, userId));
         eventPublisher.publish(new ProjectEventDraft(projectId, userId, ProjectEventType.MILESTONE_DELETED,
-                        "MILESTONE", milestoneId, "删除了一个里程碑", Map.of("name", "已删除")),
+                        "MILESTONE", milestoneId, "删除了一个里程碑",
+                        ProjectActorSource.decorate(Map.of("name", "已删除"))),
                 () -> {
                     if (!milestones.delete(projectId, milestoneId)) {
                         throw new BusinessException(ErrorCode.MILESTONE_NOT_FOUND);

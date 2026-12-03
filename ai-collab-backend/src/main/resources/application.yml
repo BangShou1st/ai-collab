@@ -33,29 +33,6 @@ storage:
 
 embedding:
     local-allowed-targets: "${EMBEDDING_LOCAL_ALLOWED_TARGETS:127.0.0.1:11434,localhost:11434,[::1]:11434}"
-    enabled: "${EMBEDDING_ENABLED:false}"
-    provider: "${EMBEDDING_PROVIDER:OPENAI_COMPATIBLE}"
-    base-url: "${EMBEDDING_BASE_URL:}"
-    path: "${EMBEDDING_PATH:/v1/embeddings}"
-    api-key: "${EMBEDDING_API_KEY:}"
-    model: "${EMBEDDING_MODEL:}"
-    dimensions: "${EMBEDDING_DIMENSIONS:1536}"
-    batch-size: "${EMBEDDING_BATCH_SIZE:16}"
-    connect-timeout: "${EMBEDDING_CONNECT_TIMEOUT:5s}"
-    read-timeout: "${EMBEDDING_READ_TIMEOUT:60s}"
-
-chat:
-    enabled: "${CHAT_ENABLED:false}"
-    provider: "${CHAT_PROVIDER:openai-compatible}"
-    base-url: "${CHAT_BASE_URL:}"
-    path: "${CHAT_PATH:/v1/chat/completions}"
-    api-key: "${CHAT_API_KEY:}"
-    model: "${CHAT_MODEL:}"
-    connect-timeout: "${CHAT_CONNECT_TIMEOUT:5s}"
-    read-timeout: "${CHAT_READ_TIMEOUT:60s}"
-    temperature: "${CHAT_TEMPERATURE:0.2}"
-    max-output-tokens: "${CHAT_MAX_OUTPUT_TOKENS:1200}"
-    json-mode-enabled: "${CHAT_JSON_MODE_ENABLED:true}"
 
 # Provider 扩展参数（D1）：默认关闭，只有显式白名单才下发，且仅对 OPENAI_COMPATIBLE 生效。
 # 允许的字段只有 enableThinking(boolean) 与 reasoningEffort(none/low/medium/high)；
@@ -107,15 +84,6 @@ ai:
         prune-initial-delay: "${AI_INDEX_PRUNE_INITIAL_DELAY:PT5M}"
 
 planning:
-    enabled: "${PLANNING_ENABLED:${CHAT_ENABLED:false}}"
-    provider: "${PLANNING_PROVIDER:${CHAT_PROVIDER:openai-compatible}}"
-    base-url: "${PLANNING_BASE_URL:${CHAT_BASE_URL:}}"
-    path: "${PLANNING_PATH:${CHAT_PATH:/v1/chat/completions}}"
-    api-key: "${PLANNING_API_KEY:${CHAT_API_KEY:}}"
-    model: "${PLANNING_MODEL:${CHAT_MODEL:}}"
-    connect-timeout: "${PLANNING_CONNECT_TIMEOUT:${CHAT_CONNECT_TIMEOUT:5s}}"
-    read-timeout: "${PLANNING_READ_TIMEOUT:${CHAT_READ_TIMEOUT:120s}}"
-    temperature: "${PLANNING_TEMPERATURE:${CHAT_TEMPERATURE:0.2}}"
     max-output-tokens: "${PLANNING_MAX_OUTPUT_TOKENS:6000}"
     max-sources: "${PLANNING_MAX_SOURCES:12}"
     source-codepoint-budget: "${PLANNING_SOURCE_CODEPOINT_BUDGET:16000}"
@@ -160,6 +128,8 @@ project:
             feed-consumer-group: "${ROCKETMQ_PROJECT_EVENT_FEED_GROUP:feed-fanout}"
             unread-consumer-group: "${ROCKETMQ_PROJECT_EVENT_UNREAD_GROUP:unread-counter}"
             notification-consumer-group: "${ROCKETMQ_PROJECT_EVENT_NOTIFICATION_GROUP:notification}"
+            memory-invalidation-consumer-group: "${ROCKETMQ_PROJECT_EVENT_MEMORY_INVALIDATION_GROUP:ai-memory-invalidation}"
+            memory-extraction-consumer-group: "${ROCKETMQ_PROJECT_EVENT_MEMORY_EXTRACTION_GROUP:ai-memory-extraction}"
             max-reconsume-times: "${ROCKETMQ_MAX_RECONSUME_TIMES:5}"
             reconnect-interval: "${ROCKETMQ_RECONNECT_INTERVAL:60s}"
             consume-threads: "${ROCKETMQ_PROJECT_EVENT_CONSUME_THREADS:4}"
@@ -240,8 +210,6 @@ knowledge:
   search:
     worker-base-url: "${KNOWLEDGE_SEARCH_WORKER_BASE_URL:http://ai-worker:9100}"
     deadline-ms: "${KNOWLEDGE_SEARCH_DEADLINE_MS:8000}"
-  index:
-    jobs-enabled: "${KNOWLEDGE_INDEX_JOBS_ENABLED:false}"
   rate-limit-per-user-hour: "${KNOWLEDGE_RATE_LIMIT_PER_USER_HOUR:60}"
 
 # J2 PromptPack：Prompt 资产来源。
@@ -252,19 +220,10 @@ knowledge:
 # refresh-interval <= 0 表示只做启动时的一次尝试，不周期刷新。
 prompt:
   registry:
-    enabled: "${PROMPT_REGISTRY_ENABLED:false}"
     base-url: "${PROMPT_REGISTRY_BASE_URL:http://ai-worker:9100}"
     refresh-interval: "${PROMPT_REGISTRY_REFRESH_INTERVAL:PT5M}"
     connect-timeout: "${PROMPT_REGISTRY_CONNECT_TIMEOUT:PT2S}"
     read-timeout: "${PROMPT_REGISTRY_READ_TIMEOUT:PT5S}"
-
-# W4 query plan（契约见同一冻结文档 §4）：默认 enabled=false（QueryRouter 纯本地规则路由）；
-# 设为 true 后在 QueryRouter 处理复杂查询时可选调用 Python /v1/rag/plan 增强，失败自动回退。
-query:
-  plan:
-    enabled: "${QUERY_PLAN_ENABLED:false}"
-    worker-base-url: "${QUERY_PLAN_WORKER_BASE_URL:http://ai-worker:9100}"
-    deadline-ms: "${QUERY_PLAN_DEADLINE_MS:8000}"
 
 # P1 AI 任务（契约：docs/design/p1-ai-kernel-contract-2026-11-26.md §4）：
 #   enabled=false（默认）= 管理员不能创建记忆抽取任务；补偿扫描与 Redisson 锁客户端都不装配。
@@ -273,7 +232,6 @@ query:
 # 状态机/租约/重试/结果落库全部在 Java；Python 不建任务表、不调度、不发布候选。
 memory:
   job:
-    enabled: "${MEMORY_JOB_ENABLED:false}"
     max-attempts: "${MEMORY_JOB_MAX_ATTEMPTS:3}"
     # claim / heartbeat 的续租时长（契约固定 60s）。
     lease-seconds: "${MEMORY_JOB_LEASE_SECONDS:60}"
@@ -300,13 +258,7 @@ internal:
 
 agent:
   runtime-allowed: ${AGENT_RUNTIME_ALLOWED:true}
-  # 动态调度总开关（生产默认开启）。关闭后保留 AgentRuntimeJob、agentRunTaskExecutor
-  # 与业务 Bean 的完整装配，仅停止 Worker 轮询与规划恢复的后台触发；测试 profile 置 false。
-  scheduling-enabled: ${AGENT_SCHEDULING_ENABLED:true}
-  enabled: ${AGENT_ENABLED:${CHAT_ENABLED:false}}
-  # Agent Worker 执行器并发数（取值 1-4，越界启动失败）：耗时的模型轮次与工具执行在独立线程池中运行，
-  # 满载时本轮 tick 直接放弃派发，不排队、不阻塞调度线程，由数据库租约与恢复机制接管。
-  worker-concurrency: ${AGENT_WORKER_CONCURRENCY:2}
+  enabled: ${AGENT_ENABLED:true}
   context:
     # 应用单次输入上限（token）；模型窗口未知时的保守应用上限
     per-request-input-cap: "${AGENT_CONTEXT_PER_REQUEST_INPUT_CAP:50000}"

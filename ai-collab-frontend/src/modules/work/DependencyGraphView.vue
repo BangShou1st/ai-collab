@@ -3,6 +3,7 @@ import { onMounted, ref, computed } from 'vue'
 import { useRoute } from 'vue-router'
 import { showApiError } from '../../api/api-result'
 import { taskStatusLabel } from '../../shared/display-labels'
+import EmptyState from '../../shared/EmptyState.vue'
 import PageHeader from '../../shared/PageHeader.vue'
 import { projectApi } from '../project/project-api'
 import type { Project } from '../project/types'
@@ -11,7 +12,7 @@ import { visualizationApi, type GraphNode, type GraphEdge } from './visualizatio
 const route = useRoute()
 const projectId = route.params.projectId as string
 
-const props = withDefaults(defineProps<{
+withDefaults(defineProps<{
   embedded?: boolean
 }>(), {
   embedded: false,
@@ -129,12 +130,16 @@ onMounted(load)
   <main class="workspace-page" :class="{ 'embedded-view': embedded }">
     <PageHeader
       v-if="!embedded"
-      eyebrow="项目执行"
-      title="依赖图"
-      :context="project?.name"
+      title="任务中心"
+      description="依赖视图：查看任务前后置关系，定位依赖链中的阻塞点。"
     />
     <section v-loading="loading" class="graph-container">
-      <el-empty v-if="!loading && nodes.length === 0" description="暂无任务数据" :image-size="64" />
+      <EmptyState
+        v-if="!loading && nodes.length === 0"
+        compact
+        title="暂无任务数据"
+        description="建立任务与前置依赖后，这里会展示关系图。"
+      />
       <div v-else class="graph-stage">
       <div class="graph-legend">
         <span><i class="todo" />待办</span><span><i class="progress" />进行中</span>
@@ -195,7 +200,17 @@ onMounted(load)
             @mouseleave="onEdgeLeave"
           />
         </g>
-        <g v-for="node in graphNodes" :key="node.id" class="clickable-node" @click="emit('select-task', node.id)">
+        <g
+          v-for="node in graphNodes"
+          :key="node.id"
+          class="clickable-node"
+          tabindex="0"
+          role="button"
+          :aria-label="`查看任务“${node.title}”详情`"
+          @click="emit('select-task', node.id)"
+          @keydown.enter="emit('select-task', node.id)"
+          @keydown.space.prevent="emit('select-task', node.id)"
+        >
           <rect
             :x="node.x - 90"
             :y="node.y - 31"
@@ -251,7 +266,7 @@ onMounted(load)
   padding: 7px 10px;
   border: 1px solid var(--color-border);
   border-radius: 9px;
-  background: rgba(255, 255, 255, .94);
+  background: var(--color-surface-raised);
   font-size: 12px;
 }
 .graph-legend span { display: flex; align-items: center; gap: 5px; }
@@ -261,9 +276,7 @@ onMounted(load)
 .graph-legend .done { background: var(--color-success); }
 .dependency-graph {
   display: block;
-  background-color: #fafbfe;
-  background-image: radial-gradient(#dfe3ec 1px, transparent 1px);
-  background-size: 18px 18px;
+  background-color: var(--color-surface);
   border: 1px solid var(--color-border);
   border-radius: 12px;
 }
@@ -277,12 +290,19 @@ onMounted(load)
 .clickable-node {
   cursor: pointer;
 }
+.clickable-node:focus-visible rect {
+  stroke: var(--color-focus);
+  stroke-width: 2.5px;
+}
 .clickable-node:hover rect {
   opacity: 1;
   stroke: var(--color-primary);
   stroke-width: 2px;
 }
 .embedded-view {
+  width: 100%;
+  max-width: none;
+  margin: 0;
   padding: 0;
 }
 .embedded-view .graph-container {

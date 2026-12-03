@@ -1,10 +1,12 @@
 package com.shitulelv.aicollab.knowledge.api.controller;
 
 import com.shitulelv.aicollab.knowledge.api.dto.KnowledgeQuestionRequest;
+import com.shitulelv.aicollab.knowledge.api.dto.CreateKnowledgeSessionRequest;
 import com.shitulelv.aicollab.knowledge.application.service.KnowledgeFeedbackService;
 import com.shitulelv.aicollab.knowledge.application.service.KnowledgeQaRelayService;
 import com.shitulelv.aicollab.knowledge.application.service.KnowledgeSessionApplicationService;
 import com.shitulelv.aicollab.knowledge.application.view.KnowledgeAnswerView;
+import com.shitulelv.aicollab.knowledge.application.view.KnowledgeSessionView;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -18,6 +20,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.isNull;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -49,6 +52,34 @@ class KnowledgeControllerTest {
 
         assertThat(controller.ask(projectId, sessionId,
                 new KnowledgeQuestionRequest("问题", List.of()), jwt).data()).isSameAs(view);
+    }
+
+    @Test
+    void createPassesOptionalRequestToSessionService() {
+        CreateKnowledgeSessionRequest request = new CreateKnowledgeSessionRequest("项目风险梳理");
+        KnowledgeSessionView view = new KnowledgeSessionView(
+                sessionId, projectId, request.title(), null, null);
+        when(sessions.create(projectId, request, userId)).thenReturn(view);
+
+        var response = controller.create(projectId, request, jwt);
+
+        assertThat(response.getStatusCode().value()).isEqualTo(201);
+        assertThat(response.getBody()).isNotNull();
+        assertThat(response.getBody().data()).isSameAs(view);
+        verify(sessions).create(projectId, request, userId);
+    }
+
+    @Test
+    void createWithoutBodyRemainsCompatible() {
+        KnowledgeSessionView view = new KnowledgeSessionView(sessionId, projectId, "新会话", null, null);
+        when(sessions.create(projectId, null, userId)).thenReturn(view);
+
+        var response = controller.create(projectId, null, jwt);
+
+        assertThat(response.getStatusCode().value()).isEqualTo(201);
+        assertThat(response.getBody()).isNotNull();
+        assertThat(response.getBody().data()).isSameAs(view);
+        verify(sessions).create(eq(projectId), isNull(), eq(userId));
     }
 
     @Test

@@ -1,6 +1,8 @@
 package com.shitulelv.aicollab.collaboration.infrastructure.mq;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.shitulelv.aicollab.agent.application.AgentMemoryService;
+import com.shitulelv.aicollab.agent.job.AiJobService;
 import com.shitulelv.aicollab.collaboration.application.port.ProjectEventMessenger;
 import com.shitulelv.aicollab.collaboration.application.service.ProjectFeedService;
 import com.shitulelv.aicollab.collaboration.application.service.ProjectUnreadCounterService;
@@ -13,6 +15,8 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.time.Duration;
 
@@ -70,6 +74,30 @@ public class ProjectEventMqConfiguration {
         NotificationConsumer consumer = new NotificationConsumer(dedup, dedupTtl(properties),
                 notifications, members, true);
         return new ProjectEventConsumerRunner(properties.notificationConsumerGroup(),
+                properties.namesrvAddr(), properties.topic(), properties.consumeThreads(),
+                properties.maxReconsumeTimes(), properties.reconnectInterval(), consumer);
+    }
+
+    @Bean
+    @ConditionalOnProperty(name = "project.event.mq.enabled", havingValue = "true")
+    public ProjectEventConsumerRunner aiMemoryInvalidationConsumerRunner(
+            ProjectEventMqProperties properties, ProjectEventDedupStore dedup,
+            AgentMemoryService memories, JdbcTemplate jdbc) {
+        AiMemoryInvalidationConsumer consumer = new AiMemoryInvalidationConsumer(
+                dedup, dedupTtl(properties), memories, jdbc);
+        return new ProjectEventConsumerRunner(properties.memoryInvalidationConsumerGroup(),
+                properties.namesrvAddr(), properties.topic(), properties.consumeThreads(),
+                properties.maxReconsumeTimes(), properties.reconnectInterval(), consumer);
+    }
+
+    @Bean
+    @ConditionalOnProperty(name = "project.event.mq.enabled", havingValue = "true")
+    public ProjectEventConsumerRunner aiMemoryExtractionConsumerRunner(
+            ProjectEventMqProperties properties, ProjectEventDedupStore dedup,
+            AiJobService jobs, StringRedisTemplate redis, JdbcTemplate jdbc) {
+        AiMemoryExtractionConsumer consumer = new AiMemoryExtractionConsumer(
+                dedup, dedupTtl(properties), jobs, redis, jdbc);
+        return new ProjectEventConsumerRunner(properties.memoryExtractionConsumerGroup(),
                 properties.namesrvAddr(), properties.topic(), properties.consumeThreads(),
                 properties.maxReconsumeTimes(), properties.reconnectInterval(), consumer);
     }

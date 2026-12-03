@@ -22,9 +22,14 @@ public record SharedAiProviderView(
         EnumSet<ModelCapability> capabilities,
         double temperature,
         int maxOutputTokens,
+        Integer contextWindowTokens,
         OffsetDateTime publishedAt) {
 
     public static SharedAiProviderView from(SharedAiProvider provider) {
+        return from(provider, null);
+    }
+
+    public static SharedAiProviderView from(SharedAiProvider provider, Integer contextWindowTokens) {
         return new SharedAiProviderView(
                 provider.id(),
                 provider.name(),
@@ -35,6 +40,7 @@ public record SharedAiProviderView(
                 provider.capabilities(),
                 provider.temperature(),
                 provider.maxOutputTokens(),
+                contextWindowTokens,
                 provider.publishedAt());
     }
 }

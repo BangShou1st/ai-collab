@@ -33,6 +33,15 @@ vi.mock('../stores/auth-store', () => ({
 vi.mock('../stores/project-context-store', () => ({
   useProjectContextStore: () => mocks.context!,
 }))
+vi.mock('../stores/admin-notification-store', () => ({
+  useAdminNotificationStore: () => ({ unreadCount: 0, fetchUnreadCount: vi.fn() }),
+}))
+vi.mock('../stores/system-status-store', () => ({
+  useSafeSystemStatusStore: () => ({ maintenanceMode: false }),
+}))
+vi.mock('./MaintenanceAdminBanner.vue', () => ({
+  default: { template: '<div />' },
+}))
 
 const stubs = {
   RouterLink: { template: '<a><slot /></a>' },

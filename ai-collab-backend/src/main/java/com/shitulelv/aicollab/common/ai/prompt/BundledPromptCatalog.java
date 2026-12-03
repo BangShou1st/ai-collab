@@ -20,7 +20,7 @@ import java.util.Objects;
 import java.util.Set;
 
 /**
- * classpath 只读 fallback 目录（{@code prompt.registry.enabled=false}，默认路径）。
+ * classpath 只读 fallback 目录（固定路径）。
  *
  * <p>资产位置固定为 {@code classpath:promptpack/manifest.json} +
  * {@code classpath:promptpack/texts/<key>/<version>.md}，由 Python PromptPack 的

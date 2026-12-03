@@ -322,7 +322,7 @@ function statusTagType(status: TaskStatus): 'info' | 'primary' | 'warning' | 'su
   border-radius: 999px;
   background: var(--color-warning-soft);
   color: var(--color-warning);
-  border: 1px solid rgba(173, 118, 40, 0.35);
+  border: 1px solid var(--color-border);
   white-space: nowrap;
 }
 .assignee-text,
@@ -359,7 +359,7 @@ function statusTagType(status: TaskStatus): 'info' | 'primary' | 'warning' | 'su
 }
 .tbl-btn.danger:hover {
   color: var(--color-danger);
-  border-color: rgba(199, 79, 89, 0.35);
+  border-color: var(--color-danger-border);
   background: var(--color-danger-soft);
 }
 .sr-only {

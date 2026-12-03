@@ -1,456 +1,252 @@
 // @vitest-environment jsdom
-import { flushPromises, mount } from "@vue/test-utils"
-import UserAiSettingsView from "./UserAiSettingsView.vue"
-import CapabilitySuitePanel from "./CapabilitySuitePanel.vue"
-import { userAiApi } from "./user-ai-api"
-import { beforeEach, describe, expect, it, vi } from "vitest"
-import type { UserAiProvider } from "./user-ai-api"
+import { flushPromises, mount } from '@vue/test-utils'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import UserAiSettingsView from './UserAiSettingsView.vue'
+import { BUILTIN_PROVIDER_PROFILES } from './provider-profiles'
+import type { AiProviderConnection, AiProviderModel, SharedAiProviderItem } from './user-ai-api'
 
 const authState = vi.hoisted(() => ({
-  currentUser: { id: "u-1", systemAdmin: false } as { id: string; systemAdmin: boolean } | null,
+  currentUser: { id: 'u-1', systemAdmin: false } as { id: string; systemAdmin: boolean } | null,
   listeners: [] as Array<() => void>,
 }))
-function switchUser(user: { id: string; systemAdmin: boolean } | null) {
-  authState.currentUser = user;
-  authState.listeners.forEach((cb) => cb());
+
+function switchUser(user: { id: string; systemAdmin: boolean } | null): void {
+  authState.currentUser = user
+  authState.listeners.forEach((listener) => listener())
 }
 
 const mocks = vi.hoisted(() => ({
-  list: vi.fn(),
-  listPurposes: vi.fn(),
-  testCapability: vi.fn(),
-  detectAndConfigure: vi.fn(),
-  probeResults: vi.fn(),
-  providerModels: vi.fn(),
-  profiles: vi.fn(),
-  confirm: vi.fn(),
-  success: vi.fn(),
+  connections: vi.fn(),
   sharedProviders: vi.fn(),
-}));
+  profiles: vi.fn(),
+  updateConnectionModel: vi.fn(),
+  deleteConnectionModel: vi.fn(),
+  deleteConnection: vi.fn(),
+  success: vi.fn(),
+  confirm: vi.fn(),
+}))
 
-vi.mock("../../stores/auth-store", () => ({
+vi.mock('../../stores/auth-store', () => ({
   useAuthStore: () => ({
     get currentUser() {
-      return authState.currentUser;
+      return authState.currentUser
     },
-    $subscribe: (cb: () => void) => {
-      authState.listeners.push(cb);
+    $subscribe: (listener: () => void) => {
+      authState.listeners.push(listener)
     },
   }),
-}));
-vi.mock("./user-ai-api", () => ({
-  userAiApi: {
-    list: mocks.list, listPurposes: mocks.listPurposes,
-    testCapability: mocks.testCapability, detectAndConfigure: mocks.detectAndConfigure,
-    probeResults: mocks.probeResults,
-    models: mocks.providerModels, profiles: mocks.profiles,
-    sharedProviders: mocks.sharedProviders,
-    create: vi.fn(), update: vi.fn(), remove: vi.fn(), setDefault: vi.fn(), test: vi.fn(),
-    assignPurpose: vi.fn(), unassignPurpose: vi.fn(), discoverUnsavedModels: vi.fn(),
-  },
-}));
-vi.mock("element-plus", () => ({
-  ElMessage: { success: mocks.success, error: vi.fn(), warning: vi.fn() },
-  ElMessageBox: { confirm: mocks.confirm },
-}));
+}))
 
-const response = <T,>(data: T): { data: T } => ({ data });
-const customProvider = (over: Partial<UserAiProvider> = {}): UserAiProvider => ({
-  id: "c-1", name: "我的网关", shared: false, providerType: "OPENAI_COMPATIBLE",
-  baseUrl: "https://api.example.com", apiPath: "/v1/chat/completions", hasApiKey: true,
-  modelName: "my-model", enabled: true, isDefault: true, temperature: 0.2, maxOutputTokens: 1200,
-  capabilities: ["CHAT", "STREAMING"], updatedAt: "2026-10-20T00:00:00Z", ...over,
-});
+vi.mock('./user-ai-api', () => ({
+  userAiApi: {
+    connections: mocks.connections,
+    sharedProviders: mocks.sharedProviders,
+    profiles: mocks.profiles,
+    updateConnectionModel: mocks.updateConnectionModel,
+    deleteConnectionModel: mocks.deleteConnectionModel,
+    deleteConnection: mocks.deleteConnection,
+  },
+}))
+vi.mock('element-plus', () => ({
+  ElMessage: { success: mocks.success },
+  ElMessageBox: { confirm: mocks.confirm },
+}))
+vi.mock('../../api/api-result', () => ({
+  showApiError: vi.fn(),
+}))
+
+const response = <T>(data: T): { data: T } => ({ data })
+
+const model = (over: Partial<AiProviderModel> = {}): AiProviderModel => ({
+  id: 'model-1',
+  modelConfigId: 'model-config-1',
+  name: '快速模型',
+  modelName: 'fast-model',
+  enabled: true,
+  shared: false,
+  sharedStatus: 'UNPUBLISHED',
+  temperature: 0.2,
+  maxOutputTokens: 8192,
+  contextWindowTokens: 128000,
+  capabilities: ['CHAT', 'STREAMING'],
+  hasApiKey: true,
+  updatedAt: '2026-12-02T00:00:00Z',
+  pricePer1kInput: 0.1,
+  pricePer1kOutput: 0.2,
+  ...over,
+})
+
+const connection = (over: Partial<AiProviderConnection> = {}): AiProviderConnection => ({
+  id: 'conn-1',
+  name: '生产网关',
+  scope: 'PERSONAL',
+  providerType: 'OPENAI_COMPATIBLE',
+  baseUrl: 'https://gateway.example.com',
+  apiPath: '/v1/chat/completions',
+  enabled: true,
+  hasApiKey: true,
+  updatedAt: '2026-12-02T00:00:00Z',
+  models: [model()],
+  ...over,
+})
 
 const stubs = {
-  PageHeader: { template: "<header />" },
-  EmptyState: { template: "<div />" },
-  ElButton: { inheritAttrs: false, template: '<button v-bind="$attrs"><slot /></button>' },
-  ElCard: { template: '<section><slot name="header" /><slot /></section>' },
-  ElInput: { template: "<textarea />" },
-  "el-select": {
-    inheritAttrs: false,
-    props: { modelValue: { type: String, default: "" }, disabled: { type: Boolean, default: false } },
-    emits: ["update:modelValue", "change"],
-    methods: {
-      select(this: { $emit: (event: string, value: string) => void }, value: string) {
-        this.$emit("update:modelValue", value);
-        this.$emit("change", value);
-      },
-    },
-    template: '<div v-bind="$attrs"><slot /></div>',
+  PageHeader: {
+    props: ['title', 'description'],
+    template: '<header>{{ title }} {{ description }}<slot name="actions" /></header>',
   },
-  "el-option": { props: ["label", "value", "disabled"], template: '<span>{{ label }}</span>' },
-  ElSkeleton: { template: "<div />" },
-  "el-checkbox": { inheritAttrs: false, template: '<label v-bind="$attrs"><slot /></label>' },
-  "el-checkbox-group": { template: "<div><slot /></div>" },
-  "el-radio-group": { template: "<div><slot /></div>" },
-  "el-radio-button": { template: "<label><slot /></label>" },
-  "el-empty": { template: '<div class="el-empty-stub"><slot /></div>' },
-  "el-icon": { template: '<span><slot /></span>' },
-  "el-dropdown": { template: '<div><slot /><slot name="dropdown" /></div>' },
-  "el-dropdown-menu": { template: '<div><slot /></div>' },
-  "el-dropdown-item": { template: '<div><slot /></div>' },
-  ElTag: { props: ["type", "size"], template: '<span class="el-tag-stub"><slot /></span>' },
-  ElAlert: { props: ["title", "description", "type"], template: '<div>{{ title }} {{ description }}<slot /></div>' },
-  RouterLink: { props: ["to"], template: '<a :href="typeof to === \'string\' ? to : to?.path"><slot /></a>' },
-  ProviderFormDialog: { template: "<div />" },
-};
+  EmptyState: {
+    props: ['title', 'description'],
+    template: '<div class="empty-state-stub">{{ title }} {{ description }}<slot /></div>',
+  },
+  ElButton: {
+    inheritAttrs: false,
+    props: ['disabled'],
+    template: '<button v-bind="$attrs" :disabled="disabled"><slot /></button>',
+  },
+  ElTag: { props: ['type'], template: '<span class="el-tag-stub"><slot /></span>' },
+  ElSwitch: {
+    props: ['modelValue', 'size', 'loading', 'disabled'],
+    emits: ['update:modelValue'],
+    template:
+      '<input class="el-switch-stub" type="checkbox" :checked="modelValue" @change="$emit(\'update:modelValue\', $event.target.checked)" />',
+  },
+  RouterLink: {
+    props: ['to'],
+    template: '<a :href="typeof to === \'string\' ? to : to?.path"><slot /></a>',
+  },
+  ProviderFormDialog: { template: '<div />' },
+  ModelFormDialog: { template: '<div />' },
+  CapabilitySuitePanel: { template: '<div class="probe-stub" />' },
+}
 
 function mountView() {
-  return mount(UserAiSettingsView, { global: { directives: { loading: () => undefined }, stubs } });
-}
-
-function buttonByText(wrapper: ReturnType<typeof mountView>, text: string) {
-  return wrapper.findAll("button").find((b) => b.text() === text);
-}
-
-type PurposeOverridesVm = {
-  overrides: Record<string, string>;
-  confirmedOverrides: Record<string, string>;
-  purposeSaving: Record<string, boolean>;
-};
-type SelectStub = {
-  vm: { select: (value: string) => void };
-  props: (name: string) => unknown;
-};
-
-function purposeView(wrapper: ReturnType<typeof mountView>): PurposeOverridesVm {
-  return wrapper.vm as unknown as PurposeOverridesVm;
-}
-
-function purposeSelect(wrapper: ReturnType<typeof mountView>, purpose: string) {
-  return wrapper.findComponent(`[data-test="purpose-select-${purpose}"]`) as unknown as SelectStub;
-}
-
-async function choosePurpose(wrapper: ReturnType<typeof mountView>, purpose: string, value: string) {
-  await purposeSelect(wrapper, purpose).vm.select(value);
+  return mount(UserAiSettingsView, {
+    global: { directives: { loading: () => undefined }, stubs },
+  })
 }
 
 beforeEach(() => {
-  vi.resetAllMocks();
-  authState.currentUser = { id: "u-1", systemAdmin: false };
-  authState.listeners = [];
-  mocks.list.mockResolvedValue(response([]));
-  mocks.sharedProviders.mockResolvedValue(response([]));
-  mocks.listPurposes.mockResolvedValue(response({}));
-  mocks.probeResults.mockResolvedValue(response([]));
-  mocks.providerModels.mockResolvedValue(response(["my-model"]));
-  mocks.profiles.mockRejectedValue(new Error("profiles unavailable"));
-  mocks.testCapability.mockResolvedValue(response({}));
-  mocks.detectAndConfigure.mockResolvedValue(response({
-    steps: [
-      { mode: "CONNECTIVITY", status: "PASS", detail: null, errorCode: null, latencyMs: 30 },
-      { mode: "STREAMING", status: "PASS", detail: null, errorCode: null, latencyMs: 40 },
-    ],
-    writeBack: { applied: true, reason: null, capabilitiesAfter: ["CHAT", "STREAMING"] },
-    generationRequests: 2,
-  }));
-  mocks.confirm.mockResolvedValue(true);
-});
+  vi.resetAllMocks()
+  authState.currentUser = { id: 'u-1', systemAdmin: false }
+  authState.listeners = []
+  mocks.connections.mockResolvedValue(response([]))
+  mocks.sharedProviders.mockResolvedValue(response([]))
+  mocks.profiles.mockResolvedValue(response(BUILTIN_PROVIDER_PROFILES))
+  mocks.updateConnectionModel.mockResolvedValue({ data: {} })
+  mocks.confirm.mockResolvedValue(true)
+})
 
-describe("UserAiSettingsView model sources", () => {
-  it("renders only shared and custom model sections", async () => {
-    const wrapper = mountView();
-    await flushPromises();
-    expect(wrapper.text()).toContain("全站共享");
-    expect(wrapper.text()).toContain("你的模型");
-    expect(wrapper.text()).not.toContain("推荐连接");
-    expect(wrapper.find(".provider-tile").exists()).toBe(false);
-    expect(mocks.providerModels).not.toHaveBeenCalled();
-    wrapper.unmount();
-  });
+describe('UserAiSettingsView connection-first structure', () => {
+  it('removes purpose assignment and default-model UI and calls', async () => {
+    mocks.connections.mockResolvedValue(response([connection()]))
+    const wrapper = mountView()
+    await flushPromises()
 
-  it("shows an error state instead of faking defaults when purposes fail", async () => {
-    mocks.listPurposes.mockRejectedValueOnce(new Error("boom"));
-    const wrapper = mountView();
-    await flushPromises();
-    expect(wrapper.text()).toContain("加载失败，请重试");
-    expect(buttonByText(wrapper, "重试")).toBeTruthy();
-    mocks.listPurposes.mockResolvedValue(response({ KNOWLEDGE_CHAT: "p-1" }));
-    await buttonByText(wrapper, "重试")?.trigger("click");
-    await flushPromises();
-    expect(wrapper.text()).not.toContain("加载失败，请重试");
-    wrapper.unmount();
-  });
-});
+    expect(wrapper.text()).not.toContain('用途分配')
+    expect(wrapper.text()).not.toContain('设为默认')
+    expect(wrapper.text()).not.toContain('应用到全部用途')
+    expect(wrapper.text()).toContain('管理自己的服务商连接与模型')
+    wrapper.unmount()
+  })
 
-describe("UserAiSettingsView state accuracy", () => {
-  it("keeps the AI config unknown, not empty, when loading fails", async () => {
-    mocks.list.mockRejectedValue(new Error("boom"));
-    const wrapper = mountView();
-    await flushPromises();
-    expect(wrapper.text()).toContain("AI 配置加载失败，当前状态未知");
-    expect(wrapper.text()).not.toContain("还没有自定义模型");
-    wrapper.unmount();
-  });
+  it('groups models under their service-provider connection card', async () => {
+    mocks.connections.mockResolvedValue(
+      response([
+        connection({
+          models: [
+            model(),
+            model({
+              id: 'model-2',
+              modelConfigId: 'model-config-2',
+              name: '规划模型',
+              modelName: 'planner',
+            }),
+          ],
+        }),
+        connection({ id: 'conn-2', name: '备用网关', models: [] }),
+      ]),
+    )
+    const wrapper = mountView()
+    await flushPromises()
 
-  it("never probes a model without an explicit click, including a refresh", async () => {
-    mocks.list.mockRejectedValueOnce(new Error("boom"));
-    const wrapper = mountView();
-    await flushPromises();
-    expect(wrapper.text()).toContain("AI 配置加载失败");
-    mocks.list.mockResolvedValue(response([customProvider()]));
-    await buttonByText(wrapper, "重试")?.trigger("click");
-    await flushPromises();
-    expect(wrapper.text()).toContain("默认模型：我的网关 · my-model")
-    expect(mocks.testCapability).not.toHaveBeenCalled();
-    // 页面加载与重试都不得自动发起模型目录请求
-    expect(mocks.providerModels).not.toHaveBeenCalled();
-    wrapper.unmount();
-  });
+    expect(wrapper.findAll('.connection-group')).toHaveLength(2)
+    expect(wrapper.findAll('.model-tile')).toHaveLength(2)
+    expect(wrapper.find('.connection-group').text()).toContain('生产网关')
+    expect(wrapper.find('.connection-group').text()).toContain('2 个模型')
+    expect(wrapper.text()).toContain('快速模型')
+    expect(wrapper.text()).toContain('规划模型')
+    expect(wrapper.text()).toContain('备用网关')
+    wrapper.unmount()
+  })
 
-  it("describes the resolved default per purpose with readiness derived from probe evidence", async () => {
-    // 未测过任何探针：知识问答显示“未验证”（不是可用，也不是不可用）。
-    mocks.list.mockResolvedValue(response([customProvider()]));
-    const wrapper = mountView();
-    await flushPromises();
-    expect(wrapper.text()).toContain("默认模型：我的网关 · my-model · 已启用");
-    expect(wrapper.text()).toContain("未验证");
-    expect(wrapper.text()).not.toContain("知识问答我的网关默认模型：我的网关 · my-model · 已启用 可用");
-    wrapper.unmount();
-  });
+  it('keeps shared models visible and translates vector/rerank capability labels', async () => {
+    const shared: SharedAiProviderItem = {
+      id: 'shared-rerank',
+      name: '共享模型组',
+      providerType: 'OPENAI_COMPATIBLE',
+      modelName: 'bge-reranker',
+      enabled: true,
+      status: 'PUBLISHED',
+      capabilities: ['EMBEDDING', 'RERANK'],
+      temperature: 0.1,
+      maxOutputTokens: 512,
+      publishedAt: '2026-12-02T00:00:00Z',
+      contextWindowTokens: 32000,
+    }
+    mocks.sharedProviders.mockResolvedValue(response([shared]))
+    const wrapper = mountView()
+    await flushPromises()
 
-  it("marks a purpose READY only when its required probe passed, not on connectivity alone", async () => {
-    mocks.list.mockResolvedValue(response([customProvider()]));
-    // 连接通过 + 流式通过 → 知识问答“可用”；规划（依赖 PLANNING_JSON）仍“未验证”。
-    mocks.probeResults.mockResolvedValue(response([
-      { mode: "CONNECTIVITY", status: "PASS", model: "my-model", detail: null, errorCode: null, latencyMs: 80, testedAt: "2026-10-24T00:00:00Z", stale: false },
-      { mode: "STREAMING", status: "PASS", model: "my-model", detail: null, errorCode: null, latencyMs: 220, testedAt: "2026-10-24T00:00:00Z", stale: false },
-    ]));
-    const wrapper = mountView();
-    await flushPromises();
-    const knowledgeRow = wrapper.text().match(/知识问答[\s\S]*?(可用|未验证|不可用|未启用所需能力)/)?.[1] ?? "";
-    expect(knowledgeRow).toBe("可用");
-    const planningRow = wrapper.text().match(/AI 规划[\s\S]*?(可用|未验证|不可用|未启用所需能力)/)?.[1] ?? "";
-    expect(planningRow).toBe("未验证");
-    wrapper.unmount();
-  });
+    expect(wrapper.find('.shared-group').text()).toContain('bge-reranker')
+    expect(wrapper.find('.shared-group').text()).toContain('向量化')
+    expect(wrapper.find('.shared-group').text()).toContain('结果重排')
+    expect(wrapper.find('.shared-group').text()).toContain('32K')
+    wrapper.unmount()
+  })
 
-  it("marks readiness stale when the config changed after the probe", async () => {
-    mocks.list.mockResolvedValue(response([customProvider()]));
-    mocks.probeResults.mockResolvedValue(response([
-      { mode: "STREAMING", status: "PASS", model: "my-model", detail: null, errorCode: null, latencyMs: 220, testedAt: "2026-10-23T00:00:00Z", stale: true },
-    ]));
-    const wrapper = mountView();
-    await flushPromises();
-    const knowledgeRow = wrapper.text().match(/知识问答[\s\S]*?(可用|未验证|不可用|未启用所需能力)/)?.[1] ?? "";
-    expect(knowledgeRow).toBe("未验证");
-    expect(wrapper.text()).toContain("已过期（配置已变更）");
-    wrapper.unmount();
-  });
+  it('shows a real unknown state when loading fails instead of empty defaults', async () => {
+    mocks.connections.mockRejectedValue(new Error('boom'))
+    const wrapper = mountView()
+    await flushPromises()
 
-  it("explains an unresolvable purpose when no default or override exists", async () => {
-    mocks.list.mockResolvedValue(response([customProvider({ isDefault: false })]));
-    const wrapper = mountView();
-    await flushPromises();
-    expect(wrapper.text()).toContain("没有默认模型，也没有该用途的覆盖，当前不可用");
-    wrapper.unmount();
-  });
+    expect(wrapper.text()).toContain('AI 配置加载失败，当前状态未知')
+    expect(wrapper.text()).not.toContain('还没有服务商连接')
+    wrapper.unmount()
+  })
 
-  it("marks a purpose blocked when its override points at a disabled provider", async () => {
-    mocks.list.mockResolvedValue(response([
-      customProvider({ id: "d-1", name: "默认网关", isDefault: true, enabled: true }),
-      customProvider({ id: "o-1", name: "停用覆盖", enabled: false, isDefault: false }),
-    ]));
-    mocks.listPurposes.mockResolvedValue(response({ AGENT: "o-1" }));
-    const wrapper = mountView();
-    await flushPromises();
-    expect(wrapper.text()).toContain("用途覆盖指向已停用的模型“停用覆盖”，该用途当前不可用");
-    expect(wrapper.text()).toContain("停用覆盖（已停用）");
-    expect(wrapper.text()).not.toContain("o-1");
-    wrapper.unmount();
-  });
+  it('toggles a model with the complete CRUD payload', async () => {
+    mocks.connections.mockResolvedValue(response([connection()]))
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.find('.el-switch-stub').setValue(false)
+    await flushPromises()
 
-  it("runs the unified capability suite on one explicit click for a custom provider", async () => {
-    mocks.list.mockResolvedValue(response([customProvider()]));
-    const wrapper = mountView();
-    await flushPromises();
-    await buttonByText(wrapper, "检测并配置")?.trigger("click");
-    await flushPromises();
-    // 一次确认只发起一次后端编排调用（串行步骤在后端执行）
-    expect(mocks.detectAndConfigure).toHaveBeenCalledTimes(1);
-    expect(mocks.detectAndConfigure).toHaveBeenCalledWith("c-1", { planning: false, nativeTools: false });
-    expect(mocks.testCapability).not.toHaveBeenCalled();
-    expect(wrapper.text()).toContain("连接（真实生成）");
-    expect(wrapper.text()).toContain("流式输出");
-    wrapper.unmount();
-  });
+    expect(mocks.updateConnectionModel).toHaveBeenCalledWith('conn-1', 'model-1', {
+      name: '快速模型',
+      modelName: 'fast-model',
+      enabled: false,
+      temperature: 0.2,
+      maxOutputTokens: 8192,
+      capabilities: ['CHAT', 'STREAMING'],
+      contextWindowTokens: 128000,
+      pricePer1kInput: 0.1,
+      pricePer1kOutput: 0.2,
+    })
+    wrapper.unmount()
+  })
 
-  it("hides the system Embedding admin entry from members", async () => {
-    const wrapper = mountView();
-    await flushPromises();
-    expect(wrapper.text()).toContain("知识库检索使用管理员配置的模型");
-    expect(wrapper.text()).not.toContain("前往系统 Embedding 管理");
-    expect(wrapper.findAll('a[href="/admin/embedding"]')).toHaveLength(0);
-    wrapper.unmount();
-  });
+  it('drops the previous user connections on account switch', async () => {
+    mocks.connections.mockResolvedValue(response([connection()]))
+    const wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.text()).toContain('生产网关')
 
-  it("shows the system Embedding admin entry only to system admins", async () => {
-    authState.currentUser = { id: "u-1", systemAdmin: true };
-    const wrapper = mountView();
-    await flushPromises();
-    expect(wrapper.text()).toContain("前往系统 Embedding 管理");
-    expect(wrapper.findAll('a[href="/admin/embedding"]')).toHaveLength(1);
-    wrapper.unmount();
-  });
-
-  it("drops the previous user's configuration on account switch", async () => {
-    mocks.list.mockResolvedValue(response([customProvider()]));
-    const wrapper = mountView();
-    await flushPromises();
-    expect(wrapper.text()).toContain("我的网关");
-
-    mocks.list.mockResolvedValue(response([]));
-    mocks.listPurposes.mockResolvedValue(response({}));
-    switchUser({ id: "u-2", systemAdmin: false });
-    await flushPromises();
-
-    expect(wrapper.text()).not.toContain("我的网关");
-    expect(wrapper.text()).toContain("还没有保存任何模型配置");
-    wrapper.unmount();
-  });
-});
-
-describe("UserAiSettingsView purpose override saving", () => {
-  it("disables re-entry while saving and shows saved feedback on success", async () => {
-    mocks.list.mockResolvedValue(response([customProvider()]));
-    mocks.listPurposes.mockResolvedValue(response({}));
-    let releaseSave: (() => void) | undefined;
-    vi.mocked(userAiApi.assignPurpose).mockImplementation(
-      () => new Promise<void>((resolve) => { releaseSave = resolve; }),
-    );
-    const wrapper = mountView();
-    await flushPromises();
-
-    await choosePurpose(wrapper, "AGENT", "c-1");
-    const agent = purposeSelect(wrapper, "AGENT");
-    expect(purposeView(wrapper).purposeSaving.AGENT).toBe(true);
-    expect(agent.props("disabled")).toBe(true);
-
-    releaseSave?.();
-    await flushPromises();
-    expect(purposeView(wrapper).purposeSaving.AGENT).toBe(false);
-    expect(purposeView(wrapper).confirmedOverrides.AGENT).toBe("c-1");
-    expect(mocks.success).toHaveBeenCalledWith("用途覆盖已保存");
-    wrapper.unmount();
-  });
-
-  it("rolls back to the backend-confirmed value when saving fails", async () => {
-    mocks.list.mockResolvedValue(response([customProvider()]));
-    mocks.listPurposes.mockResolvedValue(response({ AGENT: "c-1" }));
-    vi.mocked(userAiApi.unassignPurpose).mockRejectedValueOnce(new Error("boom"));
-    const wrapper = mountView();
-    await flushPromises();
-    expect(purposeView(wrapper).overrides.AGENT).toBe("c-1");
-
-    await choosePurpose(wrapper, "AGENT", "");
-    await flushPromises();
-
-    expect(purposeView(wrapper).overrides.AGENT).toBe("c-1");
-    expect(purposeView(wrapper).confirmedOverrides.AGENT).toBe("c-1");
-    expect(purposeView(wrapper).purposeSaving.AGENT).toBe(false);
-    expect(mocks.success).not.toHaveBeenCalled();
-    wrapper.unmount();
-  });
-});
-
-describe("UserAiSettingsView capability suite panel", () => {
-  it("keeps the capability suite collapsed until explicitly expanded", async () => {
-    mocks.list.mockResolvedValue(response([customProvider()]));
-    const wrapper = mountView();
-    await flushPromises();
-    const panel = wrapper.findComponent(CapabilitySuitePanel);
-    expect(panel.exists()).toBe(true);
-    // jsdom 的 getComputedStyle 在此环境不可靠，直接断言 v-show 写入的内联 display
-    const bodyDisplay = () => (wrapper.find(".suite-panel__body").element as HTMLElement).style.display;
-    expect(bodyDisplay()).toBe("none");
-    expect(panel.text()).toContain("已验证");
-    await wrapper.find('[data-test="suite-toggle"]').trigger("click");
-    expect(bodyDisplay()).toBe("");
-    await buttonByText(wrapper, "检测并配置")?.trigger("click");
-    await flushPromises();
-    expect(mocks.detectAndConfigure).toHaveBeenCalledTimes(1);
-    wrapper.unmount();
-  });
-});
-
-describe("UserAiSettingsView shared providers", () => {
-  const sharedItem = {
-    id: "sp-1",
-    name: "DeepSeek V3",
-    providerType: "OPENAI_COMPATIBLE" as const,
-    modelName: "deepseek-chat",
-    enabled: true,
-    status: "PUBLISHED",
-    capabilities: ["CHAT", "STREAMING"],
-    temperature: 0.7,
-    maxOutputTokens: 4096,
-    publishedAt: "2026-11-04T12:00:00Z",
-  };
-
-  it("displays shared providers with no test, probe or delete buttons", async () => {
-    mocks.sharedProviders.mockResolvedValue(response([sharedItem]));
-    const wrapper = mountView();
-    await flushPromises();
-
-    expect(wrapper.text()).toContain("DeepSeek V3");
-    expect(wrapper.text()).toContain("全站共享");
-    expect(wrapper.text()).toContain("deepseek-chat");
-
-    // 不出现测试、探测或删除按钮
-    const allButtons = wrapper.findAll("button").map((b) => b.text());
-    expect(allButtons).not.toContain("测试连接");
-    expect(allButtons).not.toContain("检测并配置");
-    expect(allButtons).not.toContain("流式测试");
-
-    wrapper.unmount();
-  });
-
-  it("renders custom providers only in the personal model list", async () => {
-    mocks.list.mockResolvedValue(response([customProvider()]));
-    mocks.sharedProviders.mockResolvedValue(response([sharedItem]));
-    const wrapper = mountView();
-    await flushPromises();
-
-    expect(wrapper.find(".shared-card").text()).toContain("DeepSeek V3");
-    expect(wrapper.find(".shared-card").text()).not.toContain("我的网关");
-    expect(wrapper.find(".model-row").text()).toContain("我的网关");
-    expect(wrapper.findAll('[data-test="detect-and-configure"]')).toHaveLength(1);
-    wrapper.unmount();
-  });
-
-  it("treats a published shared model as ready without local probes", async () => {
-    mocks.sharedProviders.mockResolvedValue(response([sharedItem]));
-    mocks.listPurposes.mockResolvedValue(response({ KNOWLEDGE_CHAT: "sp-1" }));
-    const wrapper = mountView();
-    await flushPromises();
-
-    const knowledgeRow = wrapper.text().match(/知识问答[\s\S]*?(可用|未验证|不可用|未启用所需能力)/)?.[1] ?? "";
-    expect(knowledgeRow).toBe("可用");
-    expect(mocks.probeResults).not.toHaveBeenCalled();
-    wrapper.unmount();
-  });
-
-  it("allows selecting shared provider for purpose assignment", async () => {
-    mocks.sharedProviders.mockResolvedValue(response([sharedItem]));
-    const wrapper = mountView();
-    await flushPromises();
-
-    const applyAllBtn = buttonByText(wrapper, "一键应用到全部用途");
-    expect(applyAllBtn).toBeTruthy();
-    await applyAllBtn?.trigger("click");
-    await flushPromises();
-
-    expect(userAiApi.assignPurpose).toHaveBeenCalledWith("KNOWLEDGE_CHAT", "sp-1");
-    expect(userAiApi.assignPurpose).toHaveBeenCalledWith("PLANNING", "sp-1");
-    expect(userAiApi.assignPurpose).toHaveBeenCalledWith("AGENT", "sp-1");
-    wrapper.unmount();
-  });
-});
-
-
-
-
-
-
+    mocks.connections.mockResolvedValue(response([]))
+    switchUser({ id: 'u-2', systemAdmin: false })
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('生产网关')
+    expect(wrapper.text()).toContain('还没有服务商连接')
+    wrapper.unmount()
+  })
+})

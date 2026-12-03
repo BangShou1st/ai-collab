@@ -1,6 +1,7 @@
 package com.shitulelv.aicollab.work.application.service;
 
 import com.shitulelv.aicollab.collaboration.application.port.ProjectEventDraft;
+import com.shitulelv.aicollab.collaboration.application.port.ProjectActorSource;
 import com.shitulelv.aicollab.collaboration.application.service.ProjectEventPublicationService;
 import com.shitulelv.aicollab.collaboration.domain.model.ProjectEventType;
 import com.shitulelv.aicollab.common.exception.BusinessException;
@@ -20,6 +21,7 @@ import com.shitulelv.aicollab.work.domain.model.TaskDependencyEdge;
 import com.shitulelv.aicollab.work.domain.model.TaskPriority;
 import com.shitulelv.aicollab.work.domain.model.TaskStatus;
 import com.shitulelv.aicollab.work.domain.policy.TaskDependencyPolicy;
+import com.shitulelv.aicollab.work.domain.policy.TaskDateRangePolicy;
 import com.shitulelv.aicollab.work.domain.policy.TaskStatusPolicy;
 import com.shitulelv.aicollab.work.domain.policy.WorkPermissionPolicy;
 import com.shitulelv.aicollab.work.infrastructure.entity.TaskEntity;
@@ -106,7 +108,7 @@ public class TaskApplicationService {
 
     public TaskView create(UUID projectId, CreateTaskRequest request, UUID userId) {
         permissions.requireAdmin(access.requireMember(projectId, userId));
-        validateDates(request.startDate(), request.dueDate());
+        TaskDateRangePolicy.validate(request.startDate(), request.dueDate());
         projectDates.validate(projectId, request.startDate(), request.dueDate(), null);
         validateReferences(projectId, request.milestoneId(), request.assigneeId());
         TaskEntity entity = new TaskEntity();
@@ -129,8 +131,9 @@ public class TaskApplicationService {
         eventPublisher.publish(new ProjectEventDraft(projectId, userId, ProjectEventType.TASK_CREATED,
                         "TASK", entity.getId(),
                         "创建了任务「" + entity.getTitle() + "」",
-                        Map.of("title", entity.getTitle(), "status", entity.getStatus().name(),
-                                "priority", entity.getPriority().name())),
+                        ProjectActorSource.decorate(Map.of("title", entity.getTitle(),
+                                "status", entity.getStatus().name(),
+                                "priority", entity.getPriority().name()))),
                 () -> {
                     tasks.create(entity);
                     audit.write(projectId, userId, "TASK_CREATED", "TASK", entity.getId(),
@@ -161,7 +164,7 @@ public class TaskApplicationService {
                 throw new BusinessException(
                         ErrorCode.VALIDATION_ERROR, "管理员更新必须提供 title、status 和 priority");
             }
-            validateDates(request.startDate(), request.dueDate());
+            TaskDateRangePolicy.validate(request.startDate(), request.dueDate());
             projectDates.validate(projectId, request.startDate(), request.dueDate(), null);
             validateReferences(projectId, request.milestoneId(), request.assigneeId());
             current.setTitle(request.title().trim());
@@ -180,9 +183,9 @@ public class TaskApplicationService {
                         previousStatus == targetStatus
                                 ? "更新了任务「" + current.getTitle() + "」"
                                 : "把任务「" + current.getTitle() + "」状态变更为 " + targetStatus.name(),
-                        Map.of("title", current.getTitle(),
+                        ProjectActorSource.decorate(Map.of("title", current.getTitle(),
                                 "previousStatus", previousStatus.name(),
-                                "newStatus", targetStatus.name())),
+                                "newStatus", targetStatus.name()))),
                 () -> {
                     if (!tasks.update(projectId, current)) {
                         throw new BusinessException(ErrorCode.VERSION_CONFLICT);
@@ -219,7 +222,8 @@ public class TaskApplicationService {
     public void delete(UUID projectId, UUID taskId, UUID userId) {
         permissions.requireAdmin(access.requireMember(projectId, userId));
         eventPublisher.publish(new ProjectEventDraft(projectId, userId, ProjectEventType.TASK_DELETED,
-                        "TASK", taskId, "删除了一个任务", Map.of("title", "已删除")),
+                        "TASK", taskId, "删除了一个任务",
+                        ProjectActorSource.decorate(Map.of("title", "已删除"))),
                 () -> {
                     if (!tasks.delete(projectId, taskId)) {
                         throw new BusinessException(ErrorCode.TASK_NOT_FOUND);
@@ -277,12 +281,6 @@ public class TaskApplicationService {
         }
         if (assigneeId != null && members.findRole(projectId, assigneeId).isEmpty()) {
             throw new BusinessException(ErrorCode.TASK_ASSIGNEE_NOT_MEMBER);
-        }
-    }
-
-    private static void validateDates(java.time.LocalDate startDate, java.time.LocalDate dueDate) {
-        if (startDate != null && dueDate != null && startDate.isAfter(dueDate)) {
-            throw new BusinessException(ErrorCode.VALIDATION_ERROR, "startDate 不能晚于 dueDate");
         }
     }
 

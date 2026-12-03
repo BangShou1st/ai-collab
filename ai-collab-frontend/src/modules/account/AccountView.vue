@@ -7,6 +7,7 @@ import { authApi } from '../../api/auth-api'
 import PageHeader from '../../shared/PageHeader.vue'
 import { useAuthStore } from '../../stores/auth-store'
 import { accountApi } from './account-api'
+import SemanticNotice from '../document/SemanticNotice.vue'
 
 const auth = useAuthStore()
 const router = useRouter()
@@ -194,8 +195,8 @@ onBeforeUnmount(cleanupAccountView)
 <template>
   <main class="workspace-page">
     <PageHeader
-      eyebrow="个人中心"
       title="账号设置"
+      description="更新个人资料、验证邮箱并维护登录密码。"
     />
     <section class="settings-grid">
       <el-card>
@@ -212,11 +213,10 @@ onBeforeUnmount(cleanupAccountView)
           </el-form-item>
           <el-form-item label="邮箱"><el-input v-model="profile.email" type="email" :maxlength="120" /></el-form-item>
           <p class="readonly-note">更换邮箱并保存后，会自动发送验证邮件。</p>
-          <el-alert
+          <SemanticNotice
             v-if="profileValidationMessage"
+            tone="warning"
             :title="profileValidationMessage"
-            type="warning"
-            :closable="false"
           />
           <el-button
             type="primary"
@@ -235,13 +235,11 @@ onBeforeUnmount(cleanupAccountView)
             <p>验证邮箱后才能接收邀请、密码重置等平台邮件。</p>
           </div>
         </template>
-        <el-alert
+        <SemanticNotice
           v-if="!auth.currentUser?.email"
+          tone="info"
           title="尚未绑定邮箱"
           description="请在上方“基本资料”中填写并保存邮箱，然后再发送验证邮件。"
-          type="info"
-          :closable="false"
-          show-icon
         />
         <template v-else>
           <p class="readonly-note">
@@ -292,11 +290,10 @@ onBeforeUnmount(cleanupAccountView)
               show-password
             />
           </el-form-item>
-          <el-alert
+          <SemanticNotice
             v-if="passwordValidationMessage"
+            tone="warning"
             :title="passwordValidationMessage"
-            type="warning"
-            :closable="false"
           />
           <div class="actions">
             <el-button

@@ -9,7 +9,6 @@ public record SystemRuntimeStatusView(
         boolean agentEnabled,
         boolean chatEnabled,
         boolean agentRuntimeAllowed,
-        int configuredWorkerConcurrency,
         int activeWorkerThreads,
         int queuedAgentRuns,
         int runningAgentRuns,

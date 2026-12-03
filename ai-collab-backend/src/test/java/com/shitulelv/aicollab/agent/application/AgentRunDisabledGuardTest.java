@@ -46,6 +46,11 @@ class AgentRunDisabledGuardTest {
         repository = mock(AgentRepository.class);
         events = mock(AgentEventService.class);
         visibility = mock(AgentHistoryVisibilityService.class);
+        when(repository.findSessionOwned(any(), any(), any()))
+                .thenReturn(Optional.of(mock(com.shitulelv.aicollab.agent.application.view.AgentSessionView.class)));
+        when(repository.findRunOwned(any(), any(), any()))
+                .thenAnswer(invocation -> repository.findRun(
+                        invocation.getArgument(0), invocation.getArgument(1)));
         // agentEnabled = false
         disabledService = new AgentRunService(access, repository, new AgentScenarioRegistry(), json,
                 events, mock(AgentEventRepository.class), mock(AgentApprovalRepository.class), visibility, false);

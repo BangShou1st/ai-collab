@@ -42,7 +42,8 @@ public class AgentRunEventIngestService {
             AgentEventType.DELEGATION_COMPLETED,
             AgentEventType.DELEGATION_FAILED,
             AgentEventType.WAITING_FOR_USER_INPUT,
-            AgentEventType.RESULT_VERIFIED);
+            AgentEventType.RESULT_VERIFIED,
+            AgentEventType.CONTEXT_COMPACTED);
 
     /** 每批持久事件上限。 */
     public static final int MAX_EVENTS_PER_BATCH = 100;

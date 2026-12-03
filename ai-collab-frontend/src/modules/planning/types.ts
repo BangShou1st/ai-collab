@@ -13,6 +13,7 @@ export interface TaskPlan {
   status: PlanStatus
   latestVersionNo: number
   latestVersionId: string | null
+  modelConfigId?: string | null
   lastErrorSummary: string | null
   updatedAt: string
 }
@@ -82,6 +83,7 @@ export type PartialRepairMode =
   | 'APPLY_UPDATED_CONSTRAINTS'
 
 export interface PartialRegenerateRequest {
+  modelConfigId?: string | null
   userInstructions?: string
   baseVersionId: string
   expectedVersionNo: number

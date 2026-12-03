@@ -141,6 +141,18 @@ public class SharedAiProviderRepository {
         return jdbc.update("DELETE FROM shared_ai_provider WHERE source_provider_id = ?", sourceProviderId);
     }
 
+    /** 共享快照继承源模型的连接；连接停用/删除时运行时显式校验同步失效。 */
+    public void bindConnection(UUID sourceProviderId, UUID connectionId) {
+        jdbc.update("UPDATE shared_ai_provider SET connection_id = ? WHERE source_provider_id = ?",
+                connectionId, sourceProviderId);
+    }
+
+    public boolean existsByConnectionId(UUID connectionId) {
+        return Boolean.TRUE.equals(jdbc.queryForObject(
+                "SELECT EXISTS(SELECT 1 FROM shared_ai_provider WHERE connection_id = ?)",
+                Boolean.class, connectionId));
+    }
+
     private static String capabilityText(EnumSet<ModelCapability> capabilities) {
         return capabilities.stream().map(Enum::name).collect(Collectors.joining(","));
     }

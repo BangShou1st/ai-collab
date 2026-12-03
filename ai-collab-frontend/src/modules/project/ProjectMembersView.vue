@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { showApiError } from '../../api/api-result'
 import { formatDateTime, roleLabel } from '../../shared/display-labels'
+import EmptyState from '../../shared/EmptyState.vue'
 import PageHeader from '../../shared/PageHeader.vue'
 import { useProjectContextStore } from '../../stores/project-context-store'
 import { projectApi } from './project-api'
@@ -169,9 +170,8 @@ onMounted(load)
 <template>
   <main class="workspace-page">
     <PageHeader
-      eyebrow="团队协作"
       title="成员管理"
-      :context="project?.name"
+      description="查看项目成员与角色；管理员可在此管理邀请与权限。"
     >
       <template #actions>
         <el-button v-if="canInvite" type="primary" @click="invitationVisible = true">
@@ -190,7 +190,13 @@ onMounted(load)
       </template>
     </PageHeader>
 
-    <el-table v-loading="loading" :data="members" empty-text="暂无成员">
+    <EmptyState
+      v-if="!loading && members.length === 0"
+      compact
+      title="暂无成员"
+      description="创建邀请，把协作者加入这个项目。"
+    />
+    <el-table v-else v-loading="loading" :data="members" empty-text="">
       <el-table-column prop="username" label="用户名" min-width="150" />
       <el-table-column label="显示名称" min-width="190">
         <template #default="{ row }">
@@ -248,7 +254,7 @@ onMounted(load)
     <el-dialog
       v-model="invitationVisible"
       title="创建邀请"
-      width="520px"
+      width="560px"
       @closed="clearInvitationState"
     >
       <el-form label-position="top" @submit.prevent="createInvitation">
@@ -264,28 +270,41 @@ onMounted(load)
         <el-form-item label="有效时长（小时）">
           <el-input-number v-model="invitationForm.expiresInHours" :min="1" :max="168" />
         </el-form-item>
-        <el-button
-          type="primary"
-          native-type="submit"
-          :loading="creatingInvitation"
-          :disabled="creatingInvitation"
-        >
-          创建邀请
-        </el-button>
       </el-form>
 
       <section v-if="invitationLink" class="one-time-link" aria-live="polite">
-        <el-alert
-          title="邀请链接只展示一次，请妥善保存。页面刷新后无法恢复。"
-          type="warning"
-          :closable="false"
-          show-icon
-        />
+        <div class="inline-notice notice-warning" role="note">
+          <span class="status-dot wait" />
+          <span>邀请链接只展示一次，请妥善保存。页面刷新后无法恢复。</span>
+        </div>
         <el-form-item label="邀请链接">
           <el-input :model-value="invitationLink" readonly />
         </el-form-item>
         <el-button type="primary" plain @click="copyInvitationLink">复制链接</el-button>
       </section>
+      <template #footer>
+        <el-button
+          type="primary"
+          :loading="creatingInvitation"
+          :disabled="creatingInvitation"
+          @click="createInvitation"
+        >
+          {{ invitationLink ? '重新创建邀请' : '创建邀请' }}
+        </el-button>
+        <el-button @click="invitationVisible = false">关闭</el-button>
+      </template>
     </el-dialog>
   </main>
 </template>
+
+<style scoped>
+.notice-warning {
+  border-color: var(--color-danger-border);
+  background: var(--color-warning-soft);
+  color: var(--color-text);
+}
+
+.notice-warning .status-dot {
+  background: var(--color-warning);
+}
+</style>

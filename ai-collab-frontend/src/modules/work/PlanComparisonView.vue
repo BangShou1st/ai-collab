@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { showApiError } from '../../api/api-result'
+import EmptyState from '../../shared/EmptyState.vue'
 import PageHeader from '../../shared/PageHeader.vue'
 import { planningApi } from '../planning/planning-api'
 import type { TaskPlan } from '../planning/types'
@@ -129,10 +130,8 @@ onMounted(() => { void load() })
 <template>
   <main class="workspace-page">
     <PageHeader
-      eyebrow="项目报告"
       title="规划对比"
       description="对比规划版本与项目实际任务"
-      :context="project?.name"
     >
       <template #actions>
         <el-button :loading="loading" @click="load">刷新</el-button>
@@ -166,18 +165,20 @@ onMounted(() => { void load() })
           />
         </el-select>
       </div>
-      <el-empty
+      <EmptyState
         v-if="!loading && !comparison"
-        :description="plans.length ? '请选择要对比的任务规划' : '当前项目还没有可对比的任务规划'"
-        :image-size="64"
+        compact
+        :title="plans.length ? '请选择要对比的任务规划' : '暂无任务规划'"
+        :description="plans.length ? '选择上方规划，查看它和实际任务的差异。' : '在任务规划中生成草稿并应用后，这里可以对比。'"
       />
-      <el-alert
+      <div
         v-else-if="planNotApplied"
-        type="warning"
-        :closable="false"
-        :title="comparison?.message || '该规划尚未确认应用到任务中心，暂无可靠对比基准'"
-        show-icon
-      />
+        class="inline-notice notice-warning"
+        role="note"
+      >
+        <span class="status-dot wait" />
+        <span>{{ comparison?.message || '该规划尚未确认应用到任务中心，暂无可靠对比基准' }}</span>
+      </div>
       <template v-else-if="comparison">
         <div class="baseline-banner" role="status">
           <span>{{ baselineLabel }}</span>
@@ -251,7 +252,13 @@ onMounted(() => { void load() })
 
 <style scoped>
 .comparison-container {
-  padding: 0 24px;
+  padding: 0;
+}
+
+.notice-warning {
+  border-color: var(--color-warning);
+  background: var(--color-warning-soft);
+  color: var(--color-warning);
 }
 
 .plan-picker {
@@ -315,10 +322,10 @@ onMounted(() => { void load() })
   background-color: var(--color-surface-raised);
 }
 
-.summary-item.success { background-color: #f0f9eb; }
-.summary-item.warning { background-color: #fdf6ec; }
-.summary-item.danger { background-color: #fef0f0; }
-.summary-item.info { background-color: #f4f4f5; }
+.summary-item.success { background-color: var(--color-success-soft); }
+.summary-item.warning { background-color: var(--color-warning-soft); }
+.summary-item.danger { background-color: var(--color-danger-soft); }
+.summary-item.info { background-color: var(--color-info-soft); }
 
 .summary-value {
   font-size: 24px;

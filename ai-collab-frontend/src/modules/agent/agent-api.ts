@@ -20,6 +20,21 @@ export const agentApi = {
   async createSession(projectId: string, title: string): Promise<ApiResult<AgentSession>> {
     return apiResultFromResponse(await httpClient.post<ApiResponse<AgentSession>>(`${root(projectId)}/sessions`, { title }))
   },
+  async startSession(
+    projectId: string,
+    body: {
+      content: string
+      title?: string | null
+      skillCode?: string | null
+      pageContext?: AgentPageContext | null
+      focusedDocumentIds?: string[]
+      modelConfigId: string
+    },
+  ): Promise<ApiResult<{ session: AgentSession; run: AgentRun }>> {
+    return apiResultFromResponse(await httpClient.post<ApiResponse<{ session: AgentSession; run: AgentRun }>>(
+      `${root(projectId)}/sessions/start`, body,
+    ))
+  },
   async renameSession(
     projectId: string,
     sessionId: string,
@@ -39,7 +54,14 @@ export const agentApi = {
   async submit(
     projectId: string,
     sessionId: string,
-    body: { content: string; skillCode?: string | null; pageContext?: AgentPageContext | null; pausedRunId?: string | null },
+    body: {
+      content: string
+      skillCode?: string | null
+      pageContext?: AgentPageContext | null
+      pausedRunId?: string | null
+      focusedDocumentIds?: string[]
+      modelConfigId: string
+    },
   ): Promise<ApiResult<AgentRun>> {
     return apiResultFromResponse(await httpClient.post<ApiResponse<AgentRun>>(
       `${root(projectId)}/sessions/${sessionId}/messages`, body,
@@ -111,8 +133,11 @@ export const agentApi = {
   async runApprovals(projectId: string, runId: string): Promise<ApiResult<AgentApproval[]>> {
     return apiResultFromResponse(await httpClient.get<ApiResponse<AgentApproval[]>>(`${root(projectId)}/runs/${runId}/approvals`))
   },
-  async runEvents(projectId: string, runId: string, afterSequence = 0): Promise<ApiResult<AgentRunEvent[]>> {
-    return apiResultFromResponse(await httpClient.get<ApiResponse<AgentRunEvent[]>>(`${root(projectId)}/runs/${runId}/events-history?afterSequence=${afterSequence}`))
+  /** Read all persisted run histories for one session in a single request. */
+  async runEvents(projectId: string, sessionId: string): Promise<ApiResult<Record<string, AgentRunEvent[]>>> {
+    return apiResultFromResponse(await httpClient.get<ApiResponse<Record<string, AgentRunEvent[]>>>(
+      `${root(projectId)}/sessions/${sessionId}/run-events`,
+    ))
   },
   async approve(projectId: string, item: AgentApproval): Promise<ApiResult<AgentApproval>> {
     return apiResultFromResponse(await httpClient.post<ApiResponse<AgentApproval>>(

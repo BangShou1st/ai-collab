@@ -59,7 +59,7 @@ const formatEventDescription = (event: TaskPlanEvent) => {
 
 <template>
   <div class="event-timeline" v-if="events.length > 0">
-    <h4>事件时间线</h4>
+    <h4>变更记录</h4>
     <div class="event-list">
       <div v-for="event in events" :key="event.id" class="event-item">
         <div class="event-dot"></div>
@@ -84,36 +84,43 @@ const formatEventDescription = (event: TaskPlanEvent) => {
 .event-list {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 0;
 }
 .event-item {
   display: flex;
-  gap: 12px;
+  gap: 10px;
   align-items: flex-start;
+  padding: 7px 8px;
+  border-bottom: 1px solid var(--color-border);
+}
+.event-item:last-child {
+  border-bottom: 0;
 }
 .event-dot {
-  width: 8px;
-  height: 8px;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
-  background: #1976d2;
-  margin-top: 6px;
+  background: var(--color-text-muted);
+  margin-top: 7px;
   flex-shrink: 0;
 }
 .event-content {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
+  min-width: 0;
 }
 .event-label {
-  font-size: 14px;
-  font-weight: 500;
+  color: var(--color-text);
+  font-size: 13px;
+  font-weight: 550;
 }
 .event-time {
-  font-size: 12px;
-  color: #999;
+  font-size: 11.5px;
+  color: var(--color-text-muted);
 }
 .event-description {
-  font-size: 12px;
+  font-size: 12.5px;
   color: var(--color-text-secondary);
 }
 </style>

@@ -26,8 +26,8 @@ public class AgentMemoryService {
     private final ProjectAccessGuard access;
     private final AgentMemorySourceVerifier sourceVerifier;
     private final AuditService audit;
-    @org.springframework.beans.factory.annotation.Value("${agent.context.relevant-memory:true}")
-    private boolean relevantMemory = true;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.shitulelv.aicollab.agent.application.runtime.AgentMemoryCacheService memoryCache;
     public AgentMemoryService(AgentMemoryRepository repository, ProjectAccessGuard access,
                               AgentMemorySourceVerifier sourceVerifier) {
         this(repository, access, sourceVerifier, null);
@@ -52,9 +52,48 @@ public class AgentMemoryService {
         return repository.find(projectId, id);
     }
 
+    /** L2 按需深读：项目成员可读取单条召回安全记忆。 */
+    public Optional<AgentMemoryView> findForMember(UUID projectId, UUID id, UUID userId) {
+        access.requireMember(projectId, userId);
+        return repository.find(projectId, id);
+    }
+
+    /** L1 常驻目录候选（来源核验与状态过滤已由仓储完成）。 */
+    public List<AgentMemoryView> recallIndex(UUID projectId) {
+        return repository.listRecallIndex(projectId, 100);
+    }
+
+    /**
+     * RocketMQ 自动保鲜：来源更新置 STALE，来源删除置 SOURCE_REVOKED，并写修订与失效 L1 缓存。
+     * 只处理 ACTIVE 且仍可召回的记录；返回实际迁移条数。
+     */
+    @Transactional
+    public int invalidateSource(UUID projectId, String sourceType, UUID sourceId,
+            AgentMemoryVerificationState targetState, String reason, UUID actorId) {
+        if (sourceId == null
+                || (targetState != AgentMemoryVerificationState.STALE
+                    && targetState != AgentMemoryVerificationState.SOURCE_REVOKED)) {
+            return 0;
+        }
+        int changed = 0;
+        for (AgentMemoryView before : repository.listActiveBySource(projectId, sourceType, sourceId)) {
+            UUID eventActor = actorId == null ? before.createdBy() : actorId;
+            if (!repository.markVerificationState(projectId, before.id(), before.version(),
+                    targetState.name(), eventActor)) {
+                continue;
+            }
+            AgentMemoryView after = require(projectId, before.id());
+            repository.insertRevision(projectId, before.id(), AgentMemoryRevisionOperation.REVISE,
+                    before, after, null, reason,
+                    eventActor, before.version());
+            changed++;
+        }
+        if (changed > 0) invalidateCache(projectId);
+        return changed;
+    }
+
     public List<AgentMemoryView> context(UUID projectId, UUID userId, String request) {
         access.requireMember(projectId,userId);
-        if(!relevantMemory) return context(projectId);
         var terms=terms(request);
         return repository.list(projectId,true,100,true).stream()
                 .filter(memory -> score(memory,terms)>0)
@@ -90,6 +129,7 @@ public class AgentMemoryService {
         AgentMemoryView created = repository.create(projectId, userId, request.type(), request.title().strip(),
                 request.content().strip(), request.sourceType().strip(), request.sourceId());
         audit(projectId, userId, "AGENT_MEMORY_CREATED", created.id(), created.type());
+        invalidateCache(projectId);
         return created;
     }
 
@@ -110,6 +150,7 @@ public class AgentMemoryService {
         repository.insertRevision(projectId, id, AgentMemoryRevisionOperation.REVISE,
                 current, after, null, request.reason(), userId, current.version());
         audit(projectId, userId, "AGENT_MEMORY_UPDATED", id, request.type());
+        invalidateCache(projectId);
         return after;
     }
 
@@ -139,6 +180,7 @@ public class AgentMemoryService {
         repository.insertRevision(projectId, id, AgentMemoryRevisionOperation.DISABLE,
                 current, after, null, reason, userId, current.version());
         audit(projectId, userId, "AGENT_MEMORY_DISABLED", id, "DISABLED");
+        invalidateCache(projectId);
         return after;
     }
 
@@ -177,6 +219,7 @@ public class AgentMemoryService {
         repository.insertRevision(projectId, id, AgentMemoryRevisionOperation.SUPERSEDE,
                 current, after, targetId, reason, userId, current.version());
         audit(projectId, userId, "AGENT_MEMORY_SUPERSEDED", id, current.type());
+        invalidateCache(projectId);
         return after;
     }
 
@@ -227,5 +270,9 @@ public class AgentMemoryService {
     private void audit(UUID projectId, UUID userId, String action, UUID id, String type) {
         if (audit != null) audit.write(projectId, userId, action, "AGENT_MEMORY", id,
                 java.util.Map.of("type", type));
+    }
+
+    private void invalidateCache(UUID projectId) {
+        if (memoryCache != null) memoryCache.evictAfterCommit(projectId);
     }
 }

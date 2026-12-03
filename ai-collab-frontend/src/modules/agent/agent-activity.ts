@@ -43,18 +43,131 @@ function toolOf(e: AgentRunEvent): string {
   return (raw ?? 'unknown').trim() || 'unknown'
 }
 
-function callKey(e: AgentRunEvent): string {
+function toolCallAliases(e: AgentRunEvent): string[] {
   const p = (e.payload ?? {}) as Record<string, unknown>
-  const raw = [p.invocationId, p.callId, p.toolCallId, p.id].find((v) => typeof v === 'string' && (v as string).length > 0) as string | undefined
-  return (raw ?? `${e.type}#${e.sequence}`).trim()
+  return [...new Set([p.callId, p.toolCallId, p.invocationId]
+    .filter((value): value is string => typeof value === 'string' && value.trim().length > 0)
+    .map(value => value.trim()))]
 }
 
 const TOOL_LIFECYCLE = new Set(['TOOL_CALL_PROPOSED', 'TOOL_CALL_STARTED', 'TOOL_CALL_COMPLETED', 'TOOL_CALL_FAILED'])
+const APPROVAL_PROPOSAL_TOOLS = new Set([
+  'create_task_after_approval', 'update_task_after_approval',
+  'create_milestone_after_approval', 'update_milestone_after_approval',
+  'create_memory_after_approval',
+])
+
+/** 提案事件带模型 callId，Java 派发事件带 invocationId，结果事件能同时关联两者。 */
+function toolCallKeys(events: AgentRunEvent[]): Map<number, string> {
+  const parent = new Map<string, string>()
+  const find = (id: string): string => {
+    const current = parent.get(id)
+    if (!current) {
+      parent.set(id, id)
+      return id
+    }
+    if (current === id) return id
+    const root = find(current)
+    parent.set(id, root)
+    return root
+  }
+  const union = (left: string, right: string): void => {
+    const leftRoot = find(left)
+    const rightRoot = find(right)
+    if (leftRoot === rightRoot) return
+    const [root, child] = leftRoot.localeCompare(rightRoot) <= 0
+      ? [leftRoot, rightRoot] : [rightRoot, leftRoot]
+    parent.set(child, root)
+  }
+
+  for (const event of events) {
+    if (!TOOL_LIFECYCLE.has(event.type)) continue
+    const aliases = toolCallAliases(event)
+    if (!aliases.length) continue
+    aliases.forEach(find)
+    for (const alias of aliases.slice(1)) union(aliases[0]!, alias)
+  }
+
+  // Older runs wrote Java lifecycle events without the provider toolCallId, then
+  // wrote the same worker lifecycle under that provider ID. Pair only complete,
+  // one-to-one sequences for a tool name; ambiguous or partial history stays split
+  // rather than merging distinct calls by guesswork.
+  const legacyStarts = new Map<string, Array<{ key: string; sequence: number }>>()
+  const legacyTerminals = new Map<string, Array<{ key: string; sequence: number }>>()
+  const providerCalls = new Map<string, Map<string, number>>()
+  const addEvent = (target: Map<string, Array<{ key: string; sequence: number }>>, tool: string,
+    key: string, sequence: number) => {
+    const rows = target.get(tool) ?? []
+    rows.push({ key, sequence })
+    target.set(tool, rows)
+  }
+  for (const event of events) {
+    if (!TOOL_LIFECYCLE.has(event.type)) continue
+    const payload = (event.payload ?? {}) as Record<string, unknown>
+    const tool = toolOf(event)
+    if (tool === 'unknown') continue
+    const aliases = toolCallAliases(event)
+    const key = aliases.length ? find(aliases[0]!) : `${event.type}#${event.sequence}`
+    const hasProviderId = [payload.callId, payload.toolCallId].some(
+      value => typeof value === 'string' && value.trim().length > 0,
+    )
+    const invocationId = payload.invocationId
+    if (event.type === 'TOOL_CALL_STARTED'
+      && typeof invocationId === 'string' && invocationId.trim().length > 0 && !hasProviderId) {
+      addEvent(legacyStarts, tool, key, event.sequence)
+    }
+    if ((event.type === 'TOOL_CALL_COMPLETED' || event.type === 'TOOL_CALL_FAILED') && !aliases.length) {
+      addEvent(legacyTerminals, tool, key, event.sequence)
+    }
+    if (hasProviderId) {
+      const calls = providerCalls.get(tool) ?? new Map<string, number>()
+      calls.set(key, Math.min(calls.get(key) ?? Number.POSITIVE_INFINITY, event.sequence))
+      providerCalls.set(tool, calls)
+    }
+  }
+  for (const [tool, starts] of legacyStarts) {
+    const terminals = legacyTerminals.get(tool) ?? []
+    const provider = [...(providerCalls.get(tool) ?? new Map<string, number>())]
+      .map(([key, sequence]) => ({ key, sequence }))
+    const sortedStarts = [...starts].sort((a, b) => a.sequence - b.sequence)
+    const sortedTerminals = [...terminals].sort((a, b) => a.sequence - b.sequence)
+    const sortedProvider = provider.sort((a, b) => a.sequence - b.sequence)
+    if (sortedStarts.length !== sortedProvider.length || !sortedStarts.length) continue
+    if (sortedTerminals.length && sortedTerminals.length !== sortedStarts.length) continue
+    for (let index = 0; index < sortedStarts.length; index++) {
+      union(sortedStarts[index]!.key, sortedProvider[index]!.key)
+      if (sortedTerminals.length) union(sortedStarts[index]!.key, sortedTerminals[index]!.key)
+    }
+  }
+
+  const keys = new Map<number, string>()
+  for (const event of events) {
+    if (!TOOL_LIFECYCLE.has(event.type)) continue
+    const aliases = toolCallAliases(event)
+    keys.set(event.sequence, aliases.length
+      ? find(aliases[0]!)
+      : find(`${event.type}#${event.sequence}`))
+  }
+  return keys
+}
+
 const APPROVAL_CLOSE = new Set(['APPROVAL_APPROVED', 'APPROVAL_REJECTED', 'APPROVAL_EXPIRED'])
 /** 结束一次模型请求的事件：失败（含可恢复失败）、完成、暂停确认、等待输入、终态。
  *  RUN_PAUSE_REQUESTED 只是暂停意图，请求仍可能在途，不在此列。 */
 const REQUEST_CLOSE = new Set(['MODEL_COMPLETED', 'RUN_FAILED', 'RUN_PAUSED', 'WAITING_FOR_USER_INPUT',
   'RUN_CANCELED', 'RUN_SUCCEEDED', 'RUN_BUDGET_EXCEEDED'])
+
+/**
+ * MODEL_COMPLETED 的工具轮次计数：新协议读 toolCallCount，旧协议回退 toolCalls。
+ * 旧协议可能把 toolCalls 写成数组，此时按实际调用数计算，避免把非空数组误判为 0。
+ */
+export function toolCallCountOf(payload: Record<string, unknown> | null | undefined): number {
+  if (!payload) return 0
+  const raw = payload.toolCallCount ?? payload.toolCalls
+  if (typeof raw === 'number' && Number.isFinite(raw)) return Math.max(0, Math.trunc(raw))
+  if (Array.isArray(raw)) return raw.length
+  return 0
+}
 
 /** Presentation policy: tool lifecycles, approvals, turn narrations, analyzing and waiting become rows.
  *  Run/model/plan/context events drive state elsewhere. MODEL_COMPLETED narration only exists for
@@ -70,6 +183,26 @@ function dedupeBySequence(events: AgentRunEvent[]): AgentRunEvent[] {
 
 export function reduceAgentActivities(events: AgentRunEvent[]): AgentActivity[] {
   const stream = dedupeBySequence(events)
+  const toolKeys = toolCallKeys(stream)
+  const approvalToolKeys = new Map<string, string>()
+  const openProposalTools = new Set<string>()
+  for (const event of stream) {
+    if (TOOL_LIFECYCLE.has(event.type)) {
+      const key = toolKeys.get(event.sequence)
+      if (!key || !APPROVAL_PROPOSAL_TOOLS.has(toolOf(event))) continue
+      if (event.type === 'TOOL_CALL_PROPOSED' || event.type === 'TOOL_CALL_STARTED') {
+        openProposalTools.add(key)
+      } else {
+        openProposalTools.delete(key)
+      }
+      continue
+    }
+    if (event.type !== 'APPROVAL_REQUESTED' && event.type !== 'APPROVAL_UPDATED') continue
+    const payload = (event.payload ?? {}) as Record<string, unknown>
+    const id = [payload.approvalId, payload.id]
+      .find((value): value is string => typeof value === 'string' && value.trim().length > 0)?.trim()
+    if (id && openProposalTools.size === 1) approvalToolKeys.set(id, [...openProposalTools][0]!)
+  }
   // 终态=真正结束运行的事件；RUN_FAILED{retryable:true} 只是本次请求暂时失败，
   // 运行会自动重试继续——把它当终态会遮蔽恢复后的分析、工具与等待输入
   const terminal = [...stream].reverse().find(event =>
@@ -90,7 +223,7 @@ export function reduceAgentActivities(events: AgentRunEvent[]): AgentActivity[] 
   let waiting: AgentRunEvent[] | null = null
   for (const e of stream) {
     if (TOOL_LIFECYCLE.has(e.type)) {
-      const key = callKey(e)
+      const key = toolKeys.get(e.sequence) ?? `${e.type}#${e.sequence}`
       if (!tools.has(key)) { tools.set(key, []); toolOrder.push(key) }
       tools.get(key)!.push(e)
     } else if (e.type === 'APPROVAL_REQUESTED' || APPROVAL_CLOSE.has(e.type)) {
@@ -102,7 +235,7 @@ export function reduceAgentActivities(events: AgentRunEvent[]): AgentActivity[] 
       if (e.type === 'MODEL_COMPLETED') {
         const p = (e.payload ?? {}) as Record<string, unknown>
         const content = typeof p.content === 'string' ? p.content.trim() : ''
-        const toolCount = typeof p.toolCallCount === 'number' ? p.toolCallCount : 0
+        const toolCount = toolCallCountOf(p)
         if (toolCount > 0 && content) narrations.push(e)
         if (!latestModelCompleted || e.sequence >= latestModelCompleted.sequence) latestModelCompleted = e
       }
@@ -119,7 +252,25 @@ export function reduceAgentActivities(events: AgentRunEvent[]): AgentActivity[] 
   }
   const out: AgentActivity[] = []
   for (const key of toolOrder) {
-    const activity = buildToolActivity(key, tools.get(key)!)
+    const toolEvents = tools.get(key)!
+    // 模型提案只说明“打算调用”；终态前从未出现 STARTED 时没有执行结果，
+    // 不应作为一次失败操作计入摘要。
+    if (terminal && toolEvents.every(event => event.type === 'TOOL_CALL_PROPOSED')) continue
+    const activity = buildToolActivity(key, toolEvents)
+    const closedApproval = stream.find(event => APPROVAL_CLOSE.has(event.type)
+      && approvalToolKeys.get(approvalKey(event)) === key)
+    if (closedApproval && activity.status === 'running') {
+      if (closedApproval.type === 'APPROVAL_APPROVED') {
+        activity.status = 'done'
+        activity.kind = 'success'
+        activity.detail = '提案已批准并执行'
+      } else {
+        activity.status = 'failed'
+        activity.kind = 'failure'
+        activity.detail = closedApproval.type === 'APPROVAL_EXPIRED' ? '提案已过期' : '提案已拒绝'
+      }
+      activity.title = TOOL_META[activity.tool]?.title ?? '工具调用'
+    }
     if (terminal && activity.status === 'running') {
       activity.status = 'failed'
       activity.kind = 'failure'
@@ -146,7 +297,14 @@ export function reduceAgentActivities(events: AgentRunEvent[]): AgentActivity[] 
     out.push({ key: 'model:analyzing', tool: 'model', kind: 'analysis', status: 'running', title: '正在分析', detail: typeof model === 'string' && model ? `使用 ${model}` : null, durationMs: null, count: null, raw: [latestModelStarted] })
   }
   if (waiting && !terminal) {
-    out.push({ key: 'waiting:input', tool: 'input', kind: 'waiting', status: 'waiting', title: '等待你的输入', detail: null, durationMs: null, count: null, raw: waiting })
+    const question = [...waiting].reverse()
+      .map(event => (event.payload as Record<string, unknown> | undefined)?.question)
+      .find((value): value is string => typeof value === 'string' && value.trim().length > 0)
+    out.push({
+      key: 'waiting:input', tool: 'input', kind: 'waiting', status: 'waiting', title: '等待你的输入',
+      detail: question?.trim() ?? 'Agent 尚未给出具体问题，请补充你希望完成的内容。',
+      durationMs: null, count: null, raw: waiting,
+    })
   }
   if (terminal && terminal.type === 'RUN_FAILED') {
     const p = (terminal.payload ?? {}) as Record<string, unknown>
@@ -337,5 +495,8 @@ function buildToolActivity(key: string, list: AgentRunEvent[]): AgentActivity {
 function buildApprovalActivity(key: string, list: AgentRunEvent[]): AgentActivity {
   const last = list[list.length - 1]
   const status: ActivityStatus = last.type === 'APPROVAL_REQUESTED' ? 'waiting' : (last.type === 'APPROVAL_APPROVED' ? 'done' : 'failed')
-  return { key: `approval:${key}`, tool: 'approval', kind: 'approval', status, title: status === 'waiting' ? '等待审批' : (status === 'done' ? '已批准' : '已拒绝'), detail: null, durationMs: null, count: null, raw: list }
+  const title = status === 'waiting' ? '等待审批'
+    : status === 'done' ? '已批准'
+      : last.type === 'APPROVAL_EXPIRED' ? '已过期' : '已拒绝'
+  return { key: `approval:${key}`, tool: 'approval', kind: 'approval', status, title, detail: null, durationMs: null, count: null, raw: list }
 }

@@ -50,6 +50,10 @@
 - [Rerank 产品边界：inline 8 / 5s (`design/rerank-inline-policy-2026-11-15.md`)](design/rerank-inline-policy-2026-11-15.md)：用户关键路径固定为 8 候选 / 5000ms；20/50 仅允许 shadow/offline，async 明确 `ASYNC_NOT_IMPLEMENTED`，超限回退 Java 启发式。2026-11-13 的 8 / 3s 版本保留为历史记录。
 - [全链路架构融合、维护停站闭环与 Staging 重建设计 (`design/architecture-fusion-and-maintenance-2026-11-24.md`)](design/architecture-fusion-and-maintenance-2026-11-24.md)：梳理六项跨模块割裂问题与四项前置决策，规划六阶段改造方案：维护停站端到端闭环（`MaintenanceModeFilter` + `503` + 管理台修复）、`RetrievalIntent` 统一知识检索意图、共享 `EvidenceRef` 与 V103 `seed_evidence_json` 贯通 Agent → Planning 与动态 `AttemptSourceRegistry`、Python `ai-worker:9100` 部署矩阵统一、Ed25519 模型调用身份与工具层 `AgentPageContext` 落地，以及 `box-aae54f` 单栈重建与 `bsk` 验收（六阶段已实施并完成 Staging 验收，`dev @ 5f65230e`）。
 - [P5 任务规划迁 Python 契约 (`design/p5-planning-python-contract-2026-11-29.md`)](design/p5-planning-python-contract-2026-11-29.md)：Java 控制面与 Python 推理面的冻结 v1 契约——attempt/租约/补偿、Redis Stream `PLAN_GENERATE`、`/skeleton` 提前落库、全量/细节重试/局部重生成回调、来源与工具清洗、fencing 与幂等边界。
+- [Agent Harness × 现代工作台 × Redis/MQ 融合与开关治理 (`design/agent-harness-workspace-and-mq-fusion-2026-12-01.md`)](design/agent-harness-workspace-and-mq-fusion-2026-12-01.md)：以 `dev @ df3a9672` 为基线的下一代架构总设计——企业级 Java/Python 分工、P4 迁移回归根治、5 层缓存友好上下文与 `H/T/L` 动态软压缩、Claude 风格 L1/L2 记忆与 RocketMQ 自动保鲜/抽取闭环、Agent/RAG 前端重做及配置开关清理清单（本地闭环验收）。
+- [全站前端统一改造与上线级 AI 服务验收设计 (`design/full-site-ui-unification-and-ai-readiness-2026-12-02.md`)](design/full-site-ui-unification-and-ai-readiness-2026-12-02.md)：以 Agent 样板页和 `impeccable` 规范覆盖全站页面、组件与二级交互；当前 `router.ts` 有 36 个页面组件路由（30 个登录态页面、6 个公开页面，另含重定向），并定义上线级 AI 实测与 `bsk` 截图审查流程；可执行清单见 [`archive/handoffs/full-site-ui-and-ai-acceptance-todo-2026-12-02.md`](archive/handoffs/full-site-ui-and-ai-acceptance-todo-2026-12-02.md)。
+- [AI 服务商多模型体系、工作台对齐与真人黑盒验收设计 (`design/ai-provider-multi-model-and-final-acceptance-2026-12-02.md`)](design/ai-provider-multi-model-and-final-acceptance-2026-12-02.md)：升级为服务商连接 × 多模型（V114）+ 取消设置页用途分配与默认模型 + 在 Agent/RAG/规划页内直选模型（运行中禁切、大切小自动前置压缩），统一默认全展开的暖纸配置表单，修复「交给 Agent」建新草稿、RAG 底部间隙、Agent/RAG 会话栏互鉴及 Wave 3 暴露的 4 个真实 AI 后端缺陷，并以模拟真人自然语言的黑盒协议收官交付。
+- [全站与 AI 服务收官验收记录 (`acceptance-evidence/2026-12-02/full-site-and-ai-readiness/report.md`)](acceptance-evidence/2026-12-02/full-site-and-ai-readiness/report.md)：记录 Step 1 改动与三栈门禁、36 路由覆盖和 73 张外置截图哈希；Worker 与 InPrivate 已就绪，真实 AI 业务验收和最终清理/提交仍待完成。
 - [W6 MCP Gateway 内部契约 v1 (`api/mcp-gateway-internal-v1.md`)](api/mcp-gateway-internal-v1.md)：Java Gateway ↔ Python Host 的 JSON-RPC、规范化、逐工具/目录 SHA-256、错误码与审计边界；P1 default-off，仅用于内部只读切片。
 - [AC07-P0 Memory 基线审计（`acceptance-evidence/2026-11-10/AC07-P0-memory-baseline/`）](acceptance-evidence/2026-11-10/AC07-P0-memory-baseline/README.md)：Memory 模块现状核对（file:line）、M-01～M-22 差距矩阵、sourceType/sourceId 校验缺口实锤（M-09，P1 第一波已修复）、25 个跨会话冻结评测场景与 LEGACY 基线方案。
 - [AC07-P1 验收门禁补齐（`acceptance-evidence/2026-11-11/AC07-P1-gates/`）](acceptance-evidence/2026-11-11/AC07-P1-gates/README.md)：逐条核对 P0 报告 §8.5 的 5 项 P1 门禁，新增真实 PostgreSQL 集成测试覆盖成员移除（M-07）、`list()` 撤权三段过滤（M-05）、disable 后召回与工具可见性（M-04）、同版本并发 CAS（M-13）；零生产代码变更。
@@ -66,6 +70,7 @@
 ## 3. 标准与规范目录
 
 - [模型 HTTP 网络代理](development/model-network-proxy.md)：JDK 原生 OS 发现、JVM/Surefire/IDE 启动参数、客户端级环境变量回退、本地排除与无 Chat 诊断（P10-NETWORK-PROXY-AUTO-01）。
+- [模型请求参数调优](development/model-request-tuning.md)：OpenAI 兼容模型扩展参数（`enable_thinking` / `reasoning_effort`）与 Gemini `thinkingConfig` 可选覆盖配置。
 - [飞书 OAuth 故障排查](development/feishu-oauth-troubleshooting.md)：授权/令牌端点配对、常见错误码（含 20049）与排查步骤。
 
 - **接口定义**：[`docs/api/`](api/) —— 包含 OpenAPI 契约与接口文档。

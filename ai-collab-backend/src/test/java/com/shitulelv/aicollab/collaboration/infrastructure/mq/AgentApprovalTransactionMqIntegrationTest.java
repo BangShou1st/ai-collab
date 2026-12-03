@@ -47,8 +47,8 @@ import static org.awaitility.Awaitility.await;
  *
  * <p>覆盖用户要求的三条证据：</p>
  * <ol>
- *   <li><b>业务写完成后强制外层回滚</b>：审批入口的事务回滚后，任务、提案、账本、审计、
- *       事件行必须一起不可见，且半消息不得被消费组处理（Broker 回查按事件行不存在裁决回滚）；</li>
+ *   <li><b>业务写完成后强制外层回滚</b>：审批入口的事务回滚后，任务、审批结果、账本、审计、
+ *       任务事件行必须不可见；已独立提交的提案事件保持可见，半消息不得被消费组处理；</li>
  *   <li><b>正常批准</b>：任务、提案、账本、审计、事件行一起可见，三个消费组真实处理；</li>
  *   <li><b>重试</b>：同 nonce + idempotencyKey 重放不重复执行，业务写恰好一次。</li>
  * </ol>
@@ -228,6 +228,16 @@ class AgentApprovalTransactionMqIntegrationTest {
     @Test
     void rollbackAfterBusinessWriteLeavesNoRowsAndNoConsumedEvent() {
         Pending proposal = propose("回滚前写入的任务");
+        await().atMost(Duration.ofSeconds(90)).untilAsserted(() -> {
+            assertThat(feeds.read(projectId, memberId, null, 20).items())
+                    .anyMatch(item -> "AGENT_APPROVAL_PROPOSED".equals(item.eventType()));
+            assertThat(unreadCounters.count(projectId, memberId)).isEqualTo(1);
+            assertThat(notificationCount(memberId)).isEqualTo(1);
+        });
+        var feedBeforeApproval = feeds.read(projectId, memberId, null, 20).items();
+        int unreadBeforeApproval = unreadCounters.count(projectId, memberId);
+        int notificationsBeforeApproval = notificationCount(memberId);
+        int eventCountBeforeApproval = eventCount();
         UUID approvalId = proposal.approval().id();
         UUID invocationId = proposal.invocationId();
         UUID idempotency = UUID.randomUUID();
@@ -245,21 +255,34 @@ class AgentApprovalTransactionMqIntegrationTest {
         assertThat(approvalStatus(approvalId)).isEqualTo("PENDING");
         assertThat(ledgerStatus(invocationId)).isEqualTo("PENDING");
         assertThat(auditCount()).isZero();
-        assertThat(eventCount()).isZero();
-        assertThat(unreadCounters.count(projectId, memberId)).isZero();
-        assertThat(feeds.read(projectId, memberId, null, 20).items()).isEmpty();
+        assertThat(eventCount()).isEqualTo(eventCountBeforeApproval);
+        assertThat(unreadCounters.count(projectId, memberId)).isEqualTo(unreadBeforeApproval);
+        assertThat(notificationCount(memberId)).isEqualTo(notificationsBeforeApproval);
+        assertThat(feeds.read(projectId, memberId, null, 20).items())
+                .containsExactlyElementsOf(feedBeforeApproval);
 
         // 半消息不能被消费：Broker 回查按 project_event 不存在裁决回滚
         await().during(Duration.ofSeconds(8)).atMost(Duration.ofSeconds(30)).untilAsserted(() -> {
-            assertThat(notificationCount(memberId)).isZero();
-            assertThat(unreadCounters.count(projectId, memberId)).isZero();
-            assertThat(feeds.read(projectId, memberId, null, 20).items()).isEmpty();
+            assertThat(notificationCount(memberId)).isEqualTo(notificationsBeforeApproval);
+            assertThat(unreadCounters.count(projectId, memberId)).isEqualTo(unreadBeforeApproval);
+            assertThat(feeds.read(projectId, memberId, null, 20).items())
+                    .containsExactlyElementsOf(feedBeforeApproval);
         });
     }
 
     @Test
     void approvedWriteIsVisibleAndConsumedExactlyOnceAcrossRetries() {
         Pending proposal = propose("正常批准的任务");
+        await().atMost(Duration.ofSeconds(90)).untilAsserted(() -> {
+            assertThat(feeds.read(projectId, memberId, null, 20).items())
+                    .anyMatch(item -> "AGENT_APPROVAL_PROPOSED".equals(item.eventType()));
+            assertThat(unreadCounters.count(projectId, memberId)).isEqualTo(1);
+            assertThat(notificationCount(memberId)).isEqualTo(1);
+        });
+        var feedBeforeApproval = feeds.read(projectId, memberId, null, 20).items();
+        int unreadBeforeApproval = unreadCounters.count(projectId, memberId);
+        int notificationsBeforeApproval = notificationCount(memberId);
+        int eventCountBeforeApproval = eventCount();
         UUID approvalId = proposal.approval().id();
         UUID invocationId = proposal.invocationId();
         UUID idempotency = UUID.randomUUID();
@@ -271,7 +294,7 @@ class AgentApprovalTransactionMqIntegrationTest {
         assertThat(approvalStatus(approvalId)).isEqualTo("APPROVED");
         assertThat(ledgerStatus(invocationId)).isEqualTo("SUCCEEDED");
         assertThat(auditCount()).isEqualTo(1);
-        assertThat(eventCount()).isEqualTo(1);
+        assertThat(eventCount()).isEqualTo(eventCountBeforeApproval + 1);
         // 契约 §12：审计行保留自己的 action 语义，不强制 audit_log.id = eventId；
         // 回查事实源是 project_event。这里校验审计与事件指向同一任务。
         assertThat(auditAction()).isEqualTo("TASK_CREATED");
@@ -279,9 +302,11 @@ class AgentApprovalTransactionMqIntegrationTest {
 
         // 三个消费组真实处理：动态流、未读、通知
         await().atMost(Duration.ofSeconds(90)).untilAsserted(() -> {
-            assertThat(feeds.read(projectId, memberId, null, 20).items()).hasSize(1);
-            assertThat(unreadCounters.count(projectId, memberId)).isEqualTo(1);
-            assertThat(notificationCount(memberId)).isEqualTo(1);
+            assertThat(feeds.read(projectId, memberId, null, 20).items())
+                    .hasSize(feedBeforeApproval.size() + 1)
+                    .anyMatch(item -> "TASK_CREATED".equals(item.eventType()));
+            assertThat(unreadCounters.count(projectId, memberId)).isEqualTo(unreadBeforeApproval + 1);
+            assertThat(notificationCount(memberId)).isEqualTo(notificationsBeforeApproval + 1);
         });
 
         // 重试：同 nonce + idempotencyKey 重放不重复执行业务写
@@ -289,10 +314,10 @@ class AgentApprovalTransactionMqIntegrationTest {
                 proposal.approval().nonce(), idempotency, proposal.approval().revision());
         assertThat(taskCount("正常批准的任务")).isEqualTo(1);
         assertThat(auditCount()).isEqualTo(1);
-        assertThat(eventCount()).isEqualTo(1);
+        assertThat(eventCount()).isEqualTo(eventCountBeforeApproval + 1);
         await().during(Duration.ofSeconds(3)).atMost(Duration.ofSeconds(30)).untilAsserted(() -> {
-            assertThat(notificationCount(memberId)).isEqualTo(1);
-            assertThat(unreadCounters.count(projectId, memberId)).isEqualTo(1);
+            assertThat(notificationCount(memberId)).isEqualTo(notificationsBeforeApproval + 1);
+            assertThat(unreadCounters.count(projectId, memberId)).isEqualTo(unreadBeforeApproval + 1);
         });
     }
 
@@ -361,8 +386,9 @@ class AgentApprovalTransactionMqIntegrationTest {
     }
 
     private UUID projectEventEntityId() {
-        return jdbc.queryForObject("select entity_id from project_event where project_id=?",
-                UUID.class, projectId);
+        return jdbc.queryForObject("""
+                select entity_id from project_event where project_id=? and event_type='TASK_CREATED'
+                """, UUID.class, projectId);
     }
 
     private int notificationCount(UUID userId) {

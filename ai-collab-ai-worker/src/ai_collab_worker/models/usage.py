@@ -234,6 +234,7 @@ class UsageCallback(AsyncCallbackHandler):
         self._started: float | None = None
         self.input_tokens = 0
         self.output_tokens = 0
+        self.cached_tokens = 0
         self.error: BaseException | None = None
         self.ended = False
 
@@ -256,12 +257,14 @@ class UsageCallback(AsyncCallbackHandler):
                 if usage:
                     self.input_tokens += int(usage.get("input_tokens", 0) or 0)
                     self.output_tokens += int(usage.get("output_tokens", 0) or 0)
+                    self.cached_tokens += _cached_tokens(usage)
                     found = True
         if not found and isinstance(response.llm_output, dict):
             raw = response.llm_output.get("token_usage") or response.llm_output.get("usage")
             if isinstance(raw, Mapping):
                 self.input_tokens += _int(raw.get("prompt_tokens", raw.get("input_tokens")))
                 self.output_tokens += _int(raw.get("completion_tokens", raw.get("output_tokens")))
+                self.cached_tokens += _cached_tokens(raw)
 
     async def on_llm_error(self, error: BaseException, **_kwargs: Any) -> None:
         self.error = error
@@ -309,6 +312,30 @@ def _int(value: object) -> int:
     if isinstance(value, bool) or not isinstance(value, int):
         return 0
     return max(0, value)
+
+
+def _cached_tokens(usage: Mapping[str, object]) -> int:
+    """兼容 OpenAI/DeepSeek/Claude/Gemini 的缓存命中字段。"""
+
+    direct = (
+        usage.get("cached_tokens")
+        or usage.get("cache_read_input_tokens")
+        or usage.get("cached_input_tokens")
+        or usage.get("prompt_cache_hit_tokens")
+    )
+    total = _int(direct)
+    details = usage.get("input_token_details") or usage.get("prompt_tokens_details")
+    if isinstance(details, Mapping):
+        total = max(
+            total,
+            _int(details.get("cache_read")),
+            _int(details.get("cached_tokens")),
+            _int(details.get("cache_read_input_tokens")),
+        )
+    cache = usage.get("cache_creation_input_tokens")
+    if total == 0:
+        total = _int(cache)
+    return max(0, total)
 
 
 __all__ = [

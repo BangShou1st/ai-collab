@@ -56,6 +56,7 @@ from ai_collab_worker.contract.knowledge_search import (
     SearchHit,
     SearchIntent,
     SearchQuery,
+    SearchRejectedError,
 )
 from ai_collab_worker.models.kernel import CallScope, ModelKernel, StreamAbortedError
 from ai_collab_worker.models.lease import LeasePurpose
@@ -91,7 +92,13 @@ from ai_collab_worker.qa.safety import (
     inspect as full_inspect,
 )
 from ai_collab_worker.qa.time_context import beijing_time_context
-from ai_collab_worker.retrieval.pipeline import KnowledgeSearchPipeline
+from ai_collab_worker.retrieval.pipeline import (
+    CODE_INDEX_GENERATION_UNAVAILABLE,
+    CODE_RERANK_UNAVAILABLE,
+    CODE_RETRIEVAL_DENSE_UNAVAILABLE,
+    CODE_RETRIEVAL_LEXICAL_UNAVAILABLE,
+    KnowledgeSearchPipeline,
+)
 from ai_collab_worker.retrieval.query.models import (
     ConversationMessage,
     QueryPlanDateRange,
@@ -113,6 +120,15 @@ KNOWLEDGE_USER_KEY: Final[str] = "knowledge.user"
 
 #: 进程内检索候选池（Java ``KnowledgeSearchClient.candidatePool(8)`` = max(20, 2*8)）。
 QA_CANDIDATE_POOL: Final[int] = 20
+QA_PROVIDER_READ_TIMEOUT_SECONDS: Final[float] = 240.0
+
+SEARCH_REJECTION_MESSAGES: Final[dict[str, str]] = {
+    CODE_RETRIEVAL_DENSE_UNAVAILABLE: "知识库向量检索服务暂不可用，请确认向量模型服务已启动并可用",
+    CODE_RETRIEVAL_LEXICAL_UNAVAILABLE: "知识库全文检索暂不可用，请稍后重试",
+    CODE_RERANK_UNAVAILABLE: "重排模型服务暂不可用，请检查管理台重排配置",
+    CODE_INDEX_GENERATION_UNAVAILABLE: "项目文档索引尚未就绪，请先确认文档已解析完成",
+}
+SEARCH_REJECTION_FALLBACK: Final[str] = "知识库检索暂不可用，请稍后重试"
 
 
 def map_app_error_code(code: ErrorCode) -> str:
@@ -163,11 +179,13 @@ class KnowledgeQaPipeline:
         search_pipeline: KnowledgeSearchPipeline | None,
         plan_service: QueryPlanService | None,
         plan_enabled: bool = True,
+        search_deadline_ms: int = SEARCH_DEADLINE_MS,
     ) -> None:
         self._kernel = kernel
         self._prompt_store = prompt_store
         self._search_pipeline = search_pipeline
         self._plan_service = plan_service
+        self._search_deadline_ms = max(1, search_deadline_ms)
         self._plan_enabled = plan_enabled
         self._understanding = QueryUnderstandingService(
             UNDERSTANDING_MAX_TURNS, UNDERSTANDING_CONTEXT_CHAR_BUDGET
@@ -192,6 +210,19 @@ class KnowledgeQaPipeline:
                 )
             except QaRejected as rejected:
                 queue.put_nowait(error_event(rejected.code, rejected.message or rejected.code))
+            except SearchRejectedError as rejected:
+                logger.warning(
+                    "knowledge qa retrieval rejected code=%s reason=%s status=%d",
+                    rejected.code,
+                    rejected.reason,
+                    rejected.status,
+                )
+                message = (
+                    SEARCH_REJECTION_MESSAGES.get(rejected.code)
+                    or rejected.message
+                    or SEARCH_REJECTION_FALLBACK
+                )
+                queue.put_nowait(error_event(rejected.code, message))
             except AppError as exc:
                 queue.put_nowait(error_event(map_app_error_code(exc.code), exc.message))
             except asyncio.CancelledError:
@@ -211,6 +242,7 @@ class KnowledgeQaPipeline:
                 yield item
         finally:
             task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
 
     # ---- 主管线（在独立任务中执行） -------------------------------------------
 
@@ -228,7 +260,7 @@ class KnowledgeQaPipeline:
 
         # 2. 路由（COMPLEX 可选进程内 query plan 增强，采纳/回退与 Java 等价）
         router = QueryRouter(
-            plan_enhancer=self._plan_enhancer(bearer_token),
+            plan_enhancer=self._plan_enhancer(bearer_token, request.model_config_id),
             plan_enabled=self._plan_enabled,
         )
         decision = await router.route(
@@ -307,12 +339,14 @@ class KnowledgeQaPipeline:
             user_id=request.user_id,
             project_id=request.project_id,
             bearer_token=bearer_token,
+            model_config_id=request.model_config_id,
         )
         completion = await self._kernel.complete_stream(
             scope,
             system_prompt=system_prompt,
             user_prompt=user_payload,
             on_delta=on_delta,
+            request_timeout_seconds=QA_PROVIDER_READ_TIMEOUT_SECONDS,
         )
         answer = completion.text
 
@@ -381,10 +415,10 @@ class KnowledgeQaPipeline:
             candidate_pool=QA_CANDIDATE_POOL,
             heading_filter=_heading_filter_of(decision),
             rerank=request.rerank,
-            deadline_ms=SEARCH_DEADLINE_MS,
+            deadline_ms=self._search_deadline_ms,
         )
         try:
-            async with asyncio.timeout(SEARCH_DEADLINE_MS / 1000.0):
+            async with asyncio.timeout(self._search_deadline_ms / 1000.0):
                 response = await self._search_pipeline.execute(
                     search_request, bearer_token=bearer_token
                 )
@@ -398,7 +432,9 @@ class KnowledgeQaPipeline:
             ) from None
         return response.hits
 
-    def _plan_enhancer(self, bearer_token: str) -> PlanEnhancerCallback | None:
+    def _plan_enhancer(
+        self, bearer_token: str, model_config_id: uuid.UUID | None
+    ) -> PlanEnhancerCallback | None:
         """COMPLEX 分支的进程内 query plan 增强（Q3=a）：直接调 QueryPlanService。"""
 
         plan_service = self._plan_service
@@ -427,6 +463,7 @@ class KnowledgeQaPipeline:
                 user_id=user_id,
                 project_id=project_id,
                 bearer_token=bearer_token,
+                model_config_id=model_config_id,
             )
             response, _unknown, _call_id = await plan_service.plan(body, scope=scope)
             plan_filters = response.filters

@@ -66,29 +66,28 @@ class SystemConfigServiceTest {
 
         SystemConfigView view = service.getCurrentView(adminUserId);
         assertThat(view).isNotNull();
-        assertThat(view.agentEnabled()).isFalse();
-        assertThat(view.chatEnabled()).isFalse();
-        assertThat(view.workerConcurrency()).isEqualTo(2);
+        assertThat(view.agentEnabled()).isTrue();
+        assertThat(view.chatEnabled()).isTrue();
     }
 
     @Test
-    void validationRejectsOutOfRangeConcurrency() {
+    void validationRejectsOversizedMaintenanceMessage() {
         UpdateSystemConfigRequest invalidRequest = new UpdateSystemConfigRequest(
-                true, true, 5, 1000L, 30000L, false, "", true, "", "", 0.55, 12, 1L
+                true, true, false, "x".repeat(501), true, "", "", 0.55, 12, 1L
         );
         assertThatThrownBy(() -> service.validateRequest(adminUserId, invalidRequest))
                 .isInstanceOf(BusinessException.class)
                 .satisfies(e -> {
                     BusinessException be = (BusinessException) e;
                     assertThat(be.getErrorCode()).isEqualTo(ErrorCode.VALIDATION_ERROR);
-                    assertThat(be.getMessage()).contains("Worker 并发数");
+                    assertThat(be.getMessage()).contains("维护通知");
                 });
     }
 
     @Test
     void validationRejectsOutOfRangeRagThreshold() {
         UpdateSystemConfigRequest invalidRequest = new UpdateSystemConfigRequest(
-                true, true, 2, 1000L, 30000L, false, "", true, "", "", 1.5, 12, 1L
+                true, true, false, "", true, "", "", 1.5, 12, 1L
         );
         assertThatThrownBy(() -> service.validateRequest(adminUserId, invalidRequest))
                 .isInstanceOf(BusinessException.class)
@@ -106,7 +105,7 @@ class SystemConfigServiceTest {
         service.init();
 
         UpdateSystemConfigRequest request = new UpdateSystemConfigRequest(
-                true, true, 3, 1000L, 30000L, false, "", true, "gpt-4o", "gpt-4o", 0.6, 15, 999L
+                true, true, false, "", true, "gpt-4o", "gpt-4o", 0.6, 15, 999L
         );
 
         assertThatThrownBy(() -> service.updateConfig(adminUserId, request, "admin"))
@@ -125,20 +124,17 @@ class SystemConfigServiceTest {
         service.init();
 
         UpdateSystemConfigRequest request = new UpdateSystemConfigRequest(
-                true, true, 4, 1500L, 20000L, false, "", true, "gpt-4o", "gpt-4o", 0.6, 15, 1L
+                true, false, false, "", true, "gpt-4o", "gpt-4o", 0.6, 15, 1L
         );
 
         SystemConfigView updated = service.updateConfig(adminUserId, request, "admin_user");
 
         assertThat(updated.version()).isEqualTo(2L);
         assertThat(updated.agentEnabled()).isTrue();
-        assertThat(updated.chatEnabled()).isTrue();
-        assertThat(updated.workerConcurrency()).isEqualTo(4);
-
+        assertThat(updated.chatEnabled()).isFalse();
         // Verify runtime atomic reference updated
         assertThat(service.isAgentEnabled()).isTrue();
-        assertThat(service.isChatEnabled()).isTrue();
-        assertThat(service.getWorkerConcurrency()).isEqualTo(4);
+        assertThat(service.isChatEnabled()).isFalse();
 
         // Verify concurrency manager resized executor
 
@@ -149,7 +145,7 @@ class SystemConfigServiceTest {
         assertThat(audit.configVersion()).isEqualTo(2L);
         assertThat(audit.action()).isEqualTo("UPDATE");
         assertThat(audit.changedByName()).isEqualTo("admin_user");
-        assertThat(audit.changeSummary()).contains("Agent开关");
+        assertThat(audit.changeSummary()).contains("Chat开关");
     }
 
     @Test
@@ -198,7 +194,6 @@ class SystemConfigServiceTest {
 
         assertThat(restored.agentEnabled()).isTrue();
         assertThat(restored.chatEnabled()).isTrue();
-        assertThat(restored.workerConcurrency()).isEqualTo(3);
         assertThat(restored.version()).isEqualTo(2L); // 1 + 1
 
         assertThat(service.isAgentEnabled()).isTrue();
@@ -240,7 +235,6 @@ class SystemConfigServiceTest {
         assertThat(service.getActiveConfig().version()).isEqualTo(2L);
         assertThat(service.isAgentEnabled()).isTrue();
         assertThat(service.isChatEnabled()).isTrue();
-        assertThat(service.getWorkerConcurrency()).isEqualTo(4);
     }
 
     @Test

@@ -1,40 +1,23 @@
-/* 认证模块卡片与表单现代 SaaS 统一视觉样式 */
+/* 认证模块：暖纸白纸面、石墨文字与克制的藏蓝强调 */
 
 .auth-form-card {
   position: relative;
   width: min(100%, 430px);
-  background: rgba(255, 255, 255, 0.96) !important;
-  backdrop-filter: blur(20px);
-  -webkit-backdrop-filter: blur(20px);
-  border: 1px solid rgba(226, 230, 239, 0.85) !important;
-  border-radius: 22px !important;
-  box-shadow:
-    0 4px 6px -1px rgba(24, 32, 51, 0.03),
-    0 24px 48px -12px rgba(88, 101, 216, 0.12),
-    inset 0 1px 0 rgba(255, 255, 255, 1) !important;
+  min-width: 0;
+  background: var(--color-surface-raised) !important;
+  border: 1px solid var(--color-border) !important;
+  border-radius: var(--radius-dialog) !important;
+  box-shadow: 0 2px 10px rgba(28, 29, 26, 0.06) !important;
   overflow: hidden;
-  transition: box-shadow 0.25s ease, transform 0.25s ease;
-}
-
-/* 顶部品牌微细高光条 */
-.auth-form-card::before {
-  content: "";
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: 3.5px;
-  background: linear-gradient(90deg, #5865d8 0%, #6366f1 45%, #38bdf8 100%);
-  z-index: 2;
 }
 
 .auth-form-card :deep(.el-card__header) {
-  padding: 26px 30px 14px;
+  padding: 30px 32px 14px;
   border-bottom: 0;
 }
 
 .auth-form-card :deep(.el-card__body) {
-  padding: 4px 30px 28px;
+  padding: 4px 32px 30px;
 }
 
 /* 标头文本层级 */
@@ -42,109 +25,91 @@
   text-align: left;
 }
 
-.card-eyebrow {
-  margin: 0 0 6px;
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: #5865d8;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
 .card-title {
-  margin: 0 0 6px;
-  font-size: 25px;
-  font-weight: 800;
-  letter-spacing: -0.02em;
-  color: #182033;
-  line-height: 1.25;
+  margin: 0 0 8px;
+  font-size: 26px;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  color: var(--color-text);
+  line-height: 1.2;
 }
 
 .card-subtitle {
   margin: 0;
-  font-size: 13.5px;
-  color: #596279;
-  line-height: 1.45;
+  font-size: 13px;
+  color: var(--color-text-secondary);
+  line-height: 1.6;
 }
 
-/* 表单输入控件微质感 */
 .auth-form-card :deep(.el-form-item) {
-  margin-bottom: 16px;
+  margin-bottom: 18px;
 }
 
 .auth-form-card :deep(.el-form-item__label) {
   font-size: 13px;
-  font-weight: 600;
-  color: #334155;
-  margin-bottom: 4px;
+  font-weight: 550;
+  color: var(--color-text-secondary);
+  margin-bottom: 6px;
   padding: 0;
   line-height: 1.4;
 }
 
 .auth-form-card :deep(.el-input__wrapper) {
-  border-radius: 9px;
-  box-shadow: 0 0 0 1px #e2e8f0 inset;
-  background-color: #fbfcff;
-  padding: 4px 12px;
-  height: 40px;
-  transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+  border-radius: var(--radius-input);
+  box-shadow: 0 0 0 1px var(--color-border) inset;
+  background-color: var(--color-surface-raised);
+  padding: 3px 12px;
+  height: 42px;
+  transition: box-shadow 160ms ease, border-color 160ms ease;
 }
 
 .auth-form-card :deep(.el-input__wrapper:hover) {
-  box-shadow: 0 0 0 1px #cbd5e1 inset;
-  background-color: #ffffff;
+  box-shadow: 0 0 0 1px var(--color-border-strong) inset;
 }
 
 .auth-form-card :deep(.el-input__wrapper.is-focus) {
-  background-color: #ffffff;
-  box-shadow:
-    0 0 0 1.5px #5865d8 inset,
-    0 0 0 4px rgba(88, 101, 216, 0.12) !important;
+  box-shadow: 0 0 0 1.5px var(--color-primary) inset !important;
 }
 
 .auth-form-card :deep(.el-input__inner) {
   font-size: 14px;
-  color: #182033;
+  color: var(--color-text);
 }
 
-/* 警示与反馈条 */
-.auth-form-card :deep(.el-alert) {
-  margin-bottom: 16px;
-  border-radius: 9px;
-  border-width: 1px;
+.auth-form-card input:-webkit-autofill,
+.auth-form-card input:-webkit-autofill:hover,
+.auth-form-card input:-webkit-autofill:focus {
+  -webkit-text-fill-color: var(--color-text);
+  -webkit-box-shadow: 0 0 0 1000px var(--color-surface-raised) inset;
+  caret-color: var(--color-text);
 }
 
 /* 提交主按钮 */
 .auth-submit-btn {
   width: 100%;
-  height: 42px;
+  height: 44px;
   font-size: 15px;
   font-weight: 600;
-  letter-spacing: 0.01em;
-  border-radius: 9px !important;
-  background: linear-gradient(135deg, #5865d8 0%, #4754c7 100%) !important;
-  border: 0 !important;
-  color: #ffffff !important;
+  letter-spacing: 0.005em;
+  border-radius: var(--radius-control) !important;
+  background: var(--color-primary) !important;
+  border: 1px solid var(--color-primary) !important;
+  color: var(--color-surface-raised) !important;
   margin-top: 6px;
-  box-shadow: 0 4px 14px rgba(88, 101, 216, 0.28) !important;
-  transition: all 0.2s ease !important;
+  box-shadow: none !important;
+  transition: background-color 160ms ease, border-color 160ms ease !important;
 }
 
 .auth-submit-btn:hover:not(:disabled) {
-  transform: translateY(-1px);
-  box-shadow: 0 6px 18px rgba(88, 101, 216, 0.38) !important;
-  background: linear-gradient(135deg, #6366f1 0%, #4338ca 100%) !important;
-}
-
-.auth-submit-btn:active:not(:disabled) {
-  transform: translateY(0);
+  background: var(--color-primary-hover) !important;
+  border-color: var(--color-primary-hover) !important;
 }
 
 .auth-submit-btn:disabled {
-  opacity: 0.6;
+  background: var(--color-border) !important;
+  border-color: var(--color-border) !important;
+  color: var(--color-text-muted) !important;
+  opacity: 1;
   box-shadow: none !important;
   cursor: not-allowed;
 }
@@ -153,13 +118,13 @@
 .auth-footer-links {
   margin: 18px 0 0;
   font-size: 13px;
-  color: #596279;
+  color: var(--color-text-secondary);
   text-align: center;
 }
 
 .auth-footer-links a,
 .auth-link {
-  color: #5865d8;
+  color: var(--color-primary);
   text-decoration: none;
   font-weight: 600;
   transition: color 0.15s ease;
@@ -167,14 +132,15 @@
 
 .auth-footer-links a:hover,
 .auth-link:hover {
-  color: #3b82f6;
+  color: var(--color-primary-hover);
   text-decoration: underline;
+  text-underline-offset: 3px;
 }
 
 .auth-footer-divider {
   display: inline-block;
   margin: 0 6px;
-  color: #cbd5e1;
+  color: var(--color-border-strong);
 }
 
 /* 操作按钮列（如重置密码页完成状态） */
@@ -193,22 +159,22 @@
 .auth-actions-group .el-button {
   width: 100%;
   height: 40px;
-  border-radius: 9px;
+  border-radius: var(--radius-control);
   font-weight: 600;
 }
 
 /* 小屏幕微调 */
 @media (max-width: 480px) {
   .auth-form-card {
-    border-radius: 18px !important;
+    border-radius: var(--radius-card) !important;
   }
   .auth-form-card :deep(.el-card__header) {
-    padding: 20px 20px 10px;
+    padding: 22px 20px 10px;
   }
   .auth-form-card :deep(.el-card__body) {
-    padding: 4px 20px 22px;
+    padding: 4px 20px 24px;
   }
   .card-title {
-    font-size: 22px;
+    font-size: 23px;
   }
 }

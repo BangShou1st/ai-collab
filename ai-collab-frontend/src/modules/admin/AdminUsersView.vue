@@ -3,6 +3,8 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, Refresh, Search } from '@element-plus/icons-vue'
 import { showApiError } from '../../api/api-result'
+import EmptyState from '../../shared/EmptyState.vue'
+import PageHeader from '../../shared/PageHeader.vue'
 import { adminApi } from './admin-api'
 import type { AdminUser } from './types'
 
@@ -11,6 +13,7 @@ const loading = ref(false)
 const saving = ref(false)
 const userDialog = ref(false)
 const searchQuery = ref('')
+const loadFailed = ref(false)
 
 const userForm = reactive({ username: '', displayName: '', password: '' })
 
@@ -26,10 +29,12 @@ const filteredUsers = computed(() => {
 
 async function load(): Promise<void> {
   loading.value = true
+  loadFailed.value = false
   try {
     const res = await adminApi.users()
     users.value = res.data
   } catch (error) {
+    loadFailed.value = true
     showApiError(error, '账号列表加载')
   } finally {
     loading.value = false
@@ -80,17 +85,13 @@ onMounted(load)
 </script>
 
 <template>
-  <div class="users-container">
-    <header class="page-header">
-      <div>
-        <h1 class="page-title">账号管理</h1>
-        <p class="page-desc">查看全平台注册账号、设置权限角色或启停访问状态</p>
-      </div>
-      <div class="header-actions">
+  <div class="workspace-page users-container">
+    <PageHeader title="账号管理" description="查看全平台注册账号、管理权限角色与访问状态">
+      <template #actions>
         <el-button :icon="Refresh" @click="load">刷新</el-button>
         <el-button type="primary" :icon="Plus" @click="userDialog = true">新建账号</el-button>
-      </div>
-    </header>
+      </template>
+    </PageHeader>
 
     <!-- 搜索过滤条 -->
     <div class="filter-bar">
@@ -106,7 +107,20 @@ onMounted(load)
 
     <!-- 账号表格 -->
     <el-card class="table-card" shadow="never">
-      <el-table v-loading="loading" :data="filteredUsers" empty-text="未找到匹配账号" style="width: 100%">
+      <div v-if="loadFailed" class="inline-notice inline-notice--error" role="alert">
+        <div>
+          <strong>账号列表加载失败</strong>
+          <span>当前状态未知，请重试。</span>
+        </div>
+        <el-button size="small" @click="load">重试</el-button>
+      </div>
+      <EmptyState
+        v-else-if="!loading && filteredUsers.length === 0"
+        compact
+        :title="searchQuery ? '没有匹配的账号' : '还没有账号'"
+        :description="searchQuery ? '尝试更短的关键词或清空搜索。' : '点击右上角「新建账号」创建首个成员。'"
+      />
+      <el-table v-else v-loading="loading" :data="filteredUsers" style="width: 100%">
         <el-table-column prop="username" label="用户名" min-width="140">
           <template #default="{ row }">
             <span class="user-cell">
@@ -153,16 +167,28 @@ onMounted(load)
     </el-card>
 
     <!-- 新建账号对话框 -->
-    <el-dialog v-model="userDialog" title="新建账号" width="460px" destroy-on-close>
-      <el-form label-position="top">
+    <el-dialog v-model="userDialog" title="新建账号" width="min(460px, calc(100vw - 32px))" destroy-on-close>
+      <el-form label-position="top" autocomplete="off">
         <el-form-item label="用户名" required>
-          <el-input v-model="userForm.username" placeholder="英文小写、数字，如 user01" />
+          <el-input
+            v-model="userForm.username"
+            name="new-account-username"
+            autocomplete="off"
+            placeholder="英文小写、数字，如 user01"
+          />
         </el-form-item>
         <el-form-item label="显示姓名" required>
           <el-input v-model="userForm.displayName" placeholder="真实姓名或展示昵称" />
         </el-form-item>
         <el-form-item label="初始密码" required>
-          <el-input v-model="userForm.password" type="password" show-password placeholder="至少 8 位密码" />
+          <el-input
+            v-model="userForm.password"
+            name="new-account-password"
+            type="password"
+            autocomplete="new-password"
+            show-password
+            placeholder="至少 8 位密码"
+          />
         </el-form-item>
       </el-form>
       <template #footer>
@@ -174,52 +200,62 @@ onMounted(load)
 </template>
 
 <style scoped>
-.users-container {
-  max-width: 1200px;
-  margin: 0 auto;
-}
-.page-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  margin-bottom: 20px;
-  gap: 16px;
-  flex-wrap: wrap;
-}
-.page-title {
-  font-size: 22px;
-  font-weight: 700;
-  color: #111827;
-  margin: 0 0 4px;
-}
-.page-desc {
-  font-size: 13px;
-  color: #6b7280;
-  margin: 0;
-}
-.header-actions {
-  display: flex;
-  gap: 10px;
-}
+.users-container { display: flex; flex-direction: column; gap: 14px; }
 
 .filter-bar {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  margin-bottom: 16px;
   gap: 16px;
+  padding: 12px 14px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+  background: var(--color-surface);
+}
+.table-card {
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+  background: var(--color-surface);
+}
+.table-card :deep(.el-card__body) {
+  background: var(--color-surface);
 }
 .search-input {
   max-width: 320px;
 }
 .user-count {
   font-size: 13px;
-  color: #6b7280;
+  color: var(--color-text-secondary);
 }
 
 .table-card {
   border-radius: 12px;
-  border: 1px solid var(--el-border-color-lighter, #e5e7eb);
+  border: 1px solid var(--el-border-color-lighter, var(--color-border));
+}
+.inline-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  margin: 12px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-surface);
+  background: var(--color-surface);
+  font-size: 12px;
+}
+.inline-notice--error {
+  border-color: var(--color-danger-border);
+  background: var(--color-danger-soft);
+}
+.inline-notice strong {
+  display: block;
+  color: var(--color-text);
+}
+.inline-notice span {
+  display: block;
+  margin-top: 2px;
+  color: var(--color-text-secondary);
 }
 .user-cell {
   display: flex;
@@ -231,7 +267,7 @@ onMounted(load)
   padding: 0 4px;
 }
 .text-secondary {
-  color: #9ca3af;
+  color: var(--color-text-muted);
 }
 .text-sm {
   font-size: 12px;

@@ -54,7 +54,7 @@ class PromptCatalogLogSafetyTest {
         try (LogCapture capture = new LogCapture(RemotePromptCatalog.class);
              PromptWorkerStub stub = new PromptWorkerStub(real);
              RemotePromptCatalog catalog = new RemotePromptCatalog(
-                     new PromptRegistryProperties(true, stub.baseUrl(), java.time.Duration.ZERO,
+                     new PromptRegistryProperties(stub.baseUrl(), java.time.Duration.ZERO,
                              java.time.Duration.ofMillis(500), java.time.Duration.ofMillis(300)),
                      restClient())) {
             assertThat(catalog.require("scenario.delivery_readiness.instruction").text()).contains(BODY_SNIPPET);

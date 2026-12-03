@@ -56,7 +56,7 @@ class AgentMemoryCandidateServiceTest {
         project = project(user, "候选审核");
         ObjectMapper json = new ObjectMapper();
         AiJobRepository jobRepository = new AiJobRepository(jdbc);
-        jobs = new AiJobService(jobRepository, new AiJobProperties(true, 3, 60),
+        jobs = new AiJobService(jobRepository, new AiJobProperties(3, 60),
                 new SimpleMeterRegistry(), json, event -> { });
         ProjectAccessGuard access = mock(ProjectAccessGuard.class);
         AgentMemoryService memories = new AgentMemoryService(new AgentMemoryRepository(jdbc),

@@ -11,6 +11,7 @@ import com.shitulelv.aicollab.project.application.service.ProjectApplicationServ
 import com.shitulelv.aicollab.project.infrastructure.repository.ProjectMemberRepository;
 import com.shitulelv.aicollab.work.api.dto.CreateTaskRequest;
 import com.shitulelv.aicollab.work.application.service.TaskApplicationService;
+import com.shitulelv.aicollab.work.domain.policy.TaskDateRangePolicy;
 import jakarta.validation.Validator;
 import org.springframework.stereotype.Component;
 
@@ -56,8 +57,8 @@ public class CreateTaskApprovalAgentTool extends AbstractApprovalWriteAgentTool 
                     "status":{"type":["string","null"],"enum":["TODO","IN_PROGRESS","BLOCKED","DONE","CANCELED",null]},
                     "priority":{"type":["string","null"],"enum":["LOW","MEDIUM","HIGH","URGENT",null]},
                     "estimateHours":{"type":["number","null"],"minimum":0.5,"maximum":80},
-                    "startDate":{"type":["string","null"],"format":"date"},
-                    "dueDate":{"type":["string","null"],"format":"date"}
+                    "startDate":{"type":["string","null"],"format":"date","description":"任务开始日期；必须不晚于截止日期。"},
+                    "dueDate":{"type":["string","null"],"format":"date","description":"任务截止日期；必须不早于开始日期。"}
                   }
                 }
                 """,
@@ -67,6 +68,7 @@ public class CreateTaskApprovalAgentTool extends AbstractApprovalWriteAgentTool 
     @Override
     public JsonNode normalize(AgentToolContext context, JsonNode arguments) {
         CreateTaskRequest req = taskRequest(arguments, CreateTaskRequest.class);
+        TaskDateRangePolicy.validate(req.startDate(), req.dueDate());
         ObjectNode node = (ObjectNode) tree(req);
         // 附加负责人显示名称，便于前端审批界面展示
         if (req.assigneeId() != null) {
@@ -99,6 +101,7 @@ public class CreateTaskApprovalAgentTool extends AbstractApprovalWriteAgentTool 
 
         // 2. 参数仍符合 Schema（通过 request 方法校验）
         CreateTaskRequest request = taskRequest(arguments, CreateTaskRequest.class);
+        TaskDateRangePolicy.validate(request.startDate(), request.dueDate());
 
         // 3. 关联实体仍有效（如果指定了 milestoneId，检查里程碑是否存在）
         if (request.milestoneId() != null) {

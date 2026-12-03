@@ -11,7 +11,7 @@ import java.util.Set;
 import java.util.UUID;
 
 /**
- * 过滤器验签通过后的 P1/P4 claim 视图（契约 §1、P4 §3.1）：{@code uid/pid/purp/tid/ep/rid/scope}。
+ * 过滤器验签通过后的内部 AI claim 视图：{@code uid/pid/purp/tid/ep/rid/plid/aid/scope}。
  *
  * <p>格式非法的字段一律解析为 {@code null}/空集，由调用方按 fail closed 处理；本类不打印任何 claim 值。</p>
  */
@@ -22,7 +22,9 @@ public record InternalAiClaims(
         UUID taskId,
         Long epoch,
         Set<String> scopes,
-        UUID runId) {
+        UUID runId,
+        UUID planId,
+        UUID attemptId) {
 
     public InternalAiClaims {
         purposes = purposes == null ? Set.of() : Set.copyOf(purposes);
@@ -32,7 +34,13 @@ public record InternalAiClaims(
     /** 兼容既有调用（P1–P3 无 rid 的令牌）。 */
     public InternalAiClaims(UUID userId, UUID projectId, Set<String> purposes,
             UUID taskId, Long epoch, Set<String> scopes) {
-        this(userId, projectId, purposes, taskId, epoch, scopes, null);
+        this(userId, projectId, purposes, taskId, epoch, scopes, null, null, null);
+    }
+
+    /** 兼容既有 P4 run 令牌调用方。 */
+    public InternalAiClaims(UUID userId, UUID projectId, Set<String> purposes,
+            UUID taskId, Long epoch, Set<String> scopes, UUID runId) {
+        this(userId, projectId, purposes, taskId, epoch, scopes, runId, null, null);
     }
 
     /** 从 request attribute 读取；没有已验签 claims 时返回全空视图。 */
@@ -53,11 +61,13 @@ public record InternalAiClaims(
                 uuid(claims.get(InternalTokenIssuer.CLAIM_TID)),
                 integral(claims.get(InternalTokenIssuer.CLAIM_EP)),
                 scopes(claims.get("scope")),
-                uuid(claims.get(InternalTokenIssuer.CLAIM_RID)));
+                uuid(claims.get(InternalTokenIssuer.CLAIM_RID)),
+                uuid(claims.get(InternalTokenIssuer.CLAIM_PLID)),
+                uuid(claims.get(InternalTokenIssuer.CLAIM_AID)));
     }
 
     public static InternalAiClaims empty() {
-        return new InternalAiClaims(null, null, Set.of(), null, null, Set.of(), null);
+        return new InternalAiClaims(null, null, Set.of(), null, null, Set.of(), null, null, null);
     }
 
     public boolean hasScope(String scope) {

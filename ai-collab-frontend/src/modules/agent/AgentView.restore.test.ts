@@ -18,6 +18,16 @@ const mocks = vi.hoisted(() => ({
   skills: vi.fn(),
   prompt: vi.fn(),
   confirm: vi.fn(),
+  memoryList: vi.fn(),
+  memoryCandidates: vi.fn(),
+}))
+
+vi.mock('../ai/AiModelSelector.vue', () => ({
+  default: {
+    props: ['modelValue', 'disabled', 'disabledReason', 'contextTokensUsed', 'ariaLabel', 'placeholder'],
+    emits: ['update:modelValue'],
+    template: '<div data-test="agent-model-selector-stub" :data-disabled="String(disabled)" :data-model="modelValue ?? \'\'" />',
+  },
 }))
 
 vi.mock('vue-router', () => ({
@@ -53,6 +63,13 @@ vi.mock('./agent-api', () => ({
     approve: vi.fn(),
     reject: vi.fn(),
     skillsList: vi.fn(),
+  },
+}))
+
+vi.mock('./agent-memory-api', () => ({
+  agentMemoryApi: {
+    listMemories: mocks.memoryList,
+    listCandidates: mocks.memoryCandidates,
   },
 }))
 
@@ -145,9 +162,50 @@ beforeEach(() => {
   mocks.runEvents.mockResolvedValue(response([]))
   mocks.messages.mockResolvedValue(response([]))
   mocks.skills.mockResolvedValue(response([]))
+  mocks.memoryList.mockResolvedValue(response([]))
+  mocks.memoryCandidates.mockResolvedValue(response([]))
 })
 
 describe('AgentView restore', () => {
+  it('keeps one compact header and shows context and memory labels without identifiers', async () => {
+    mocks.latestRun.mockResolvedValue(response({
+      run: {
+        ...runOf('run-1', 'session-1', 'SUCCEEDED'),
+        contextTokensUsed: 345,
+        contextWindowTokens: null,
+        injectedMemoryIdsJson: '["memory-1"]',
+      },
+      plan: null,
+      lastEventSequence: 0,
+      pendingApprovalId: null,
+      modelConfiguration: {
+        configurationId: 'cfg-1', provider: 'OpenAI', model: 'gpt-test', mode: 'SHARED',
+        maxOutputTokens: 4096, budgetEnforced: true,
+      },
+    }))
+    mocks.memoryList.mockResolvedValue(response([{
+      id: 'memory-1', projectId: 'project-1', type: 'DECISION', title: '数据库主键策略',
+      content: '使用 UUID。', sourceType: 'DOCUMENT', sourceId: 'doc-1', status: 'ACTIVE',
+      createdBy: 'user-1', updatedBy: 'user-1', version: 1, createdAt: '', updatedAt: '',
+      verificationState: 'VERIFIED', verifiedAt: null, verifiedBy: null, supersededBy: null,
+    }]))
+
+    const wrapper = mountView()
+    await flushPromises()
+    await flushPromises()
+    await wrapper.get('[data-test="agent-inspector-toggle"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.findAll('.conversation-head')).toHaveLength(1)
+    expect(wrapper.find('.workspace-topbar').exists()).toBe(false)
+    expect(wrapper.text()).toContain('345 / 未知窗口')
+    expect(wrapper.text()).toContain('gpt-test')
+    expect(wrapper.find('.memory-chip').text()).toContain('数据库主键策略')
+    expect(wrapper.find('.memory-chip').text()).toContain('VERIFIED')
+    expect(wrapper.find('.memory-chip').text()).not.toContain('memory-1')
+    wrapper.unmount()
+  })
+
   it('restores terminal history with plan and activities', async () => {
     mocks.sessionSummaries.mockResolvedValue(response([{ ...session('session-1', '会话一'),
       latestRunId: 'old-run', latestRunStatus: 'CANCELED', latestActivityAt: '2026-09-09T00:00:00Z' }]))
@@ -163,9 +221,9 @@ describe('AgentView restore', () => {
     const wrapper = mountView()
     await flushPromises()
     await flushPromises()
-    expect(mocks.runEvents).toHaveBeenCalledWith('project-1', 'run-1', 0)
+    expect(mocks.runEvents).toHaveBeenCalledWith('project-1', 'session-1')
     expect(wrapper.text()).toContain('读取项目任务')
-    expect(wrapper.text()).toContain('读取任务')
+    expect(wrapper.text()).toContain('读取项目任务')
     expect(wrapper.get('[aria-label="会话历史"]').text()).toContain('已完成')
     expect(wrapper.get('[aria-label="会话历史"]').text()).not.toContain('已取消')
     wrapper.unmount()

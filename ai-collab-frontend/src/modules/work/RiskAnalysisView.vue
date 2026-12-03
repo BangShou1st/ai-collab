@@ -81,10 +81,8 @@ onMounted(() => { void load() })
 <template>
   <main class="workspace-page">
     <PageHeader
-      eyebrow="项目报告"
       title="延期风险分析"
       description="基于规则的当前风险检测（逾期 / 阻塞 / 未分配 / 即将到期），非 AI 预测"
-      :context="project?.name"
     >
       <template #actions>
         <el-button :loading="loading" @click="load">刷新</el-button>

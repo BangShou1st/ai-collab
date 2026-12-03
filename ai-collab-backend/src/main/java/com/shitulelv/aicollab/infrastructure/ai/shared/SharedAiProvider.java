@@ -45,6 +45,10 @@ public record SharedAiProvider(
      * shared 标记为 true，解密凭据时使用发布者密文。
      */
     public UserAiProvider toRuntimeUserAiProvider() {
+        return toRuntimeUserAiProvider(null);
+    }
+
+    public UserAiProvider toRuntimeUserAiProvider(Integer contextWindowTokens) {
         return new UserAiProvider(
                 id,
                 publisherUserId,
@@ -62,7 +66,8 @@ public record SharedAiProvider(
                 createdAt,
                 updatedAt,
                 true,
-                capabilityConfigVersion);
+                capabilityConfigVersion,
+                contextWindowTokens);
     }
 
     public ModelConfiguration toModelConfiguration() {

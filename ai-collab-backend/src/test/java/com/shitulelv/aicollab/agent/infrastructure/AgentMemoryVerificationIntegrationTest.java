@@ -3,6 +3,7 @@ package com.shitulelv.aicollab.agent.infrastructure;
 import com.shitulelv.aicollab.agent.api.dto.AgentMemoryRequest;
 import com.shitulelv.aicollab.agent.application.AgentMemoryService;
 import com.shitulelv.aicollab.agent.application.AgentMemorySourceVerifier;
+import com.shitulelv.aicollab.agent.domain.model.AgentMemoryVerificationState;
 import com.shitulelv.aicollab.agent.application.view.AgentMemoryView;
 import com.shitulelv.aicollab.agent.infrastructure.repository.AgentMemoryRepository;
 import com.shitulelv.aicollab.agent.infrastructure.repository.AgentMemorySourceRepository;
@@ -174,6 +175,21 @@ class AgentMemoryVerificationIntegrationTest {
         assertThatThrownBy(() -> service.disable(project, fromDocument.id(), user, 0, "STALE"))
                 .isInstanceOfSatisfying(BusinessException.class,
                         e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.VERSION_CONFLICT));
+
+        // ---- 来源删除自动撤销:更新者满足 V30 NOT NULL,记忆从召回视图过滤并记录修订 ----
+        AgentMemoryView sourceToRevoke = service.create(project, user,
+                request("DECISION", "source revocation", "DOCUMENT", document, null));
+        int invalidated = service.invalidateSource(project, "DOCUMENT", document,
+                AgentMemoryVerificationState.SOURCE_REVOKED, "来源文档已删除", user);
+        assertThat(invalidated).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT verification_state FROM agent_memory WHERE id=?",
+                String.class, sourceToRevoke.id())).isEqualTo("SOURCE_REVOKED");
+        assertThat(jdbc.queryForObject("SELECT updated_by FROM agent_memory WHERE id=?",
+                UUID.class, sourceToRevoke.id())).isEqualTo(user);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM agent_memory_revision WHERE memory_id=?",
+                Long.class, sourceToRevoke.id())).isEqualTo(1L);
+        assertThat(service.list(project, user, true)).extracting(AgentMemoryView::id)
+                .doesNotContain(sourceToRevoke.id());
     }
 
     private static AgentMemoryRequest request(String type, String title, String sourceType, UUID sourceId,

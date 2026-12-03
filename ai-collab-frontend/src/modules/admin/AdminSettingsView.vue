@@ -4,6 +4,8 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { Check, Refresh } from '@element-plus/icons-vue'
 import { showApiError } from '../../api/api-result'
 import { useSafeSystemStatusStore } from '../../stores/system-status-store'
+import EmptyState from '../../shared/EmptyState.vue'
+import PageHeader from '../../shared/PageHeader.vue'
 import {
   systemConfigApi,
   type SystemConfig,
@@ -13,6 +15,7 @@ import {
 
 const systemStatus = useSafeSystemStatusStore()
 const loading = ref(false)
+const loadFailed = ref(false)
 const saving = ref(false)
 const restoringId = ref('')
 const config = ref<SystemConfig | null>(null)
@@ -20,11 +23,8 @@ const audits = ref<SystemConfigAudit[]>([])
 const initialMaintenanceMode = ref(false)
 
 const form = reactive<UpdateSystemConfigRequest>({
-  agentEnabled: false,
-  chatEnabled: false,
-  workerConcurrency: 2,
-  workerDelayMs: 1000,
-  scheduleDelayMs: 30000,
+  agentEnabled: true,
+  chatEnabled: true,
   systemMaintenanceMode: false,
   systemMaintenanceMessage: '',
   publicRegistrationEnabled: true,
@@ -37,6 +37,7 @@ const form = reactive<UpdateSystemConfigRequest>({
 
 async function load(): Promise<void> {
   loading.value = true
+  loadFailed.value = false
   try {
     const [cfgRes, auditRes] = await Promise.all([
       systemConfigApi.getConfig(),
@@ -50,9 +51,6 @@ async function load(): Promise<void> {
     Object.assign(form, {
       agentEnabled: c.agentEnabled,
       chatEnabled: c.chatEnabled,
-      workerConcurrency: c.workerConcurrency,
-      workerDelayMs: c.workerDelayMs,
-      scheduleDelayMs: c.scheduleDelayMs,
       systemMaintenanceMode: c.systemMaintenanceMode,
       systemMaintenanceMessage: c.systemMaintenanceMessage || '',
       publicRegistrationEnabled: c.publicRegistrationEnabled,
@@ -68,6 +66,7 @@ async function load(): Promise<void> {
       systemStatus.clearMaintenance()
     }
   } catch (err) {
+    loadFailed.value = true
     showApiError(err, '系统设置加载')
   } finally {
     loading.value = false
@@ -152,21 +151,24 @@ onMounted(load)
 </script>
 
 <template>
-  <div v-loading="loading" class="settings-container">
-    <header class="page-header">
-      <div>
-        <h1 class="page-title">系统设置</h1>
-        <p class="page-desc">平台全局开关、注册准入策略、Worker 调度与全局 RAG 检索参数</p>
-      </div>
-      <div class="header-actions">
+  <div v-loading="loading" class="workspace-page settings-container">
+    <PageHeader title="系统设置" description="管理平台开关、注册准入策略与规划检索参数">
+      <template #actions>
         <el-button :icon="Refresh" @click="load">重载配置</el-button>
         <el-button type="primary" :icon="Check" :loading="saving" @click="save">保存生效</el-button>
-      </div>
-    </header>
+      </template>
+    </PageHeader>
 
     <div class="settings-stack">
+      <div v-if="loadFailed" class="inline-notice inline-notice--error" role="alert">
+        <div>
+          <strong>系统设置加载失败</strong>
+          <span>当前配置未知，请重试；未确认前不要保存。</span>
+        </div>
+        <el-button size="small" @click="load">重试</el-button>
+      </div>
       <!-- 基础功能与运营开关 -->
-      <el-card class="box-card" shadow="never">
+      <el-card v-if="!loadFailed" class="box-card" shadow="never">
         <template #header><strong>基础运营与功能开关</strong></template>
         <el-form label-position="top">
           <div class="switch-grid">
@@ -199,7 +201,7 @@ onMounted(load)
                 <strong>系统维护模式</strong>
                 <small>启用后普通用户将被拦截并展示维护公告，管理员依然可正常操作</small>
               </div>
-              <el-switch v-model="form.systemMaintenanceMode" active-color="#ef4444" />
+              <el-switch v-model="form.systemMaintenanceMode" :active-color="'var(--color-danger)'" />
             </div>
           </div>
 
@@ -215,24 +217,9 @@ onMounted(load)
       </el-card>
 
       <!-- 高级并发与检索参数（折叠面板按需展开） -->
-      <el-collapse class="advanced-collapse">
-        <el-collapse-item title="高级参数：Worker 调度与规划检索默认值" name="advanced">
+      <el-collapse v-if="!loadFailed" class="advanced-collapse">
+        <el-collapse-item title="高级参数：规划检索默认值" name="advanced">
           <div class="advanced-grid">
-            <div class="advanced-section">
-              <h4>Worker 调度与并发</h4>
-              <el-form label-position="top">
-                <el-form-item label="并发处理 Worker 数量 (1 - 4)">
-                  <el-input-number v-model="form.workerConcurrency" :min="1" :max="4" style="width: 100%" />
-                </el-form-item>
-                <el-form-item label="工作轮询间隔 (毫秒, 200 - 60000)">
-                  <el-input-number v-model="form.workerDelayMs" :min="200" :max="60000" :step="200" style="width: 100%" />
-                </el-form-item>
-                <el-form-item label="定时恢复检测间隔 (毫秒, 1000 - 300000)">
-                  <el-input-number v-model="form.scheduleDelayMs" :min="1000" :max="300000" :step="1000" style="width: 100%" />
-                </el-form-item>
-              </el-form>
-            </div>
-
             <div class="advanced-section">
               <h4>AI 任务规划初始检索默认参数</h4>
               <p class="section-hint">仅用于 AI 任务规划来源准入（不影响知识库问答）</p>
@@ -249,7 +236,13 @@ onMounted(load)
         </el-collapse-item>
 
         <el-collapse-item title="配置变更历史审计（最近 10 次）" name="audits">
-          <el-table :data="audits" size="small" empty-text="暂无历史审计记录">
+          <EmptyState
+            v-if="audits.length === 0"
+            compact
+            title="暂无配置变更记录"
+            description="保存设置或恢复历史版本后，审计记录会显示在这里。"
+          />
+          <el-table v-else :data="audits" size="small">
             <el-table-column prop="configVersion" label="版本" width="70" />
             <el-table-column prop="changedByName" label="操作者" width="130" />
             <el-table-column prop="createdAt" label="变更时间" min-width="160" />
@@ -277,42 +270,41 @@ onMounted(load)
 </template>
 
 <style scoped>
-.settings-container {
-  max-width: 1000px;
-  margin: 0 auto;
-}
-.page-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  margin-bottom: 20px;
-  gap: 16px;
-  flex-wrap: wrap;
-}
-.page-title {
-  font-size: 22px;
-  font-weight: 700;
-  color: #111827;
-  margin: 0 0 4px;
-}
-.page-desc {
-  font-size: 13px;
-  color: #6b7280;
-  margin: 0;
-}
-.header-actions {
-  display: flex;
-  gap: 10px;
-}
+.settings-container { display: flex; flex-direction: column; gap: 14px; }
 
 .settings-stack {
   display: flex;
   flex-direction: column;
   gap: 20px;
 }
+.inline-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-surface);
+  background: var(--color-surface);
+  font-size: 12px;
+}
+.inline-notice--error {
+  border-color: var(--color-danger-border);
+  background: var(--color-danger-soft);
+}
+.inline-notice strong {
+  display: block;
+  color: var(--color-text);
+}
+.inline-notice span {
+  display: block;
+  margin-top: 2px;
+  color: var(--color-text-secondary);
+}
 .box-card {
   border-radius: 12px;
-  border: 1px solid var(--el-border-color-lighter, #e5e7eb);
+  border: 1px solid var(--el-border-color-lighter, var(--color-border));
+  background: var(--color-surface);
 }
 
 .switch-grid {
@@ -321,8 +313,8 @@ onMounted(load)
   gap: 16px;
 }
 .switch-card {
-  background: #f9fafb;
-  border: 1px solid #f3f4f6;
+  background: var(--color-surface-raised);
+  border: 1px solid var(--color-surface-raised);
   border-radius: 8px;
   padding: 14px 16px;
   display: flex;
@@ -331,8 +323,8 @@ onMounted(load)
   gap: 12px;
 }
 .switch-card.maintenance {
-  background: #fff5f5;
-  border-color: #fee2e2;
+  background: var(--color-danger-soft);
+  border-color: var(--color-danger-soft);
 }
 .switch-meta {
   display: flex;
@@ -340,11 +332,11 @@ onMounted(load)
 }
 .switch-meta strong {
   font-size: 14px;
-  color: #1f2937;
+  color: var(--color-text);
 }
 .switch-meta small {
   font-size: 12px;
-  color: #6b7280;
+  color: var(--color-text-secondary);
   margin-top: 2px;
 }
 
@@ -353,8 +345,8 @@ onMounted(load)
 }
 
 .advanced-collapse {
-  background: #ffffff;
-  border: 1px solid var(--el-border-color-lighter, #e5e7eb);
+  background: var(--color-surface-raised);
+  border: 1px solid var(--el-border-color-lighter, var(--color-border));
   border-radius: 12px;
   overflow: hidden;
   padding: 0 16px;
@@ -368,12 +360,12 @@ onMounted(load)
 .advanced-section h4 {
   font-size: 14px;
   font-weight: 600;
-  color: #374151;
+  color: var(--color-text-secondary);
   margin: 0 0 8px;
 }
 .section-hint {
   font-size: 12px;
-  color: #6b7280;
+  color: var(--color-text-secondary);
   margin: 0 0 12px;
 }
 

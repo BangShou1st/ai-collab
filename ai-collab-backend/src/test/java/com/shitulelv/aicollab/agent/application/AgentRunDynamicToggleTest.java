@@ -24,6 +24,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.Mockito.*;
 
 /**
@@ -51,6 +52,11 @@ class AgentRunDynamicToggleTest {
         events = mock(AgentEventService.class);
         visibility = mock(AgentHistoryVisibilityService.class);
         systemConfigService = mock(SystemConfigService.class);
+        when(repository.findSessionOwned(any(), any(), any()))
+                .thenReturn(Optional.of(mock(AgentSessionView.class)));
+        when(repository.findRunOwned(any(), any(), any()))
+                .thenAnswer(invocation -> repository.findRun(
+                        invocation.getArgument(0), invocation.getArgument(1)));
 
         agentRunService = new AgentRunService(
                 access, repository, new AgentScenarioRegistry(), json,
@@ -68,7 +74,7 @@ class AgentRunDynamicToggleTest {
         when(mockRun.id()).thenReturn(runId);
         when(mockRun.sessionId()).thenReturn(sessionId);
         when(mockRun.status()).thenReturn(AgentRunStatus.QUEUED);
-        when(repository.createRun(any(), any(), any(), any(), anyBoolean(), any(), any())).thenReturn(mockRun);
+        when(repository.createRun(any(), any(), any(), any(), anyBoolean(), any(), any(), anyList())).thenReturn(mockRun);
         when(repository.findRun(projectId, runId)).thenReturn(Optional.of(mockRun));
 
         SubmitAgentMessageRequest request = new SubmitAgentMessageRequest("测试动态启停任务", null, null, null);
@@ -83,7 +89,7 @@ class AgentRunDynamicToggleTest {
                     assertThat(be.getErrorCode()).isEqualTo(ErrorCode.AI_PROVIDER_UNAVAILABLE);
                     assertThat(be.getMessage()).contains("Agent 协作服务当前未开启");
                 });
-        verify(repository, never()).createRun(any(), any(), any(), any(), anyBoolean(), any(), any());
+        verify(repository, never()).createRun(any(), any(), any(), any(), anyBoolean(), any(), any(), anyList());
 
         // 阶段二：系统管理员在后台动态开启 (true)
         when(systemConfigService.isAgentEnabled()).thenReturn(true);
@@ -91,7 +97,7 @@ class AgentRunDynamicToggleTest {
         AgentRunView result = agentRunService.submit(projectId, sessionId, userId, request);
         assertThat(result).isNotNull();
         assertThat(result.id()).isEqualTo(runId);
-        verify(repository, times(1)).createRun(any(), any(), any(), any(), anyBoolean(), any(), any());
+        verify(repository, times(1)).createRun(any(), any(), any(), any(), anyBoolean(), any(), any(), anyList());
     }
 
     @Test

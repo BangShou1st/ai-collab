@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.shitulelv.aicollab.agent.application.view.*;
 import com.shitulelv.aicollab.agent.domain.model.AgentCitation;
+import com.shitulelv.aicollab.agent.domain.model.AgentEventType;
 import com.shitulelv.aicollab.agent.domain.model.AgentResourcePolicy;
 import com.shitulelv.aicollab.agent.domain.model.AgentRunStatus;
 import com.shitulelv.aicollab.agent.domain.model.AgentStepType;
@@ -149,12 +150,46 @@ public class AgentRepository {
                 """, sessionMapper(), projectId, sessionId).stream().findFirst();
     }
 
+    public Optional<AgentSessionView> findSessionOwned(UUID projectId, UUID sessionId, UUID creatorId) {
+        return jdbc.query("""
+                SELECT id,project_id,creator_id,title,status,version,created_at,updated_at
+                FROM agent_session WHERE project_id=? AND id=? AND creator_id=?
+                """, sessionMapper(), projectId, sessionId, creatorId).stream().findFirst();
+    }
+
+    /** 一次读取会话内所有运行的持久事件；调用方须先完成项目成员与会话属主校验。 */
+    public List<AgentRunEventView> listSessionRunEvents(UUID projectId, UUID sessionId) {
+        return jdbc.query("""
+                SELECT e.id,e.project_id,e.run_id,e.sequence_no,e.type,e.payload_json::text,e.created_at
+                FROM agent_run r
+                JOIN agent_run_event e ON e.project_id=r.project_id AND e.run_id=r.id
+                WHERE r.project_id=? AND r.session_id=?
+                ORDER BY r.created_at,r.id,e.sequence_no,e.id
+                """, (rs, row) -> new AgentRunEventView(
+                rs.getObject("id", UUID.class),
+                rs.getObject("project_id", UUID.class),
+                rs.getObject("run_id", UUID.class),
+                rs.getLong("sequence_no"),
+                AgentEventType.valueOf(rs.getString("type")),
+                parse(rs.getString("payload_json")),
+                rs.getObject("created_at", OffsetDateTime.class)),
+                projectId, sessionId);
+    }
+
     public List<AgentSessionView> listSessions(UUID projectId, int limit) {
         return jdbc.query("""
                 SELECT id,project_id,creator_id,title,status,version,created_at,updated_at
                 FROM agent_session WHERE project_id=?
                 ORDER BY updated_at DESC,id DESC LIMIT ?
                 """, sessionMapper(), projectId, limit);
+    }
+
+    public List<AgentSessionView> listSessions(UUID projectId, UUID creatorId, int limit) {
+        return jdbc.query("""
+                SELECT id,project_id,creator_id,title,status,version,created_at,updated_at
+                FROM agent_session WHERE project_id=? AND creator_id=?
+                ORDER BY updated_at DESC,id DESC LIMIT ?
+                """, sessionMapper(), projectId, creatorId, limit);
     }
 
     /**
@@ -187,6 +222,30 @@ public class AgentRepository {
                         rs.getObject("latest_run_id", UUID.class), rs.getString("latest_run_status"),
                         rs.getObject("latest_activity_at", OffsetDateTime.class),
                         rs.getObject("total_cost", java.math.BigDecimal.class)), projectId, limit);
+    }
+
+    public List<AgentSessionSummaryView> listSessionSummaries(UUID projectId, UUID creatorId, int limit) {
+        return jdbc.query("""
+                SELECT s.id, s.project_id, s.creator_id, COALESCE(u.display_name, u.username, s.creator_id::text) AS creator_name,
+                       s.title, s.status, s.version, s.created_at, s.updated_at,
+                       (SELECT r.id FROM agent_run r WHERE r.project_id=s.project_id AND r.session_id=s.id AND r.depth=0 ORDER BY r.created_at DESC, r.id DESC LIMIT 1) AS latest_run_id,
+                       (SELECT r.status FROM agent_run r WHERE r.project_id=s.project_id AND r.session_id=s.id AND r.depth=0 ORDER BY r.created_at DESC, r.id DESC LIMIT 1) AS latest_run_status,
+                       (SELECT r.updated_at FROM agent_run r WHERE r.project_id=s.project_id AND r.session_id=s.id AND r.depth=0 ORDER BY r.created_at DESC, r.id DESC LIMIT 1) AS latest_activity_at,
+                       (SELECT sum(e.cost_amount) FROM agent_run_event e
+                        JOIN agent_run r ON r.id = e.run_id
+                        WHERE r.session_id = s.id) AS total_cost
+                FROM agent_session s LEFT JOIN app_user u ON u.id=s.creator_id
+                WHERE s.project_id=? AND s.creator_id=?
+                ORDER BY s.updated_at DESC, s.id DESC LIMIT ?
+                """, (rs, row) -> new AgentSessionSummaryView(
+                        rs.getObject("id", UUID.class), rs.getObject("project_id", UUID.class),
+                        rs.getObject("creator_id", UUID.class), rs.getString("creator_name"),
+                        rs.getString("title"), rs.getString("status"), rs.getInt("version"),
+                        rs.getObject("created_at", OffsetDateTime.class), rs.getObject("updated_at", OffsetDateTime.class),
+                        rs.getObject("latest_run_id", UUID.class), rs.getString("latest_run_status"),
+                        rs.getObject("latest_activity_at", OffsetDateTime.class),
+                        rs.getObject("total_cost", java.math.BigDecimal.class)),
+                projectId, creatorId, limit);
     }
 
     /**
@@ -223,23 +282,53 @@ public class AgentRepository {
     public AgentRunView createRun(
             UUID projectId, UUID sessionId, UUID requesterId, String goal, boolean scheduled,
             String skillCode, String pageContextJson) {
+        return createRun(projectId, sessionId, requesterId, goal, scheduled, skillCode,
+                pageContextJson, List.of());
+    }
+
+    @Transactional
+    public AgentRunView createRun(
+            UUID projectId, UUID sessionId, UUID requesterId, String goal, boolean scheduled,
+            String skillCode, String pageContextJson, List<UUID> focusedDocumentIds) {
+        return createRun(projectId, sessionId, requesterId, goal, scheduled, skillCode,
+                pageContextJson, focusedDocumentIds, null, null);
+    }
+
+    /** 新运行创建时一次性锁定模型；同一 run 的审批/澄清/暂停续跑不再重解析。 */
+    @Transactional
+    public AgentRunView createRun(
+            UUID projectId, UUID sessionId, UUID requesterId, String goal, boolean scheduled,
+            String skillCode, String pageContextJson, List<UUID> focusedDocumentIds,
+            UUID modelConfigId,
+            com.shitulelv.aicollab.infrastructure.ai.user.UserAiProvider model) {
         UUID runId = UUID.randomUUID();
+        List<UUID> focused = focusedDocumentIds == null ? List.of() : List.copyOf(focusedDocumentIds);
+        String snapshot = modelSnapshotJson(model);
         AgentRunView run = jdbc.queryForObject("""
                 INSERT INTO agent_run(
-                  id,session_id,project_id,requester_id,goal,status,scheduled,skill_code,page_context_json,max_steps,max_tool_calls,max_children,budget_semantics,context_policy_version,max_input_tokens,max_output_tokens,claim_version)
-                SELECT ?,s.id,s.project_id,?,?, 'QUEUED',?,?,?::jsonb,?,?,?,'SEPARATED',2,NULL,NULL,0
+                  id,session_id,project_id,requester_id,goal,status,scheduled,skill_code,active_skill_code,
+                  page_context_json,max_steps,max_tool_calls,max_children,budget_semantics,context_policy_version,
+                  focused_document_ids,max_input_tokens,max_output_tokens,claim_version,
+                  model_config_id,model_configuration_id,model_configuration_updated_at,
+                  model_configuration_snapshot)
+                SELECT ?,s.id,s.project_id,?,?, 'QUEUED',?,?,?,?::jsonb,?,?,?,'SEPARATED',2,?::jsonb,NULL,NULL,0
+                       ,?,?,?,?::jsonb
                 FROM agent_session s
                 WHERE s.project_id=? AND s.id=?
                 RETURNING *
                 """, AgentRunMappers.runMapper(), runId, requesterId, goal, scheduled,
-                skillCode, pageContextJson,
+                skillCode, skillCode, pageContextJson,
                 AgentResourcePolicy.V2_ROOT_MAX_STEPS,
                 AgentResourcePolicy.V2_ROOT_MAX_TOOL_CALLS,
                 // 子运行数量默认 3（V82 把 DB CHECK 上限放宽到 8，支撑并行 fan-out）；
                 // TODO(P2): 按 run 配置更大 maxChildren 的干净路径（委派工具 schema 显式传
                 // maxChildren ≤ AgentResourcePolicy.MAX_CHILDREN_CEILING）见设计文档
                 // agent-fanout-budget-and-agentic-planning.md §3.1 第 5 点。
-                AgentResourcePolicy.V2_ROOT_MAX_CHILDREN, projectId, sessionId);
+                AgentResourcePolicy.V2_ROOT_MAX_CHILDREN,
+                json.valueToTree(focused).toString(),
+                modelConfigId, modelConfigId,
+                model == null ? null : model.updatedAt(), snapshot,
+                projectId, sessionId);
         if (run == null) {
             throw new IllegalArgumentException("Agent 会话不存在");
         }
@@ -258,6 +347,19 @@ public class AgentRepository {
     public Optional<AgentRunView> findRun(UUID projectId, UUID runId) {
         return jdbc.query("SELECT * FROM agent_run WHERE project_id=? AND id=?",
                 AgentRunMappers.runMapper(), projectId, runId).stream().findFirst();
+    }
+
+    public Optional<AgentRunView> findRunOwned(UUID projectId, UUID runId, UUID creatorId) {
+        return jdbc.query("""
+                SELECT r.* FROM agent_run r JOIN agent_session s ON s.id=r.session_id
+                WHERE r.project_id=? AND r.id=? AND s.creator_id=?
+                """, AgentRunMappers.runMapper(), projectId, runId, creatorId).stream().findFirst();
+    }
+
+    public Optional<UUID> modelConfigIdOf(UUID projectId, UUID runId) {
+        var ids = jdbc.query("SELECT model_config_id FROM agent_run WHERE project_id=? AND id=?",
+                (rs, row) -> rs.getObject(1, UUID.class), projectId, runId);
+        return ids.isEmpty() ? Optional.empty() : Optional.ofNullable(ids.getFirst());
     }
 
     /** P4 派发用：当前认领代次（NULL 视为 0，与 V107 默认一致）。 */
@@ -298,13 +400,27 @@ public class AgentRepository {
     public RetryRunDerivation createRetryRun(
             UUID projectId, UUID sessionId, UUID requesterId, UUID sourceRunId,
             String goal, String skillCode, String pageContextJson) {
+        return createRetryRun(projectId, sessionId, requesterId, sourceRunId, goal, skillCode,
+                pageContextJson, null, null);
+    }
+
+    @Transactional
+    public RetryRunDerivation createRetryRun(
+            UUID projectId, UUID sessionId, UUID requesterId, UUID sourceRunId,
+            String goal, String skillCode, String pageContextJson,
+            UUID modelConfigId,
+            com.shitulelv.aicollab.infrastructure.ai.user.UserAiProvider model) {
         UUID runId = UUID.randomUUID();
+        String snapshot = modelSnapshotJson(model);
         AgentRunView run = jdbc.query("""
                 INSERT INTO agent_run(
                   id,session_id,project_id,requester_id,goal,status,scheduled,skill_code,page_context_json,
                   max_steps,max_tool_calls,retried_from_run_id,budget_semantics,context_policy_version,
-                  max_input_tokens,max_output_tokens,claim_version)
-                SELECT ?,s.id,s.project_id,?,?,'QUEUED',false,?,?::jsonb,?,?,?,'SEPARATED',2,NULL,NULL,0
+                  max_input_tokens,max_output_tokens,claim_version,
+                  model_config_id,model_configuration_id,model_configuration_updated_at,
+                  model_configuration_snapshot)
+                SELECT ?,s.id,s.project_id,?,?,'QUEUED',false,?,?::jsonb,?,?,?,'SEPARATED',2,NULL,NULL,0,
+                       ?,?,?,?::jsonb
                 FROM agent_session s
                 WHERE s.project_id=? AND s.id=?
                 ON CONFLICT (retried_from_run_id) WHERE retried_from_run_id IS NOT NULL DO NOTHING
@@ -312,7 +428,9 @@ public class AgentRepository {
                 """, AgentRunMappers.runMapper(), runId, requesterId, goal, skillCode, pageContextJson,
                 AgentResourcePolicy.V2_ROOT_MAX_STEPS,
                 AgentResourcePolicy.V2_ROOT_MAX_TOOL_CALLS,
-                sourceRunId, projectId, sessionId).stream().findFirst().orElse(null);
+                sourceRunId,
+                modelConfigId, modelConfigId, model == null ? null : model.updatedAt(), snapshot,
+                projectId, sessionId).stream().findFirst().orElse(null);
         if (run == null) {
             return new RetryRunDerivation(jdbc.query(
                     "SELECT * FROM agent_run WHERE project_id=? AND retried_from_run_id=?",
@@ -329,6 +447,23 @@ public class AgentRepository {
                 projectId, sessionId);
         AgentWorkingState.appendUser(jdbc,json,sessionId,goal,messageId);
         return new RetryRunDerivation(run, true);
+    }
+
+    private String modelSnapshotJson(
+            com.shitulelv.aicollab.infrastructure.ai.user.UserAiProvider model) {
+        if (model == null) return null;
+        java.util.Map<String, Object> snapshot = new java.util.LinkedHashMap<>();
+        snapshot.put("configurationId", model.id());
+        snapshot.put("updatedAt", model.updatedAt());
+        snapshot.put("provider", model.providerType().name());
+        snapshot.put("model", model.modelName());
+        snapshot.put("maxOutputTokens", model.maxOutputTokens());
+        snapshot.put("contextWindowTokens", model.contextWindowTokens());
+        snapshot.put("budgetEnforced", true);
+        snapshot.put("mode", model.capabilities().contains(
+                com.shitulelv.aicollab.infrastructure.ai.model.ModelCapability.NATIVE_TOOLS)
+                ? "NATIVE_TOOLS" : "LEGACY_READ_ONLY");
+        return json.valueToTree(snapshot).toString();
     }
 
     public boolean isCancelRequested(UUID projectId, UUID runId) {
@@ -447,9 +582,24 @@ public class AgentRepository {
 
     public List<AgentMessageView> listMessages(UUID projectId, UUID sessionId, int limit) {
         return jdbc.query("""
-                SELECT m.* FROM agent_message m
+                SELECT m.*, COALESCE(NULLIF(r.model_name,''), r.model_configuration_snapshot->>'model') AS model_name
+                FROM agent_message m
                 JOIN agent_session s ON s.id=m.session_id
+                LEFT JOIN agent_run r ON r.project_id=s.project_id AND r.id=m.run_id
                 WHERE s.project_id=? AND s.id=?
+                ORDER BY m.created_at,m.id LIMIT ?
+                """, messageMapper(), projectId, sessionId, limit);
+    }
+
+    /** 上下文专用历史读取：压缩摘要已覆盖的旧消息不再与摘要重复下发。 */
+    public List<AgentMessageView> listMessagesForContext(UUID projectId, UUID sessionId, int limit) {
+        return jdbc.query("""
+                SELECT m.*, COALESCE(NULLIF(r.model_name,''), r.model_configuration_snapshot->>'model') AS model_name
+                FROM agent_message m
+                JOIN agent_session s ON s.id=m.session_id
+                LEFT JOIN agent_run r ON r.project_id=s.project_id AND r.id=m.run_id
+                WHERE s.project_id=? AND s.id=?
+                  AND (s.compacted_at IS NULL OR m.created_at > s.compacted_at)
                 ORDER BY m.created_at,m.id LIMIT ?
                 """, messageMapper(), projectId, sessionId, limit);
     }
@@ -1051,6 +1201,51 @@ public class AgentRepository {
         return rows.isEmpty() ? null : rows.getFirst();
     }
 
+    /** 已暂停运行的同目标补充指令：持久化为 USER 消息和一次性续跑载荷，不改写目标/约束状态。 */
+    @Transactional
+    public UUID recordPausedContinuation(UUID projectId, UUID sessionId, UUID runId, String content) {
+        List<UUID> inserted = jdbc.query("""
+                INSERT INTO agent_message(
+                  session_id,run_id,role,content,citations_json,inferences_json)
+                SELECT session_id,id,'USER',?,'[]'::jsonb,'[]'::jsonb
+                FROM agent_run
+                WHERE project_id=? AND id=? AND session_id=? AND status='QUEUED'
+                RETURNING id
+                """, (rs, row) -> rs.getObject(1, UUID.class),
+                content, projectId, runId, sessionId);
+        if (inserted.isEmpty()) {
+            throw new BusinessException(ErrorCode.AGENT_RUN_NOT_RESUMABLE,
+                    "暂停运行已变化，请刷新后重试");
+        }
+
+        int sessionUpdated = jdbc.update("""
+                UPDATE agent_session SET updated_at=now(),version=version+1
+                WHERE project_id=? AND id=?
+                """, projectId, sessionId);
+        if (sessionUpdated != 1) {
+            throw new BusinessException(ErrorCode.AGENT_SESSION_NOT_FOUND);
+        }
+
+        UUID messageId = inserted.getFirst();
+        var pendingResume = json.createObjectNode()
+                .put("kind", "PAUSED_CONTINUATION")
+                .put("userMessageId", messageId.toString())
+                .put("userAnswer", content);
+        recordPendingResume(projectId, runId, pendingResume);
+        return messageId;
+    }
+
+    public boolean hasPendingPausedContinuation(UUID projectId, UUID runId, String content) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS(
+                  SELECT 1 FROM agent_run
+                  WHERE project_id=? AND id=? AND status IN ('QUEUED','RUNNING')
+                    AND pending_resume->>'kind'='PAUSED_CONTINUATION'
+                    AND pending_resume->>'userAnswer'=?
+                )
+                """, Boolean.class, projectId, runId, content));
+    }
+
     /** 写入续跑载荷（契约 §3.5 pendingResume；claim 时清空）。 */
     public void recordPendingResume(UUID projectId, UUID runId, JsonNode pendingResume) {
         jdbc.update("""
@@ -1065,7 +1260,9 @@ public class AgentRepository {
      */
     public List<AgentMessageView> listRecentMessages(UUID sessionId, int limit) {
         return jdbc.query("""
-                SELECT m.* FROM agent_message m
+                SELECT m.*, COALESCE(NULLIF(r.model_name,''), r.model_configuration_snapshot->>'model') AS model_name
+                FROM agent_message m
+                LEFT JOIN agent_run r ON r.id=m.run_id AND r.session_id=m.session_id
                 WHERE m.session_id=?
                 ORDER BY m.created_at DESC, m.id DESC
                 LIMIT ?
@@ -1077,7 +1274,9 @@ public class AgentRepository {
         requireSummaryAccess(run);
         String excludedJson = json.valueToTree(excluded).toString();
         return jdbc.query("""
-                SELECT m.* FROM agent_message m JOIN agent_session s ON s.id=m.session_id
+                SELECT m.*, COALESCE(NULLIF(r.model_name,''), r.model_configuration_snapshot->>'model') AS model_name
+                FROM agent_message m JOIN agent_session s ON s.id=m.session_id
+                LEFT JOIN agent_run r ON r.project_id=s.project_id AND r.id=m.run_id
                 WHERE s.project_id=? AND s.id=?
                   AND NOT (?::jsonb @> to_jsonb(m.id::text))
                   AND COALESCE((s.working_state->'summary'->>'completedBefore')::timestamptz,'-infinity') <= m.created_at
@@ -1174,6 +1373,7 @@ public class AgentRepository {
                 rs.getString("content"),
                 parse(rs.getString("citations_json")),
                 parse(rs.getString("inferences_json")),
+                rs.getString("model_name"),
                 rs.getObject("created_at", OffsetDateTime.class));
     }
 

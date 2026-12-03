@@ -145,6 +145,36 @@ def test_adopted_plan_merges_query_subqueries_filters_and_scope() -> None:
     assert [item.value for item in filters] == ["2026-01-01", "2026-06-30"]
 
 
+def test_adopted_plan_retains_english_terms_from_mixed_language_query() -> None:
+    query = (
+        "生产库要做 point-in-time recovery（PITR），PostgreSQL 官方推荐的基础备份和 "
+        "WAL 归档流程是什么？恢复时需要哪几样东西？"
+    )
+
+    async def enhancer(*_args: object) -> QueryPlanOutcome:
+        return QueryPlanOutcome(
+            rewritten_query="PostgreSQL 生产库时间点恢复的基础备份与 WAL 归档流程",
+            sub_queries=(),
+            filters=QueryPlanFilters(),
+            confidence=0.9,
+        )
+
+    router = QueryRouter(plan_enhancer=enhancer, plan_enabled=True)
+    decision = asyncio.run(
+        router.route(
+            query,
+            (),
+            "00000000-0000-4000-8000-000000000001",
+            "00000000-0000-4000-8000-000000000002",
+        )
+    )
+
+    assert decision.complexity.value == "COMPLEX"
+    assert decision.structured_query.semantic_query == (
+        "PostgreSQL 生产库时间点恢复的基础备份与 WAL 归档流程 point-in-time recovery PITR"
+    )
+
+
 def test_routing_error_fallback_reason_uses_java_exception_name() -> None:
     """非法过滤字段触发 :class:`IllegalArgumentException`，回退 reason 类名逐字节一致。"""
 

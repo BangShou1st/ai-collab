@@ -16,6 +16,7 @@ import com.shitulelv.aicollab.agent.infrastructure.tool.AgentToolRegistry;
 import com.shitulelv.aicollab.common.exception.BusinessException;
 import com.shitulelv.aicollab.common.exception.ErrorCode;
 import com.shitulelv.aicollab.project.domain.policy.ProjectAccessGuard;
+import com.shitulelv.aicollab.project.domain.model.ProjectRole;
 import com.shitulelv.aicollab.infrastructure.ai.turn.ModelFinishReason;
 import com.shitulelv.aicollab.infrastructure.ai.turn.ModelToolCall;
 import com.shitulelv.aicollab.infrastructure.ai.turn.ModelTurnResult;
@@ -41,6 +42,7 @@ class AgentApprovalServiceTest {
     private final ApprovalWriteAgentTool tool = mock(ApprovalWriteAgentTool.class);
     private final ProjectAccessGuard access = mock(ProjectAccessGuard.class);
     private final AgentEventService events = mock(AgentEventService.class);
+    private final AgentHistoryVisibilityService visibility = mock(AgentHistoryVisibilityService.class);
     private final UUID projectId = UUID.randomUUID();
     private final UUID approvalId = UUID.randomUUID();
     private final UUID runId = UUID.randomUUID();
@@ -54,7 +56,7 @@ class AgentApprovalServiceTest {
         when(repository.lockRunStatus(projectId, runId))
                 .thenReturn(Optional.of(AgentRunStatus.WAITING_FOR_APPROVAL));
         service = new AgentApprovalService(repository, new AgentToolRegistry(List.of(tool)),
-                access, json, Clock.fixed(Instant.parse("2026-08-05T06:00:00Z"), ZoneOffset.UTC), events, mock(AgentHistoryVisibilityService.class));
+                access, json, Clock.fixed(Instant.parse("2026-08-05T06:00:00Z"), ZoneOffset.UTC), events, visibility);
     }
 
     @Test
@@ -115,7 +117,9 @@ class AgentApprovalServiceTest {
         when(hidden.updatedAt()).thenReturn(newer.plusMinutes(5));
         when(repository.list(projectId, "PENDING", older)).thenReturn(List.of(visible, hidden));
         AgentHistoryVisibilityService visibility = mock(AgentHistoryVisibilityService.class);
+        when(access.requireMember(projectId, userId)).thenReturn(ProjectRole.MEMBER);
         when(visibility.visibleRun(eq(projectId), any())).thenReturn(true, false);
+        when(visibility.visibleRunCreatedBy(eq(projectId), any(), eq(userId))).thenReturn(true);
         AgentApprovalService inboxService = new AgentApprovalService(
                 repository, new AgentToolRegistry(List.of(tool)), access, json,
                 Clock.fixed(Instant.parse("2026-11-14T03:00:00Z"), ZoneOffset.UTC),
@@ -127,6 +131,25 @@ class AgentApprovalServiceTest {
         assertThat(inbox.maxUpdatedAt()).isEqualTo(newer);
         assertThat(inbox.serverTime()).isEqualTo(OffsetDateTime.parse("2026-11-14T03:00:00Z"));
         verify(access).requireMember(projectId, userId);
+    }
+
+    @Test
+    void memberInboxIsPrivateWhileAdminCanReviewProjectProposals() {
+        AgentApprovalView own = mock(AgentApprovalView.class);
+        AgentApprovalView anotherMember = mock(AgentApprovalView.class);
+        UUID ownRun = UUID.randomUUID();
+        UUID anotherRun = UUID.randomUUID();
+        when(own.runId()).thenReturn(ownRun);
+        when(anotherMember.runId()).thenReturn(anotherRun);
+        when(repository.list(projectId, "PENDING")).thenReturn(List.of(own, anotherMember));
+        when(access.requireMember(projectId, userId)).thenReturn(ProjectRole.MEMBER, ProjectRole.ADMIN);
+        when(visibility.visibleRun(projectId, ownRun)).thenReturn(true);
+        when(visibility.visibleRun(projectId, anotherRun)).thenReturn(true);
+        when(visibility.visibleRunCreatedBy(projectId, ownRun, userId)).thenReturn(true);
+        when(visibility.visibleRunCreatedBy(projectId, anotherRun, userId)).thenReturn(false);
+
+        assertThat(service.list(projectId, userId, "PENDING")).containsExactly(own);
+        assertThat(service.list(projectId, userId, "PENDING")).containsExactly(own, anotherMember);
     }
 
     /**

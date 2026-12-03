@@ -18,7 +18,7 @@ package com.shitulelv.aicollab.agent.application;
  */
 public final class ResumeIntentRecognizer {
 
-    public enum Intent { RESUME, AMBIGUOUS, UNRELATED }
+    public enum Intent { RESUME, RESUME_WITH_INSTRUCTION, AMBIGUOUS, UNRELATED }
 
     private ResumeIntentRecognizer() {
     }
@@ -29,6 +29,16 @@ public final class ResumeIntentRecognizer {
     /** 动词后允许出现的修饰/语气字符集：覆盖"吧/执行/做/任务/刚才的/剩下的"等组合，
      *  出现集合之外的实词（"检查""生成""另一个"）即视为带新要求。 */
     private static final String RESUME_TAIL_CHARS = "执行做干吧呀啊哦哈呗啦了嘞任务工作事情先头前刚才之那的剩下余未完成";
+
+    /** 同一暂停目标内的聚焦补充词；仅在整句明确以续跑收尾或以续跑开头时接受。 */
+    private static final String REFINEMENT_MARKERS = "(?:重点(?:补充|补上|补齐)?|补上|补充|补齐|完善|聚焦|优先|着重)";
+    private static final String NEW_SCOPE_MARKERS = "(?:另一个|其他项目|新项目|新任务|新目标|新的任务|新建|重新开始|另外创建|切换到)";
+    private static final java.util.regex.Pattern REFINEMENT_THEN_RESUME = java.util.regex.Pattern
+            .compile("(?s)^" + REFINEMENT_MARKERS + ".{1,300}[，,、；;\\s]*(?:" + RESUME_VERBS
+                    + ")[" + RESUME_TAIL_CHARS + "]*$");
+    private static final java.util.regex.Pattern RESUME_THEN_REFINEMENT = java.util.regex.Pattern
+            .compile("(?s)^(?:" + RESUME_VERBS + ")[" + RESUME_TAIL_CHARS + "]*[，,、；;\\s]+"
+                    + REFINEMENT_MARKERS + ".{1,300}$");
 
     /** 前置礼貌/过渡语：匹配前剥离（"好的，继续""可以的话继续吧"）。 */
     private static final java.util.regex.Pattern POLITE_PREFIX = java.util.regex.Pattern
@@ -62,6 +72,13 @@ public final class ResumeIntentRecognizer {
                 || candidate.contains("怎么") || candidate.contains("如何") || candidate.contains("怎样")
                 || candidate.contains("?") || candidate.contains("？")) {
             return Intent.AMBIGUOUS;
+        }
+        // 仅允许明确表达“同一目标内聚焦/补充”且仍明确请求续跑的窄句式。
+        // 带新项目/新任务意图仍按普通歧义输入拦截，不改写暂停运行目标。
+        if (!candidate.matches("(?s).*" + NEW_SCOPE_MARKERS + ".*")
+                && (REFINEMENT_THEN_RESUME.matcher(candidate).matches()
+                    || RESUME_THEN_REFINEMENT.matcher(candidate).matches())) {
+            return Intent.RESUME_WITH_INSTRUCTION;
         }
         // 整句必须由动词 + 允许的修饰字符组成：带新要求（"继续，把截止日期改成周五"）则澄清
         if (candidate.matches("^(" + RESUME_VERBS + ")[" + RESUME_TAIL_CHARS + "]*$")) {

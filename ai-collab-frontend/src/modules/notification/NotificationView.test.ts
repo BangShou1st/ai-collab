@@ -33,7 +33,8 @@ async function render(items = [item()]) {
   const wrapper = mount(defineComponent({ components: { RouterView }, template: '<RouterView />' }), { global: { plugins: [router], directives: { loading: () => {} }, stubs: {
     PageHeader: { template: '<header><slot name="actions" /></header>' },
     ElButton: { props: ['disabled'], template: '<button :disabled="disabled"><slot /></button>' },
-    ElTag: { template: '<span><slot /></span>' }, ElEmpty: true,
+    ElTag: { template: '<span><slot /></span>' },
+    EmptyState: { props: ['title'], template: '<div class="empty-state">{{ title }}</div>' },
   } } })
   cleanups.push(() => wrapper.unmount())
   await flushPromises()

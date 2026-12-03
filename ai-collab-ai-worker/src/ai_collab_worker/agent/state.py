@@ -21,10 +21,6 @@ from langgraph.graph.message import add_messages
 #: 无进展护栏阈值：连续 N 轮重复相同工具调用（或无新增工具结果）判定失败（P4 §5.1）。
 NO_PROGRESS_ROUNDS: Final[int] = 3
 
-#: 多轮历史裁剪常量（Java ``AgentContextAssembler`` 预算逻辑的等价移植）。
-HISTORY_MAX_TURNS: Final[int] = 5
-HISTORY_CHAR_BUDGET: Final[int] = 3500
-
 
 class CitationIdentity(TypedDict, total=False):
     """引用身份（``complete.citations[]`` / ``contract.agent_run.CitationWire`` 的 dict 形状）。"""
@@ -64,12 +60,22 @@ class RunSpecDict(TypedDict):
     max_steps: int
     max_tool_calls: int
     max_children: int
-    max_input_tokens: int
-    max_output_tokens: int
+    max_input_tokens: int | None
+    max_output_tokens: int | None
     budget_exhausted: bool
     search_top_k: int
     write_enabled: bool
     scenario_key: str
+    hard_input_tokens: int
+    soft_trigger_tokens: int
+    compaction_target_tokens: int
+    model_window_tokens: int
+    conservative_mode: bool
+    session_budget_level: str
+    memory_index: list[dict[str, Any]]
+    compaction_summary: str | None
+    focused_documents: list[dict[str, Any]]
+    active_skill: dict[str, Any] | None
 
 
 class DelegationSpecDict(TypedDict):
@@ -107,6 +113,11 @@ class AgentGraphState(TypedDict, total=False):
     # token 用量按增量累加（父图 agent 节点与 Send 并行 research 分支都只返回增量）。
     input_tokens: Annotated[int, operator.add]
     output_tokens: Annotated[int, operator.add]
+    cached_tokens: Annotated[int, operator.add]
+    context_tokens_used: int
+    context_window_tokens: int
+    compaction_count: int
+    compaction_summary: str | None
     # 循环护栏
     no_progress_streak: int
     last_tool_signature: str | None
@@ -123,8 +134,6 @@ class AgentGraphState(TypedDict, total=False):
 
 
 __all__ = [
-    "HISTORY_CHAR_BUDGET",
-    "HISTORY_MAX_TURNS",
     "NO_PROGRESS_ROUNDS",
     "AgentGraphState",
     "CitationIdentity",

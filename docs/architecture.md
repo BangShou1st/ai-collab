@@ -2,54 +2,58 @@
 
 ## 1. 架构概览
 
-AI Collab 采用模块化单体架构，后端为 Spring Boot 模块化单体，前端为 Vue 3 SPA，通过 REST API 和 SSE 通信。
+AI Collab 是前端 SPA、Java 控制面与 Python 推理面的模块化单体系统。Vue 3 通过 REST API 和
+SSE 访问 Java；Java 通过 Redis Stream 派发长任务，通过流式 HTTP 中继知识问答，并以 RocketMQ
+事务消息驱动项目协作事件与 Agent 记忆新鲜度闭环。
 
-```
-┌─────────────────────────────────────────────────────────────┐
-│                      Vue 3 Frontend                         │
-└─────────────────────────┬───────────────────────────────────┘
-                          │
-                          ▼
-┌─────────────────────────────────────────────────────────────┐
-│                    Spring Boot Backend                       │
-│  ┌──────────────────────────────────────────────────────┐   │
-│  │                     API Layer                        │   │
-│  │   Controller → DTO → Validation → Response           │   │
-│  └──────────────────────────────────────────────────────┘   │
-│  ┌──────────────────────────────────────────────────────┐   │
-│  │                 Application Layer                    │   │
-│  │   Application Service → View / Command               │   │
-│  └──────────────────────────────────────────────────────┘   │
-│  ┌──────────────────────────────────────────────────────┐   │
-│  │                   Domain Layer                       │   │
-│  │   Domain Model → Policy → Repository Interface       │   │
-│  └──────────────────────────────────────────────────────┘   │
-│  ┌──────────────────────────────────────────────────────┐   │
-│  │                Infrastructure Layer                  │   │
-│  │   Mapper → Entity → External Service Adapter         │   │
-│  └──────────────────────────────────────────────────────┘   │
-└─────────────────────────┬───────────────────────────────────┘
-                           │  ① 长任务派发（Redis Stream）
-                           │  ② 同步流式 HTTP（问答中继）
-                           ▼
- ┌─────────────────────────────────────────────────────────────┐
- │                Python AI Worker (FastAPI + LangGraph)       │
- │   模型调用 · 切块向量化 · 检索重排 · Agent 图 · 规划生成      │
- │   凭据按次向 Java 租借（Ed25519 短令牌，仅存内存）           │
- └─────────────────────────┬───────────────────────────────────┘
-                           │  ③ 回调 Java 控制面（工具 / 事件 / 结果）
-                           │
-           ┌───────────────┼───────────────┐
-           ▼               ▼               ▼
-    ┌─────────────┐ ┌─────────────┐ ┌─────────────┐
-    │ PostgreSQL  │ │    Redis    │ │    MinIO    │
-    │ 业务 schema  │ │ Stream/缓存 │ │  文档原件   │
-    │ ai_index    │ │ Pub/Sub/ZSET│ │             │
-    │ ai_runtime  │ └─────────────┘ └─────────────┘
-    └─────────────┘
+```mermaid
+flowchart TB
+  UI["Vue 3 + TypeScript<br/>项目协作 · 知识库 · 规划 · Agent"]
+
+  subgraph Control["Java 21 控制面 · Spring Boot"]
+    API["REST API · SSE 出口"]
+    Guard["身份权限 · 状态机 · Run/Plan 租约"]
+    Approval["写操作审批 · Semantic Diff"]
+    Lease["凭据加密保管与按次租借"]
+    Outbox["项目与 Agent 事务事件"]
+  end
+
+  subgraph Inference["Python 3.13 推理面 · FastAPI + LangGraph"]
+    Worker["RAG 检索与问答 · Agent Harness · AI 规划"]
+    Context["5 层上下文 · 按需 Skill · H/T/L 压缩 · synthesize 收尾"]
+  end
+
+  subgraph Infra["数据与消息"]
+    PG[("PostgreSQL 17<br/>业务 · ai_index · ai_runtime")]
+    Redis[("Redis 7<br/>缓存 · Stream · L1")]
+    MQ{{"RocketMQ 事务消息"}}
+    MinIO[("MinIO 文档与附件")]
+    Memory["记忆失效与候选抽取消费组"]
+  end
+
+  Model["OpenAI 兼容 · Anthropic · Gemini · ModelScope · Ollama"]
+
+  UI -->|"REST / SSE"| API
+  API --> Guard
+  Guard --> PG
+  Guard -->|"Run / Plan 派发"| Redis
+  Redis --> Worker
+  Worker --> Context
+  Worker -->|"Ed25519 短令牌租借"| Lease
+  Lease --> Worker
+  Worker -->|"按显式模型配置调用"| Model
+  Worker -->|"受限索引与检索"| PG
+  Worker -->|"工具 / 事件 / 结果回调"| API
+  API --> Approval
+  API --> MinIO
+  Guard --> Outbox
+  Outbox -->|"事务消息"| MQ
+  MQ --> Memory
+  Memory --> PG
+  Memory --> Redis
 ```
 
-**职责边界（2026-11-25 设计 §0 / P0–P7 落地）**：Python 决定「怎么想」，Java 决定
+**职责边界（2026-12-01 设计 §0 / P0–P8 落地）**：Python 决定「怎么想」，Java 决定
 「能不能做、做了算不算数」。RAG 检索与向量化、问答生成、Agent 推理图、规划生成全部在
 Python；权限、状态机、租约与 epoch、工具执行、写操作审批、事件落库与 SSE 对外出口全部
 在 Java。Java 侧不再保留任何业务推理实现（见 §10 与「P7 做减法」）。
@@ -68,7 +72,7 @@ Python；权限、状态机、租约与 epoch、工具执行、写操作审批�
 | `agent` | 协作 Agent、Tool Calling、审批与记忆、MCP | `AgentSessionController`, `AgentApprovalController`, `AgentMemoryController`, `ProjectMcpController` |
 | `notification` | 站内通知 | `NotificationController` |
 | `common` | 公共组件、异常处理、持久化转换 | `GlobalExceptionHandler` |
-| `infrastructure` | AI 网关 (OpenAI/Claude/Gemini/Zen)、存储与配置 | `UserAiProviderController`, `UserAiProviderPresetController`, `SystemEmbeddingAdminController` |
+| `infrastructure` | AI 服务商连接与模型、能力探针、凭据租借、存储与配置 | `UserAiProviderController`, `AdminAiProviderController`, `SystemEmbeddingAdminController` |
 
 ### 调用链路
 
@@ -226,22 +230,30 @@ P7 已删除 Java 侧的规划生成 / 修复 / 反思实现（`TaskPlanGenerati
 
 ## 8. Agent 系统
 
+### 当前 Agent Harness（V112）
+
+- 会话按创建成员私有；OWNER/ADMIN 可在项目审批收件箱处理提案，普通 MEMBER 只读自己的会话提案。
+- 前端不再要求先选固定 Scenario；Worker 使用原生 Tool Calling 和按需 Skill，所有写工具先生成审批提案。
+- Java 控制面把记忆目录、聚焦文档、模型 Token 用量、上下文水位和会话预算序列化给 Python；`OK / FINALIZE / EXHAUSTED` 为统一预算契约，兼容读取 `SOFT / HARD`。
+- Prompt 上下文按稳定程度分五层：系统内核与工具 Schema、项目记忆目录、按需 Skill、历史与压缩摘要、每轮请求尾部；稳定前缀有利于厂商 Prompt Cache 复用。
+- 压缩摘要跨运行继承，已压缩历史不与摘要重复下发；压缩次数累计，完成回答时旁路事件不可用不会回滚主结果。
+- Observation Masking 在估算的活跃消息达到 `floor(0.65 * soft_trigger_tokens)` 后才折叠较早的工具结果（软线必须大于 0）；水位未达标时，工具消息原样保留。窗口压缩优先取服务端软线和模型窗口 85% 兜底线中的较低值，未下发软线时由 85% 窗口线触发。
+- `H/T/L` 预算在达到目标线 `T` 时压缩较早轮次至低水位 `L`；进入 `FINALIZE` 后最多执行一次禁用工具的 `synthesize` 收尾，`EXHAUSTED` 不再允许新工具调用。
+- AI 问答、Agent 运行和任务规划按 `(userId, purpose)` 复用 Redis Lua 滑动窗口限流器；项目事件驱动记忆来源失效与候选抽取。
+- 工作台单一顶部条展示运行状态，检查器提供上下文、轨迹与产物三栏；轨迹来自真实活动事件，记忆标签映射到可读标题和核验状态。
+
 ### 架构
 
 ```
 AgentSessionController
     ↓
-AgentRuntimeCoordinator
+AgentRunService / AgentRunContextService
+    ↓ Redis Stream（run + context）
+Python Agent Graph（原生 Tool Calling、按需 Skill、压缩预算）
+    ↓ Java callback
+AgentToolRegistry / AgentApprovalService
     ↓
-AgentPromptFactory (系统提示、Scenario 选择)
-    ↓
-Model Turn Gateway (原生 Tool Calling)
-    ↓
-Tool Registry / Approval Service
-    ↓
-AgentRepository (持久化步骤、事件)
-    ↓
-AgentEventStreamService (SSE 推送)
+AgentRepository / AgentEventStreamService（持久化、SSE 推送）
 ```
 
 ### 核心组件
@@ -254,7 +266,10 @@ AgentEventStreamService (SSE 推送)
 | AgentMemoryService | 项目记忆管理 |
 | McpAgentToolProvider | MCP 工具提供 |
 
-### 6 个固定 Scenario
+### 内置工作流能力
+
+系统保留固定能力注册表用于提示词与页面上下文路由，但前端不再要求用户先选 Scenario；通用
+对话按需加载 Skill。写操作是否可用由服务端 RBAC 与审批守卫决定，Scenario 不作为写权限边界。
 
 | Scenario | 功能 |
 |---|---|
@@ -279,7 +294,7 @@ AgentEventStreamService (SSE 推送)
 
 - 主业务数据库
 - pgvector 扩展用于向量存储
-- Flyway 管理迁移，文件位于 `ai-collab-backend/src/main/resources/db/migration/`；截至 2026-11-30（P7），仓库包含连续的 V1–V111，共 111 个版本迁移文件，最高版本为 V111（`V111__p7_drop_deprecated_tables.sql` 删除 19 张废弃表）
+- Flyway 管理迁移，文件位于 `ai-collab-backend/src/main/resources/db/migration/`；截至 2026-12-02（V114），仓库包含连续的 V1–V114，共 114 个版本迁移文件，最高版本为 V114（服务商连接与显式模型选择）
 - 仓库文件版本不代表各环境实际已执行版本；须分别核对各环境的 `flyway_schema_history`，不能认定所有环境均已迁移到最高版本
 - `ai_index` / `ai_runtime` 两个 schema 由 Python worker 自行迁移（`ai-collab-ai-worker/src/ai_collab_worker/index/migrations.py`），**不走 Flyway**；业务 schema 与 Java 同库不同属主，Python 以非超级角色 `ai_worker` 访问
 
@@ -295,7 +310,7 @@ AgentEventStreamService (SSE 推送)
 - 预签名下载
 - 兼容 S3 API
 
-## 10. AI 模型网关（收窄：仅管理面能力探针）
+## 10. AI 服务商连接与显式模型选择（V114）
 
 ### 统一抽象
 
@@ -310,10 +325,7 @@ AI Model Bridge core (v0.2.0)
     └── Gemini generateContent / streamGenerateContent
 ```
 
-`RoutingChatModelGateway` / `RoutingModelTurnGateway` 按数据库中的用户或共享 Provider
-选择模型；`ModelBridgeProviderAdapter` 只负责把本项目的 `ChatCompletionCommand` /
-`ModelTurnCommand` 映射为桥接库合同，并把结果、usage、finish reason 与错误码映射回来。
-桥接库只以 core 依赖引入，其 YAML starter 与独立 OpenAI 兼容网关均不参与本系统运行。
+AI Model Bridge `core` 为 Java 管理面探针与服务商模型发现提供协议适配；业务问答、Agent 和规划的推理在 Python Worker 执行。连接协议支持 OpenAI 兼容、Anthropic Messages 和 Gemini。
 
 > **P7 后的边界**：Java 侧模型网关**不再承担任何业务推理**。P1–P6 已把 RAG 检索与向量化、
 > 问答生成、Agent 推理图、规划生成整体迁到 Python worker（P5 起规划生成与工具循环也在
@@ -326,38 +338,31 @@ AI Model Bridge core (v0.2.0)
 ### 凭据租借（Java → Python）
 
 Python 不持有主密钥，也不持有任何长期 API Key：每次调用模型前通过内部网关
-`POST /internal/ai/credentials/lease` 按 run / plan / index 用途向 Java 租借短期凭据
+`POST /internal/ai/credentials/lease` 按显式模型配置及其 run / plan / index 上下文向 Java 租借短期凭据
 （Ed25519 短令牌鉴权，TTL ≤ 5 分钟），凭据只存在进程内存、不落盘、不进 checkpoint、
 不进日志。用量由 Python 批量回报，Java 幂等写入 `ai_call_log`。
 
-### 用户级路由（V2）
+### 服务商连接 × 多模型
 
-```
-AiInvocationContext(userId, projectId, purpose)
-  → UserAiProviderService.resolve(userId, purpose)
-    → purpose assignment 优先，否则 is_default，否则未配置
-```
+`ai_provider_connection` 保存连接所有者、`PERSONAL` / `SHARED` 范围、协议、Base URL、API Path、加密凭据和连接启用状态。个人模型表 `user_ai_provider` 以 `connection_id` 关联连接；全站共享快照表 `shared_ai_provider` 也记录来源连接。一个连接可挂载多个模型，每个模型独立保存模型 ID、上下文窗口、输出上限、温度、能力、启用状态与探针结果。
 
-| 调用方 | Credential 归属 |
-|---|---|
-| 知识问答 | 提问用户 |
-| AI 规划 | actor |
-| Agent | run.requesterId（重试/继续/审批后不变） |
+V114 在 `agent_run.model_config_id` 与 `ai_task_plan.model_config_id` 保存本次所选模型。知识问答、协作 Agent 和 AI 规划的新请求必须显式传入 `modelConfigId`；Java 校验模型、连接状态和调用权限。Agent Run 在审批、澄清、暂停后继续时沿用锁定模型。缺少新字段的历史运行仅走旧兼容路径。
 
-projectId 仅为业务上下文，不决定 Credential 归属。
+AI 设置与管理员 AI 供应商页面仅管理连接和模型，不维护用途分配或默认模型。Embedding 使用独立的系统级配置，并按实际输出维度管理向量索引。
 
 ### 配置归属
 
 | 域 | 管理者 |
 |---|---|
-| 个人 LLM（问答/规划/Agent） | 用户本人（`/settings/ai`） |
+| 个人 AI Provider 连接 | 用户本人（`/settings/ai`） |
+| 全站共享模型 | 系统管理员；管理员共同维护共享池 |
 | Embedding 基础设施 | 系统管理员（管理中心 AI Infrastructure） |
 | MCP / 集成 | 项目管理员（项目设置 → 集成与 MCP） |
 
 向量语义指纹 `sha256(provider|model|dimensions)`；不同空间绝不混合检索；
 语义变更且存在旧索引时拒绝静默修改，须经重建通道。旧项目级模型配置表（`project_embedding_config`）
 与旧项目模型表（`model_configuration` / `model_purpose_assignment`）已在 P7 由 V111 删除，
-配置统一收敛到系统级 `system_embedding_config` 与用户级 `user_ai_provider`。
+V114 将现存个人模型与共享模型关联到 `ai_provider_connection`，配置由系统级 `system_embedding_config`、`user_ai_provider` 与连接表共同承载。
 
 ### P7 做减法清单（2026-11-30）
 
@@ -405,6 +410,8 @@ projectId 仅为业务上下文，不决定 Credential 归属。
 | `/settings/ai` | 个人 AI 设置 |
 | `/admin` | 系统管理 |
 | `/admin/embedding` | AI Infrastructure（系统 Embedding） |
+
+个人 Chat Provider 可在 AI 设置中声明自己的模型上下文窗口，存储于 `user_ai_provider.context_window_tokens`；该用户值覆盖共享模型档案，并按未核实估算参与 Agent 上下文预算。留空时仍使用管理员维护的 `ai_model_profile`，再回退到保守默认值。
 
 ### 状态管理
 

@@ -41,6 +41,7 @@ describe('knowledge stream parser', () => {
       'session-1',
       '问题',
       [],
+      'model-1',
       {
         onToken: vi.fn(),
         onCitations: vi.fn(),
@@ -52,6 +53,9 @@ describe('knowledge stream parser', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2)
     expect(fetchMock.mock.calls[1]?.[1]?.headers).toMatchObject({
       Authorization: 'Bearer refreshed-token',
+    })
+    expect(JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body))).toMatchObject({
+      modelConfigId: 'model-1',
     })
   })
 
@@ -74,6 +78,7 @@ describe('knowledge stream parser', () => {
       'session-1',
       '问题',
       [],
+      'model-1',
       {
         onToken: text => tokens.push(text),
         onCitations: vi.fn(),
@@ -101,6 +106,7 @@ describe('knowledge stream parser', () => {
       'session-1',
       '问题',
       [],
+      'model-1',
       { onToken: vi.fn(), onCitations: vi.fn(), onDone: vi.fn() },
     )).rejects.toMatchObject({ code: 'STREAM_INCOMPLETE', message: '回答连接提前结束，请重试' })
   })
@@ -120,6 +126,7 @@ describe('knowledge stream parser', () => {
       'session-1',
       '问题',
       [],
+      'model-1',
       { onToken: vi.fn(), onCitations: vi.fn(), onDone: vi.fn() },
     )).rejects.toBeInstanceOf(KnowledgeStreamError)
   })
@@ -137,6 +144,7 @@ describe('knowledge stream parser', () => {
       'session-1',
       '问题',
       [],
+      'model-1',
       { onToken: vi.fn(), onCitations: vi.fn(), onDone: vi.fn() },
     )).rejects.toMatchObject({ code: 'HTTP_429', message: '问答请求过于频繁' })
   })
@@ -157,6 +165,7 @@ describe('knowledge stream parser', () => {
       'session-1',
       '问题',
       [],
+      'model-1',
       {
         onToken: vi.fn(),
         onCitations: vi.fn(),
@@ -184,6 +193,7 @@ describe('knowledge stream parser', () => {
       'session-1',
       '问题',
       [],
+      'model-1',
       {
         onToken: vi.fn(),
         onCitations: vi.fn(),

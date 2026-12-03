@@ -14,12 +14,13 @@ public record AgentMessageResponse(
         String content,
         Object citations,
         Object inferences,
+        String modelName,
         OffsetDateTime createdAt) {
 
     public static AgentMessageResponse from(AgentMessageView view) {
         return new AgentMessageResponse(
                 view.id(), view.sessionId(), view.runId(), view.role(), view.content(),
                 JsonApiValue.from(view.citations()), JsonApiValue.from(view.inferences()),
-                view.createdAt());
+                view.modelName(), view.createdAt());
     }
 }

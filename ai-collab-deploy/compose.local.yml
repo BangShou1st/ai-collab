@@ -175,6 +175,8 @@ services:
       ROCKETMQ_PROJECT_EVENT_FEED_GROUP: "${ROCKETMQ_PROJECT_EVENT_FEED_GROUP:-feed-fanout}"
       ROCKETMQ_PROJECT_EVENT_UNREAD_GROUP: "${ROCKETMQ_PROJECT_EVENT_UNREAD_GROUP:-unread-counter}"
       ROCKETMQ_PROJECT_EVENT_NOTIFICATION_GROUP: "${ROCKETMQ_PROJECT_EVENT_NOTIFICATION_GROUP:-notification}"
+      ROCKETMQ_PROJECT_EVENT_MEMORY_INVALIDATION_GROUP: "${ROCKETMQ_PROJECT_EVENT_MEMORY_INVALIDATION_GROUP:-ai-memory-invalidation}"
+      ROCKETMQ_PROJECT_EVENT_MEMORY_EXTRACTION_GROUP: "${ROCKETMQ_PROJECT_EVENT_MEMORY_EXTRACTION_GROUP:-ai-memory-extraction}"
     command:
       - sh
       - -c
@@ -185,7 +187,7 @@ services:
         sh mqadmin updateSubGroup -n rocketmq-namesrv:9876 -c DefaultCluster -g "$$ROCKETMQ_CONSUMER_GROUP"
         # P6：项目事件主题 + 三个消费组（动态流扇出 / 未读计数 / 站内通知）及各自死信队列
         sh mqadmin updateTopic -n rocketmq-namesrv:9876 -c DefaultCluster -t "$$ROCKETMQ_PROJECT_EVENT_TOPIC"
-        for group in "$$ROCKETMQ_PROJECT_EVENT_FEED_GROUP" "$$ROCKETMQ_PROJECT_EVENT_UNREAD_GROUP" "$$ROCKETMQ_PROJECT_EVENT_NOTIFICATION_GROUP"; do
+        for group in "$$ROCKETMQ_PROJECT_EVENT_FEED_GROUP" "$$ROCKETMQ_PROJECT_EVENT_UNREAD_GROUP" "$$ROCKETMQ_PROJECT_EVENT_NOTIFICATION_GROUP" "$$ROCKETMQ_PROJECT_EVENT_MEMORY_INVALIDATION_GROUP" "$$ROCKETMQ_PROJECT_EVENT_MEMORY_EXTRACTION_GROUP"; do
           sh mqadmin updateTopic -n rocketmq-namesrv:9876 -c DefaultCluster -t "%DLQ%$$group"
           sh mqadmin updateSubGroup -n rocketmq-namesrv:9876 -c DefaultCluster -g "$$group"
         done
@@ -235,8 +237,7 @@ services:
       REFRESH_COOKIE_ALLOW_INSECURE: "true"
       APP_PUBLIC_URL: http://localhost:${HTTP_PORT:?required}
       AGENT_RUNTIME_ALLOWED: "${AGENT_RUNTIME_ALLOWED:-true}"
-      CHAT_ENABLED: "${CHAT_ENABLED:-false}"
-      AGENT_ENABLED: "${AGENT_ENABLED:-false}"
+      AGENT_ENABLED: "${AGENT_ENABLED:-true}"
       AGENT_MCP_ALLOWED_HOSTS: "${AGENT_MCP_ALLOWED_HOSTS:-}"
       # 内部 AI 令牌只有 Ed25519 一种：app 持私钥签发，ai-worker 只持公钥验签。
       INTERNAL_AI_ED25519_PRIVATE_KEY: "${INTERNAL_AI_ED25519_PRIVATE_KEY:?required}"
@@ -268,6 +269,8 @@ services:
       ROCKETMQ_PROJECT_EVENT_FEED_GROUP: "${ROCKETMQ_PROJECT_EVENT_FEED_GROUP:-feed-fanout}"
       ROCKETMQ_PROJECT_EVENT_UNREAD_GROUP: "${ROCKETMQ_PROJECT_EVENT_UNREAD_GROUP:-unread-counter}"
       ROCKETMQ_PROJECT_EVENT_NOTIFICATION_GROUP: "${ROCKETMQ_PROJECT_EVENT_NOTIFICATION_GROUP:-notification}"
+      ROCKETMQ_PROJECT_EVENT_MEMORY_INVALIDATION_GROUP: "${ROCKETMQ_PROJECT_EVENT_MEMORY_INVALIDATION_GROUP:-ai-memory-invalidation}"
+      ROCKETMQ_PROJECT_EVENT_MEMORY_EXTRACTION_GROUP: "${ROCKETMQ_PROJECT_EVENT_MEMORY_EXTRACTION_GROUP:-ai-memory-extraction}"
     networks:
       edge:
         aliases: [app-edge]

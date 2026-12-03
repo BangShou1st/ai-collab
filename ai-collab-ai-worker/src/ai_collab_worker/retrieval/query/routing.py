@@ -43,6 +43,44 @@ logger: Final[logging.Logger] = logging.getLogger(__name__)
 FAST_MAX_CODE_POINTS: Final[int] = 20
 MASKED_LOG_CHARS: Final[int] = 6
 
+_ENGLISH_TERM_PATTERN: Final[re.Pattern[str]] = re.compile(
+    r"(?<![A-Za-z0-9])[A-Za-z][A-Za-z0-9]*(?:[-/][A-Za-z0-9]+)*(?![A-Za-z0-9])"
+)
+_ENGLISH_QUERY_STOP_WORDS: Final[frozenset[str]] = frozenset(
+    {
+        "a",
+        "an",
+        "and",
+        "are",
+        "as",
+        "at",
+        "be",
+        "but",
+        "by",
+        "for",
+        "from",
+        "how",
+        "in",
+        "is",
+        "it",
+        "of",
+        "on",
+        "or",
+        "the",
+        "this",
+        "that",
+        "to",
+        "was",
+        "were",
+        "what",
+        "when",
+        "where",
+        "which",
+        "why",
+        "with",
+    }
+)
+
 COMPARATIVE_PATTERN: Final[re.Pattern[str]] = re.compile(
     r".*(?:和|与|跟|及|以及|vs|versus).*?(?:区别|不同点|异同|对比|优缺点|相比|优劣).*",
     re.IGNORECASE,
@@ -248,7 +286,7 @@ class QueryRouter:
         planned_sub_queries = plan.sub_queries if plan.sub_queries else local_sub_queries
         planned_document_ids = _valid_document_ids(plan.filters.document_ids)
         adopted_filters = _merge_plan_filters(structured_query.filters, plan.filters)
-        adopted_query = plan.rewritten_query
+        adopted_query = _retain_english_terms(semantic_query, plan.rewritten_query)
         reason = local_reason + " | QueryPlan adopted: rewritten query and bounded filters"
         logger.info(
             "rag.query_plan.outcome outcome=ADOPTED confidence=%s subQueryCount=%d "
@@ -341,6 +379,30 @@ def _merge_plan_filters(
     if filters.date_range.to_value:
         merged.append(MetadataFilter.lte("createdAt", filters.date_range.to_value))
     return merged
+
+
+def _retain_english_terms(original_query: str, rewritten_query: str) -> str:
+    """Keep meaningful English terms from the user's query after a model rewrite.
+
+    Mixed-language source text often exposes the most searchable names and acronyms only in
+    English (for example ``PostgreSQL``, ``PITR`` and ``point-in-time recovery``). A plan may
+    translate those terms away, so append only the missing terms to its rewritten query.
+    """
+
+    rewritten = rewritten_query.strip()
+    present = {match.group(0).casefold() for match in _ENGLISH_TERM_PATTERN.finditer(rewritten)}
+    retained: list[str] = []
+    seen = set(present)
+    for match in _ENGLISH_TERM_PATTERN.finditer(original_query):
+        term = match.group(0)
+        normalized = term.casefold()
+        if len(normalized) < 2 or normalized in _ENGLISH_QUERY_STOP_WORDS or normalized in seen:
+            continue
+        retained.append(term)
+        seen.add(normalized)
+    if not retained:
+        return rewritten
+    return f"{rewritten} {' '.join(retained)}" if rewritten else " ".join(retained)
 
 
 def _java_list_string(items: tuple[MetadataFilter, ...] | list[MetadataFilter]) -> str:

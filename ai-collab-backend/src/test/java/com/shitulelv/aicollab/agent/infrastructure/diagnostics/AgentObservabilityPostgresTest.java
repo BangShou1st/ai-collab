@@ -55,7 +55,7 @@ class AgentObservabilityPostgresTest {
         jdbc.update("INSERT INTO app_user(id,username,password_hash,display_name) VALUES (?,'observe','test-hash','Observe')",user);
         jdbc.update("INSERT INTO project(id,name,owner_id,created_by) VALUES (?,'Observe',?,?)",project,user,user);
         jdbc.update("INSERT INTO project_member(project_id,user_id,role) VALUES (?,?,'OWNER')",project,user);
-        var run=run();
+        UUID runId=seedLegacyRun();
         jdbc.update("""
             INSERT INTO agent_tool_invocation(run_id,turn_sequence,ordinal,invocation_id,tool_call_id,tool_name,arguments_json,status,dispatch_started_at,dispatch_claim_version,execution_safety,updated_at)
             SELECT ?,2,n,gen_random_uuid(),n::text,'fixture','{}'::jsonb,
@@ -63,20 +63,26 @@ class AgentObservabilityPostgresTest {
                 CASE WHEN n=1 THEN now()-interval '10 minutes' ELSE NULL END,
                 CASE WHEN n=1 THEN 1 ELSE NULL END,CASE WHEN n=1 THEN 'UNCONFIRMABLE_SIDE_EFFECT' ELSE NULL END,
                 now()-interval '5 minutes' FROM generate_series(1,30000) n
-            """,run.id());
+            """,runId);
         before=jdbc.queryForObject(LEGACY_COLUMNS_MD5,String.class);
         Flyway.configure().dataSource(ds).load().migrate();
     }
-    static AgentRunView run() {
+    static UUID seedLegacyRun() {
         // 本测试的前提是"V67 存量数据跨迁移无损"：此时 agent_session 尚无
         // max_aggregate_tokens 列（V83 才引入），故直插 legacy 形状的会话行，
         // 不能走引用了新列的 repository.createSession
         var sessionId=UUID.randomUUID();
         jdbc.update("INSERT INTO agent_session(id,project_id,creator_id,title) VALUES (?,?,?,'Observe')",
                 sessionId,project,user);
-        var run=repository.createRun(project,sessionId,user,"Observe",false,"ITERATION_PLANNING",null);
-        jdbc.update("UPDATE agent_run SET status='RUNNING',lease_expires_at=now()-interval '1 minute',claim_version=1 WHERE id=?",run.id());
-        return repository.findRun(project,run.id()).orElseThrow();
+        var runId=UUID.randomUUID();
+        jdbc.update("INSERT INTO agent_run(id,session_id,project_id,requester_id,goal,status) VALUES (?,?,?,?,'Observe','QUEUED')",
+                runId,sessionId,project,user);
+        jdbc.update("UPDATE agent_run SET status='RUNNING',lease_expires_at=now()-interval '1 minute',claim_version=1 WHERE id=?",runId);
+        return runId;
+    }
+    static AgentRunView run() {
+        UUID runId=seedLegacyRun();
+        return repository.findRun(project,runId).orElseThrow();
     }
     @Test @Order(1) void i01UpgradePreservesEveryExistingRowAndUsesPartialIndex() throws Exception {
         // 只比对 V67 已存在的列：后续迁移新增列（如 V108 reservation_epoch）不应被

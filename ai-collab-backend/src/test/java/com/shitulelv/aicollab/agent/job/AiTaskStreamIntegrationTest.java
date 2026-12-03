@@ -442,7 +442,7 @@ class AiTaskStreamIntegrationTest {
         @Bean
         AiJobService aiJobService(AiJobRepository repository, MeterRegistry meters,
                 ApplicationEventPublisher events) {
-            return new AiJobService(repository, new AiJobProperties(true, 3, 60), meters, new ObjectMapper(), events);
+            return new AiJobService(repository, new AiJobProperties(3, 60), meters, new ObjectMapper(), events);
         }
     }
 }

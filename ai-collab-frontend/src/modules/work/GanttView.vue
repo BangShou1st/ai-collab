@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { showApiError } from '../../api/api-result'
 import { taskStatusLabel, formatDate } from '../../shared/display-labels'
+import EmptyState from '../../shared/EmptyState.vue'
 import PageHeader from '../../shared/PageHeader.vue'
 import { projectApi } from '../project/project-api'
 import type { Project } from '../project/types'
@@ -11,7 +12,7 @@ import { visualizationApi, type GanttTask, type GanttMilestone, type GanttDepend
 const route = useRoute()
 const projectId = route.params.projectId as string
 
-const props = withDefaults(defineProps<{
+withDefaults(defineProps<{
   embedded?: boolean
 }>(), {
   embedded: false,
@@ -133,12 +134,16 @@ onMounted(load)
   <main class="workspace-page" :class="{ 'embedded-view': embedded }">
     <PageHeader
       v-if="!embedded"
-      eyebrow="项目执行"
-      title="甘特图"
-      :context="project?.name"
+      title="任务中心"
+      description="甘特视图：沿时间轴查看任务安排、持续时间和截止日期。"
     />
     <section v-loading="loading" class="gantt-container">
-      <el-empty v-if="!loading && sortedTasks.length === 0" description="暂无任务数据" :image-size="64" />
+      <EmptyState
+        v-if="!loading && sortedTasks.length === 0"
+        compact
+        title="暂无任务数据"
+        description="为任务补充开始或截止日期后，这里会生成时间轴。"
+      />
       <div v-else class="gantt-chart" :style="{ minWidth: `${240 + timeline.days.length * 28}px` }">
         <div class="gantt-grid gantt-header" :style="timelineStyle">
           <div class="gantt-label-col">任务 / 负责人</div>
@@ -154,7 +159,12 @@ onMounted(load)
           :key="task.id"
           class="gantt-grid gantt-row clickable-row"
           :style="timelineStyle"
+          tabindex="0"
+          role="button"
+          :aria-label="`查看任务“${task.title}”详情`"
           @click="emit('select-task', task.id)"
+          @keydown.enter="emit('select-task', task.id)"
+          @keydown.space.prevent="emit('select-task', task.id)"
         >
           <div class="gantt-label-col">
             <span class="task-title">{{ task.title }}</span>
@@ -200,7 +210,7 @@ onMounted(load)
 
 <style scoped>
 .gantt-container {
-  padding: 0 24px;
+  padding: 0;
   overflow-x: auto;
 }
 
@@ -222,7 +232,7 @@ onMounted(load)
   z-index: 3;
   top: 0;
   border-bottom: 2px solid var(--color-border);
-  background: #f8f9fd;
+  background: var(--color-surface);
 }
 
 .gantt-label-col {
@@ -235,13 +245,13 @@ onMounted(load)
   flex-direction: column;
   justify-content: center;
   border-right: 1px solid var(--color-border);
-  background: #fff;
+  background: var(--color-surface-raised);
   font-weight: 500;
 }
 
 .gantt-day {
   padding: 9px 0;
-  border-right: 1px solid #edf0f5;
+  border-right: 1px solid var(--color-border);
   text-align: center;
   font-size: 12px;
   color: var(--color-text-muted);
@@ -253,9 +263,9 @@ onMounted(load)
 }
 
 .gantt-row:last-child { border-bottom: 0; }
-.day-cell { grid-row: 1; border-right: 1px solid #f0f2f6; }
-.day-cell.weekend, .gantt-day.weekend { background: #f7f8fb; }
-.day-cell.today, .gantt-day.today { background: #eef0ff; box-shadow: inset 1px 0 var(--el-color-primary-light-5), inset -1px 0 var(--color-primary-light-5); }
+.day-cell { grid-row: 1; border-right: 1px solid var(--color-border); }
+.day-cell.weekend, .gantt-day.weekend { background: var(--color-page); }
+.day-cell.today, .gantt-day.today { background: var(--color-primary-soft); box-shadow: inset 1px 0 var(--el-color-primary-light-5), inset -1px 0 var(--el-color-primary-light-5); }
 
 .task-title {
   font-size: 14px;
@@ -293,7 +303,7 @@ onMounted(load)
   justify-self: center;
   color: var(--color-warning);
   font-size: 24px;
-  filter: drop-shadow(0 2px 2px rgba(135, 89, 26, .18));
+  filter: drop-shadow(0 2px 2px color-mix(in srgb, var(--color-warning) 18%, transparent));
 }
 .clickable-row {
   cursor: pointer;
@@ -302,7 +312,14 @@ onMounted(load)
 .clickable-row:hover {
   background-color: var(--el-fill-color-light);
 }
+.clickable-row:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: -2px;
+}
 .embedded-view {
+  width: 100%;
+  max-width: none;
+  margin: 0;
   padding: 0;
 }
 .embedded-view .gantt-container {

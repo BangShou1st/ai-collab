@@ -16,6 +16,7 @@ import TaskListView from './TaskListView.vue'
 import GanttView from './GanttView.vue'
 import CalendarView from './CalendarView.vue'
 import DependencyGraphView from './DependencyGraphView.vue'
+import MilestoneView from './MilestoneView.vue'
 import type { Task, TaskStatus } from './types'
 
 const route = useRoute()
@@ -27,12 +28,23 @@ const VIEW_TABS: Array<{ key: TaskCenterViewType; label: string; icon?: string }
   { key: 'gantt', label: '甘特图' },
   { key: 'calendar', label: '日历' },
   { key: 'dependency-graph', label: '任务依赖' },
+  { key: 'milestones', label: '里程碑' },
 ]
 
+const VIEW_DESCRIPTIONS: Record<TaskCenterViewType, string> = {
+  board: '看板视图：按任务状态梳理项目任务，并直接更新工作进展。',
+  list: '列表视图：按负责人、优先级、里程碑和状态筛选项目任务。',
+  gantt: '甘特视图：沿时间轴查看任务安排、持续时间和截止日期。',
+  calendar: '日历视图：按日期查看任务安排与截止时间。',
+  'dependency-graph': '依赖视图：沿任务前后置关系检查依赖链与阻塞点。',
+  milestones: '里程碑视图：管理阶段目标、目标日期和关联任务进度。',
+}
+
 const currentView = computed<TaskCenterViewType>(() => taskViewFromRoute(route))
+const batchSupported = computed(() => currentView.value === 'board' || currentView.value === 'list')
 
 const {
-  auth, statuses, priorities, project, members, milestones, tasks, selected, comments,
+  auth, statuses, priorities, project, members, milestones, tasks, selected, editingTask, comments,
   drawerVisible, detailError, createVisible, editVisible, commentContent, loading,
   openingTaskId, updatingTaskId, creatingTask, savingTask, deletingTask,
   savingDependencies, addingComment, commentOperationId, editTargetStatus,
@@ -67,6 +79,9 @@ async function switchView(view: TaskCenterViewType): Promise<void> {
   if (route.path.includes('/tasks')) {
     query.view = view
     await router.push({ path: `/projects/${projectId.value}/tasks`, query })
+  } else if (view === 'milestones') {
+    query.view = view
+    await router.push({ path: `/projects/${projectId.value}/tasks`, query })
   } else {
     // 兼容历史路径：如果当前在旧路由上，切换到对应旧路由
     if (view === 'board') {
@@ -99,48 +114,58 @@ const hasActiveFilters = computed(() =>
 
 <template>
   <main class="workspace-page task-center-page" data-test="task-center-view">
-    <PageHeader
-      eyebrow="项目执行"
-      title="任务中心"
-      :context="project?.name"
-    >
+    <PageHeader title="任务中心" :description="VIEW_DESCRIPTIONS[currentView]">
       <template #actions>
         <el-button v-if="canManage" type="primary" data-test="btn-create-task" @click="createVisible = true">
           新建任务
         </el-button>
         <el-button data-test="btn-my-tasks" @click="showMyTasks">我的任务</el-button>
-        <el-button
-          v-if="canManage && (currentView === 'board' || currentView === 'list')"
-          data-test="btn-batch-operation"
-          @click="selectedTaskIds.size > 0 ? openBatchDialog() : ElMessage.info('请先选择任务')"
+        <el-tooltip
+          v-if="canManage"
+          content="批量操作请切换看板或列表"
+          placement="bottom"
+          :disabled="batchSupported"
         >
-          批量操作
-        </el-button>
+          <span class="batch-tooltip-wrap">
+            <el-button
+              data-test="btn-batch-operation"
+              :disabled="!batchSupported"
+              @click="selectedTaskIds.size > 0 ? openBatchDialog() : ElMessage.info('请先选择任务')"
+            >
+              批量操作
+            </el-button>
+          </span>
+        </el-tooltip>
       </template>
     </PageHeader>
 
-    <!-- 视图切换导航栏 -->
-    <div class="task-view-nav-bar" role="tablist" aria-label="任务视图切换">
-      <div class="task-view-tabs">
-        <button
-          v-for="tab in VIEW_TABS"
-          :key="tab.key"
-          type="button"
-          role="tab"
-          class="task-view-tab"
-          :class="{ active: currentView === tab.key }"
-          :aria-selected="currentView === tab.key"
-          :data-test="`tab-${tab.key}`"
-          @click="switchView(tab.key)"
-        >
-          <span class="tab-label">{{ tab.label }}</span>
-        </button>
+    <section
+      class="task-controls-panel"
+      :class="{ 'is-tabs-only': currentView === 'milestones' }"
+      aria-label="任务视图与筛选"
+    >
+      <!-- 视图切换导航栏 -->
+      <div class="task-view-nav-bar" role="tablist" aria-label="任务视图切换">
+        <div class="task-view-tabs">
+          <button
+            v-for="tab in VIEW_TABS"
+            :key="tab.key"
+            type="button"
+            role="tab"
+            class="task-view-tab"
+            :class="{ active: currentView === tab.key }"
+            :aria-selected="currentView === tab.key"
+            :data-test="`tab-${tab.key}`"
+            @click="switchView(tab.key)"
+          >
+            <span class="tab-label">{{ tab.label }}</span>
+          </button>
+        </div>
       </div>
-    </div>
 
-    <!-- 统一筛选栏 -->
-    <section class="task-filter-bar">
-      <div class="filter-fields">
+      <!-- 统一筛选栏 -->
+      <div v-if="currentView !== 'milestones'" class="task-filter-bar">
+        <div class="filter-fields">
         <label class="filter-field">
           <span class="field-label">负责人</span>
           <el-select v-model="filters.assigneeId" clearable placeholder="全部负责人" aria-label="负责人筛选">
@@ -175,15 +200,19 @@ const hasActiveFilters = computed(() =>
             />
           </el-select>
         </label>
-      </div>
-      <div v-if="currentView !== 'board' && currentView !== 'list' && hasActiveFilters" class="filter-hint-box">
-        <span class="filter-chart-note">
-          筛选条件将在「看板」与「列表」视图中生效。
-        </span>
+        </div>
+        <div v-if="currentView !== 'board' && currentView !== 'list' && hasActiveFilters" class="filter-hint-box">
+          <span class="filter-chart-note">
+            筛选条件将在「看板」与「列表」视图中生效。
+          </span>
+        </div>
       </div>
     </section>
 
-    <el-alert v-if="highlightedSourcePlanId" title="已高亮显示该 AI 规划创建的任务" type="success" show-icon />
+    <div v-if="highlightedSourcePlanId" class="inline-notice notice-success" role="status">
+      <span class="status-dot done" />
+      <span>已高亮显示该 AI 规划创建的任务</span>
+    </div>
 
     <!-- 批量工具栏：仅在已有选择时出现，避免空态占用空间 -->
     <section v-if="canManage && (currentView === 'board' || currentView === 'list') && selectedTaskIds.size > 0" class="batch-toolbar">
@@ -234,6 +263,7 @@ const hasActiveFilters = computed(() =>
             >
               加载更多（已载 {{ columnTasks(status).length }} / {{ boardColumnState[status].total }}）
             </el-button>
+            <p v-if="!loading && columnTasks(status).length === 0" class="board-empty">暂无任务</p>
           </div>
         </div>
       </section>
@@ -281,6 +311,10 @@ const hasActiveFilters = computed(() =>
       <section v-else-if="currentView === 'dependency-graph'" class="dependency-view-container" data-test="dependency-view-container">
         <DependencyGraphView :embedded="true" @select-task="handleSelectTaskId" />
       </section>
+
+      <section v-else-if="currentView === 'milestones'" class="milestones-view-container" data-test="milestones-view-container">
+        <MilestoneView :embedded="true" />
+      </section>
     </div>
 
     <!-- 任务详情抽屉 -->
@@ -308,7 +342,7 @@ const hasActiveFilters = computed(() =>
     />
 
     <!-- 新建任务对话框 -->
-    <el-dialog v-model="createVisible" title="新建任务">
+    <el-dialog v-model="createVisible" title="新建任务" width="min(620px, calc(100vw - 32px))">
       <el-form label-position="top" @submit.prevent="createTask">
         <el-form-item label="任务标题" required>
           <el-input v-model="form.title" placeholder="输入任务标题" />
@@ -316,64 +350,66 @@ const hasActiveFilters = computed(() =>
         <el-form-item label="任务描述">
           <el-input v-model="form.description" type="textarea" placeholder="输入任务描述" />
         </el-form-item>
-        <el-form-item label="负责人">
-          <el-select v-model="form.assigneeId" clearable placeholder="选择负责人">
-            <el-option
-              v-for="member in members"
-              :key="member.userId"
-              :label="member.displayName"
-              :value="member.userId"
-            />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="所属里程碑">
-          <el-select v-model="form.milestoneId" clearable placeholder="选择里程碑">
-            <el-option
-              v-for="milestone in milestones"
-              :key="milestone.id"
-              :label="milestone.name"
-              :value="milestone.id"
-            />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="任务优先级">
-          <el-select v-model="form.priority">
-            <el-option
-              v-for="priority in priorities"
-              :key="priority"
-              :label="taskPriorityLabel(priority)"
-              :value="priority"
-            />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="预计工时">
-          <el-input-number v-model="form.estimateHours" :min="0.5" :max="80" :step="0.5" />
-        </el-form-item>
-        <el-form-item label="开始日期">
-          <el-date-picker v-model="form.startDate" value-format="YYYY-MM-DD" :disabled-date="createStartDateDisabled" />
-        </el-form-item>
-        <el-form-item label="截止日期">
-          <el-date-picker v-model="form.dueDate" value-format="YYYY-MM-DD" :disabled-date="createDueDateDisabled" />
-        </el-form-item>
-        <el-alert
-          v-if="createValidationMessage"
-          :title="createValidationMessage"
-          type="warning"
-          :closable="false"
-        />
+        <div class="form-row">
+          <el-form-item label="负责人">
+            <el-select v-model="form.assigneeId" clearable placeholder="选择负责人">
+              <el-option
+                v-for="member in members"
+                :key="member.userId"
+                :label="member.displayName"
+                :value="member.userId"
+              />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="所属里程碑">
+            <el-select v-model="form.milestoneId" clearable placeholder="选择里程碑">
+              <el-option
+                v-for="milestone in milestones"
+                :key="milestone.id"
+                :label="milestone.name"
+                :value="milestone.id"
+              />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="任务优先级">
+            <el-select v-model="form.priority">
+              <el-option
+                v-for="priority in priorities"
+                :key="priority"
+                :label="taskPriorityLabel(priority)"
+                :value="priority"
+              />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="预计工时">
+            <el-input-number v-model="form.estimateHours" :min="0.5" :max="80" :step="0.5" />
+          </el-form-item>
+          <el-form-item label="开始日期">
+            <el-date-picker v-model="form.startDate" value-format="YYYY-MM-DD" :disabled-date="createStartDateDisabled" />
+          </el-form-item>
+          <el-form-item label="截止日期">
+            <el-date-picker v-model="form.dueDate" value-format="YYYY-MM-DD" :disabled-date="createDueDateDisabled" />
+          </el-form-item>
+        </div>
+        <div v-if="createValidationMessage" class="form-message" role="alert">
+          {{ createValidationMessage }}
+        </div>
+      </el-form>
+      <template #footer>
+        <el-button @click="createVisible = false">取消</el-button>
         <el-button
           type="primary"
-          native-type="submit"
           :loading="creatingTask"
           :disabled="Boolean(createValidationMessage) || creatingTask"
+          @click="createTask"
         >
-          创建
+          创建任务
         </el-button>
-      </el-form>
+      </template>
     </el-dialog>
 
     <!-- 编辑任务对话框 -->
-    <el-dialog v-model="editVisible" title="编辑任务">
+    <el-dialog v-model="editVisible" title="编辑任务" width="min(620px, calc(100vw - 32px))">
       <el-form label-position="top" @submit.prevent="saveTask">
         <el-form-item label="任务标题" required>
           <el-input v-model="editForm.title" />
@@ -381,78 +417,95 @@ const hasActiveFilters = computed(() =>
         <el-form-item label="任务描述">
           <el-input v-model="editForm.description" type="textarea" />
         </el-form-item>
-        <el-form-item label="负责人">
-          <el-select v-model="editForm.assigneeId" clearable placeholder="选择负责人">
-            <el-option
-              v-for="member in members"
-              :key="member.userId"
-              :label="member.displayName"
-              :value="member.userId"
-            />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="所属里程碑">
-          <el-select v-model="editForm.milestoneId" clearable placeholder="选择里程碑">
-            <el-option
-              v-for="milestone in milestones"
-              :key="milestone.id"
-              :label="milestone.name"
-              :value="milestone.id"
-            />
-          </el-select>
-        </el-form-item>
+        <div class="form-row">
+          <el-form-item label="负责人">
+            <el-select v-model="editForm.assigneeId" clearable placeholder="选择负责人">
+              <el-option
+                v-for="member in members"
+                :key="member.userId"
+                :label="member.displayName"
+                :value="member.userId"
+              />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="所属里程碑">
+            <el-select v-model="editForm.milestoneId" clearable placeholder="选择里程碑">
+              <el-option
+                v-for="milestone in milestones"
+                :key="milestone.id"
+                :label="milestone.name"
+                :value="milestone.id"
+              />
+            </el-select>
+          </el-form-item>
+        </div>
         <el-form-item label="任务状态">
           <div class="edit-status-row">
-            <el-tag>{{ selected ? taskStatusLabel(selected.status) : '' }}</el-tag>
-            <el-select v-model="editTargetStatus" clearable placeholder="选择目标状态">
+            <div class="edit-current-status">
+              <span>当前状态：</span>
+              <el-tag>{{ editingTask ? taskStatusLabel(editingTask.status) : '' }}</el-tag>
+            </div>
+            <el-select
+              v-model="editTargetStatus"
+              class="edit-status-select"
+              data-test="edit-target-status"
+              aria-label="目标状态"
+              title="选择目标状态"
+              clearable
+              placeholder="选择目标状态"
+            >
               <el-option
-                v-for="value in selected ? allowedTaskStatusTransitions(selected.status) : []"
+                v-for="value in editingTask ? allowedTaskStatusTransitions(editingTask.status) : []"
                 :key="value"
                 :label="taskStatusLabel(value)"
                 :value="value"
               />
             </el-select>
           </div>
+          <p class="edit-status-hint">选择后保存时应用；清除选择则保持当前状态。</p>
         </el-form-item>
-        <el-form-item label="任务优先级">
-          <el-select v-model="editForm.priority">
-            <el-option
-              v-for="value in priorities"
-              :key="value"
-              :label="taskPriorityLabel(value)"
-              :value="value"
-            />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="预计工时">
-          <el-input-number v-model="editForm.estimateHours" :min="0.5" :max="80" :step="0.5" />
-        </el-form-item>
-        <el-form-item label="开始日期">
-          <el-date-picker v-model="editForm.startDate" value-format="YYYY-MM-DD" :disabled-date="editStartDateDisabled" />
-        </el-form-item>
-        <el-form-item label="截止日期">
-          <el-date-picker v-model="editForm.dueDate" value-format="YYYY-MM-DD" :disabled-date="editDueDateDisabled" />
-        </el-form-item>
-        <el-alert
-          v-if="editValidationMessage"
-          :title="editValidationMessage"
-          type="warning"
-          :closable="false"
-        />
+        <div class="form-row">
+          <el-form-item label="任务优先级">
+            <el-select v-model="editForm.priority">
+              <el-option
+                v-for="value in priorities"
+                :key="value"
+                :label="taskPriorityLabel(value)"
+                :value="value"
+              />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="预计工时">
+            <el-input-number v-model="editForm.estimateHours" :min="0.5" :max="80" :step="0.5" />
+          </el-form-item>
+          <el-form-item label="开始日期">
+            <el-date-picker v-model="editForm.startDate" value-format="YYYY-MM-DD" :disabled-date="editStartDateDisabled" />
+          </el-form-item>
+          <el-form-item label="截止日期">
+            <el-date-picker v-model="editForm.dueDate" value-format="YYYY-MM-DD" :disabled-date="editDueDateDisabled" />
+          </el-form-item>
+        </div>
+        <div v-if="editValidationMessage" class="form-message" role="alert">
+          {{ editValidationMessage }}
+        </div>
+      </el-form>
+      <template #footer>
+        <el-button @click="editVisible = false">取消</el-button>
         <el-button
           type="primary"
-          native-type="submit"
           :loading="savingTask"
           :disabled="Boolean(editValidationMessage) || savingTask"
+          @click="saveTask"
         >
-          保存
+          保存修改
         </el-button>
-      </el-form>
+      </template>
     </el-dialog>
 
     <!-- 批量操作对话框 -->
-    <el-dialog v-model="batchOperationVisible" title="批量操作">
+    <el-dialog v-model="batchOperationVisible" title="批量操作" width="min(560px, calc(100vw - 32px))">
       <el-form label-position="top">
+        <p class="dialog-hint">已选择 {{ selectedTaskIds.size }} 个任务，仅填写需要变更的字段。</p>
         <el-form-item label="变更状态">
           <el-select v-model="batchStatus" clearable placeholder="选择目标状态">
             <el-option
@@ -483,6 +536,9 @@ const hasActiveFilters = computed(() =>
             />
           </el-select>
         </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="batchOperationVisible = false">取消</el-button>
         <el-button
           type="primary"
           :loading="batchProcessing"
@@ -491,7 +547,7 @@ const hasActiveFilters = computed(() =>
         >
           执行批量操作
         </el-button>
-      </el-form>
+      </template>
     </el-dialog>
   </main>
 </template>
@@ -501,16 +557,30 @@ const hasActiveFilters = computed(() =>
   display: flex;
   flex-direction: column;
 }
+.task-controls-panel {
+  margin-bottom: 12px;
+  padding: 4px 16px 0;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+  background: var(--color-surface);
+}
 .task-view-nav-bar {
   display: flex;
   align-items: center;
-  padding: 0 24px;
-  margin-bottom: 12px;
+  margin-bottom: 10px;
   border-bottom: 1px solid var(--color-border);
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+.task-controls-panel.is-tabs-only .task-view-nav-bar {
+  margin-bottom: 0;
+  border-bottom: 0;
 }
 .task-view-tabs {
   display: flex;
   gap: 4px;
+  width: max-content;
+  min-width: 100%;
 }
 .task-view-tab {
   padding: 8px 16px;
@@ -524,6 +594,7 @@ const hasActiveFilters = computed(() =>
   transition: all 0.2s ease;
   position: relative;
   bottom: -1px;
+  white-space: nowrap;
 }
 .task-view-tab:hover {
   color: var(--color-primary);
@@ -537,7 +608,8 @@ const hasActiveFilters = computed(() =>
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 0 24px 12px;
+  padding-bottom: 12px;
+  min-width: 0;
 }
 .filter-fields {
   display: flex;
@@ -568,20 +640,37 @@ const hasActiveFilters = computed(() =>
   display: flex;
   align-items: center;
   gap: 4px;
-  padding: 0 24px;
-  margin-bottom: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+  padding: 8px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-surface);
+  background: var(--color-surface);
 }
 .batch-count {
   color: var(--color-text-secondary);
   font-size: 13px;
 }
+.batch-tooltip-wrap {
+  display: inline-flex;
+}
 .task-view-stage {
   flex: 1;
   min-height: 0;
-  padding: 0 24px 24px;
+  min-width: 0;
+  padding-bottom: 24px;
 }
-.list-view-container {
+.list-view-container,
+.board-grid,
+.gantt-view-container,
+.calendar-view-container,
+.dependency-view-container {
   width: 100%;
+  min-width: 0;
+  padding: 16px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+  background: var(--color-surface);
 }
 .task-pagination {
   display: flex;
@@ -594,8 +683,10 @@ const hasActiveFilters = computed(() =>
 }
 .gantt-view-container,
 .calendar-view-container,
-.dependency-view-container {
+.dependency-view-container,
+.milestones-view-container {
   width: 100%;
+  min-width: 0;
 }
 .board-column.drag-over {
   background-color: var(--color-primary-soft);
@@ -608,6 +699,93 @@ const hasActiveFilters = computed(() =>
 .edit-status-row {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 14px;
+  min-width: 0;
+}
+.edit-current-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+  color: var(--color-text-secondary);
+  font-size: 13px;
+}
+.edit-status-select {
+  min-width: 200px;
+  width: 100%;
+}
+.edit-status-select :deep(.el-input__suffix) {
+  gap: 4px;
+}
+.edit-status-select :deep(.el-select__caret) {
+  color: var(--color-primary);
+  font-size: 16px;
+}
+.edit-status-hint {
+  margin: 6px 0 0;
+  color: var(--color-text-secondary);
+  font-size: 12px;
+}
+@media (max-width: 520px) {
+  .edit-status-row { align-items: stretch; flex-direction: column; }
+  .edit-status-select { min-width: 0; }
+}
+.notice-success {
+  border-color: var(--color-border);
+  background: var(--color-success-soft);
+  color: var(--color-text);
+}
+.form-message {
+  margin: 0 0 14px;
+  padding: 9px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  background: var(--color-surface-raised);
+  color: var(--color-text-secondary);
+  font-size: 13px;
+}
+.dialog-hint {
+  margin: 0 0 16px;
+  color: var(--color-text-secondary);
+  font-size: 13px;
+}
+.form-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 14px;
+}
+@media (max-width: 760px) {
+  .task-controls-panel {
+    padding: 4px 10px 0;
+  }
+  .task-view-tabs {
+    min-width: max-content;
+  }
+  .task-filter-bar {
+    padding-bottom: 10px;
+  }
+  .filter-fields {
+    align-items: stretch;
+  }
+  .filter-field {
+    flex: 1 1 100%;
+    justify-content: space-between;
+    min-width: 0;
+  }
+  .filter-field :deep(.el-select) {
+    flex: 1;
+    width: auto;
+    min-width: 0;
+  }
+  .list-view-container,
+  .board-grid,
+  .gantt-view-container,
+  .calendar-view-container,
+  .dependency-view-container {
+    padding: 10px;
+  }
+  .form-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 </style>

@@ -46,6 +46,31 @@ public class AgentMemoryRepository {
         return list(projectId, activeOnly, limit, false);
     }
 
+    /**
+     * L1 常驻目录候选：只返回 ACTIVE 且可召回的记忆，按偏好优先 + 更新时间倒序。
+     * 调用方负责 800 token 截断；这里限制 100 条，避免异常项目拖大查询。
+     */
+    public List<AgentMemoryView> listRecallIndex(UUID projectId, int limit) {
+        return jdbc.query("""
+                SELECT m.* FROM agent_memory m WHERE m.project_id=? AND m.status='ACTIVE'
+                  AND m.verification_state IN ('VERIFIED','UNVERIFIED')
+                  AND m.superseded_by IS NULL
+                  AND NOT EXISTS (SELECT 1 FROM connector_hidden_agent_memory h
+                    WHERE h.project_id=m.project_id AND h.memory_id=m.id AND h.cleared_at IS NULL)
+                  AND NOT EXISTS (SELECT 1 FROM connector_source s LEFT JOIN connector_oauth_authorization a
+                    ON a.id=s.user_authorization_id AND a.project_id=s.project_id
+                    WHERE s.project_id=m.project_id
+                      AND (m.created_at<=GREATEST(s.updated_at,COALESCE(a.updated_at,s.updated_at))
+                        OR (a.access_expires_at<=now() AND m.created_at<=a.access_expires_at))
+                      AND (s.status<>'ACTIVE' OR (s.user_authorization_id IS NOT NULL
+                        AND (a.id IS NULL OR a.status<>'ACTIVE' OR a.access_expires_at<=now()))))
+                  AND NOT EXISTS (SELECT 1 FROM external_document e JOIN connector_source s ON s.id=e.source_id
+                    WHERE s.project_id=m.project_id AND e.status='BLOCKED' AND m.created_at<=e.updated_at)
+                ORDER BY (m.type='PREFERENCE') DESC, m.updated_at DESC, m.id DESC
+                LIMIT ?
+                """, mapper(), projectId, Math.max(1, Math.min(limit, 100)));
+    }
+
     public Optional<AgentMemoryView> find(UUID projectId, UUID id) {
         return jdbc.query("""
                 SELECT m.* FROM agent_memory m WHERE m.project_id=? AND m.id=?
@@ -61,6 +86,28 @@ public class AgentMemoryRepository {
                     WHERE s.project_id=m.project_id AND e.status='BLOCKED' AND m.created_at<=e.updated_at)
                 """, mapper(), projectId, id)
                 .stream().findFirst();
+    }
+
+    /** 自动保鲜用：按来源读取仍需复核的 ACTIVE 记忆（不带用户可见性过滤）。 */
+    public List<AgentMemoryView> listActiveBySource(UUID projectId, String sourceType, UUID sourceId) {
+        return jdbc.query("""
+                SELECT m.* FROM agent_memory m
+                WHERE m.project_id=? AND m.source_type=? AND m.source_id=?
+                  AND m.status='ACTIVE'
+                  AND m.verification_state IN ('VERIFIED','UNVERIFIED')
+                  AND m.superseded_by IS NULL
+                ORDER BY m.id
+                """, mapper(), projectId, sourceType, sourceId);
+    }
+
+    /** 系统派生验证状态（STALE/SOURCE_REVOKED）的 CAS 更新。 */
+    public boolean markVerificationState(UUID projectId, UUID id, int version,
+            String verificationState, UUID updatedBy) {
+        return jdbc.update("""
+                UPDATE agent_memory SET verification_state=?, updated_by=?,
+                  version=version+1, updated_at=now()
+                WHERE project_id=? AND id=? AND version=? AND status='ACTIVE'
+                """, verificationState, updatedBy, projectId, id, version) == 1;
     }
 
     /** 创建路径恒为 UNVERIFIED(依赖列默认值,不接收客户端验证状态),不伪造 VERIFIED。 */

@@ -3,7 +3,6 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { normalizeApiError, showApiError } from '../../api/api-result'
 import {
-  taskPriorityLabel,
   taskStatusLabel,
 } from '../../shared/display-labels'
 import {
@@ -55,6 +54,7 @@ export function useTaskBoardView() {
     CANCELED: { page: 0, total: 0, hasNext: false, loadingMore: false },
   })
   const selected = ref<Task | null>(null)
+  const editingTask = ref<Task | null>(null)
   const comments = ref<TaskComment[]>([])
   const detailVisible = ref(false)
   const detailError = ref('')
@@ -426,8 +426,9 @@ export function useTaskBoardView() {
   async function reloadSelectedTask(taskId: string): Promise<void> {
     const current = detailContext()
     const fresh = (await workApi.task(projectId.value, taskId)).data
-    if (!current() || selected.value?.id !== taskId) return
-    selected.value = fresh
+    if (!current()) return
+    if (selected.value?.id === taskId) selected.value = fresh
+    if (editingTask.value?.id === taskId) editingTask.value = fresh
     tasks.value = tasks.value.map(item => item.id === taskId ? fresh : item)
   }
 
@@ -481,61 +482,67 @@ export function useTaskBoardView() {
     }
   }
 
-  function openTaskEditor(): void {
-    if (!selected.value) return
-    editForm.title = selected.value.title
-    editForm.description = selected.value.description
-    editForm.assigneeId = selected.value.assigneeId ?? ''
-    editForm.milestoneId = selected.value.milestoneId ?? ''
+  function openTaskEditor(task?: Task): void {
+    const target = task ?? selected.value
+    if (!target) return
+    editingTask.value = target
+    editForm.title = target.title
+    editForm.description = target.description
+    editForm.assigneeId = target.assigneeId ?? ''
+    editForm.milestoneId = target.milestoneId ?? ''
     editTargetStatus.value = null
-    editForm.priority = selected.value.priority
-    editForm.estimateHours = selected.value.estimateHours
-    editForm.startDate = selected.value.startDate ?? ''
-    editForm.dueDate = selected.value.dueDate ?? ''
+    editForm.priority = target.priority
+    editForm.estimateHours = target.estimateHours
+    editForm.startDate = target.startDate ?? ''
+    editForm.dueDate = target.dueDate ?? ''
     editVisible.value = true
   }
 
   async function saveTask(): Promise<void> {
-    if (!selected.value || editValidationMessage.value || savingTask.value) return
+    const target = editingTask.value ?? selected.value
+    if (!target || editValidationMessage.value || savingTask.value) return
     savingTask.value = true
     const current = detailContext()
     try {
-      const result = (await workApi.updateTask(projectId.value, selected.value.id, {
+      const result = (await workApi.updateTask(projectId.value, target.id, {
         title: editForm.title.trim(),
         description: editForm.description,
         milestoneId: editForm.milestoneId || null,
         assigneeId: editForm.assigneeId || null,
-        status: editTargetStatus.value ?? selected.value.status,
+        status: editTargetStatus.value ?? target.status,
         priority: editForm.priority,
         estimateHours: editForm.estimateHours,
         startDate: editForm.startDate || null,
         dueDate: editForm.dueDate || null,
-        version: selected.value.version,
+        version: target.version,
       })).data
       if (!current()) return
-      selected.value = result
+      if (selected.value?.id === target.id) selected.value = result
+      editingTask.value = result
       editVisible.value = false
-      await refreshTaskData(selected.value.id)
+      await refreshTaskData(drawerVisible.value && selected.value?.id === result.id ? result.id : undefined)
       ElMessage.success('任务已更新')
     } catch (error) {
       if (!current()) return
       const safeError = normalizeApiError(error)
       showApiError(error, '任务保存')
-      if (safeError.code === 'VERSION_CONFLICT' && selected.value) {
-        await Promise.allSettled([reloadSelectedTask(selected.value.id)])
+      if (safeError.code === 'VERSION_CONFLICT') {
+        await Promise.allSettled([reloadSelectedTask(target.id)])
       }
     } finally {
       savingTask.value = false
     }
   }
 
-  async function deleteTask(): Promise<void> {
-    if (!selected.value || deletingTask.value) return
+  async function deleteTask(task?: Task): Promise<void> {
+    const target = task ?? selected.value
+    if (!target || deletingTask.value) return
     const current = detailContext()
-    const taskId = selected.value.id
+    const taskId = target.id
+    const closesDrawer = drawerVisible.value && selected.value?.id === taskId
     try {
       await ElMessageBox.confirm(
-        `确认删除任务“${selected.value.title}”吗？`,
+        `确认删除任务“${target.title}”吗？`,
         '删除任务',
         { confirmButtonText: '确认删除', cancelButtonText: '取消', type: 'warning' },
       )
@@ -543,7 +550,8 @@ export function useTaskBoardView() {
       deletingTask.value = true
       await workApi.deleteTask(projectId.value, taskId)
       if (!current()) return
-      await closeTask()
+      if (closesDrawer) await closeTask()
+      if (editingTask.value?.id === taskId) editingTask.value = null
       await loadTasks()
       ElMessage.success('任务已删除')
     } catch (error) {
@@ -736,7 +744,7 @@ export function useTaskBoardView() {
 
   return {
     auth, statuses, priorities, project, members, milestones, tasks, selected, comments,
-    drawerVisible, detailError, createVisible, editVisible, commentContent, loading,
+    drawerVisible, detailError, createVisible, editVisible, editingTask, commentContent, loading,
     openingTaskId, updatingTaskId, creatingTask, savingTask, deletingTask,
     savingDependencies, addingComment, commentOperationId, editTargetStatus,
     filters, draggedTask, dragOverColumn, selectedTaskIds, listPage, listSize, listTotal, listHasNext,

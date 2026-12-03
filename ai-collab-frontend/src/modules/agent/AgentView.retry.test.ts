@@ -18,6 +18,14 @@ const mocks = vi.hoisted(() => ({
   retry: vi.fn(),
 }))
 
+vi.mock('../ai/AiModelSelector.vue', () => ({
+  default: {
+    props: ['modelValue', 'disabled', 'disabledReason', 'contextTokensUsed', 'ariaLabel', 'placeholder'],
+    emits: ['update:modelValue'],
+    template: '<div data-test="agent-model-selector-stub" :data-disabled="String(disabled)" :data-model="modelValue ?? \'\'" />',
+  },
+}))
+
 vi.mock('vue-router', () => ({
   useRoute: () =>
     (g.__testRoute as unknown) ?? { params: { projectId: 'project-1' }, query: {} },
@@ -198,7 +206,7 @@ describe('AgentView retry', () => {
     expect(mocks.retry).toHaveBeenCalledWith('project-1', 'run-1')
     // 原地路径：重新恢复当前运行的会话状态与事件历史
     expect(mocks.latestRun).toHaveBeenCalled()
-    expect(mocks.runEvents).toHaveBeenCalledWith('project-1', 'run-1', 0)
+    expect(mocks.runEvents).toHaveBeenCalledWith('project-1', 'session-1')
     wrapper.unmount()
   })
 

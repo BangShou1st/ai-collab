@@ -142,10 +142,7 @@ onMounted(load)
 
 <template>
   <main class="workspace-page">
-    <PageHeader
-      eyebrow="项目中心"
-      title="我的项目"
-    >
+    <PageHeader title="我的项目" description="创建、维护并进入你的项目空间">
       <template #actions>
         <el-button type="primary" @click="openCreate">新建项目</el-button>
       </template>
@@ -185,13 +182,29 @@ onMounted(load)
           </el-dropdown>
         </div>
       </el-card>
-      <EmptyState v-if="!loading && projects.length === 0" compact title="还没有项目" description="点击右上新建项目，开始协作" />
+      <EmptyState
+        v-if="!loading && projects.length === 0"
+        compact
+        title="还没有项目"
+        description="创建第一个项目，把任务、文档与成员放进同一个空间。"
+      >
+        <el-button type="primary" size="small" @click="openCreate">新建项目</el-button>
+      </EmptyState>
     </section>
-    <el-dialog v-model="dialogVisible" :title="dialogTitle" width="480px" @closed="resetForm">
+    <el-dialog v-model="dialogVisible" :title="dialogTitle" width="560px" @closed="resetForm">
       <el-form label-position="top" @submit.prevent="saveProject">
-        <el-form-item label="项目名称"><el-input v-model="form.name" :maxlength="100" /></el-form-item>
+        <el-form-item label="项目名称" required>
+          <el-input v-model="form.name" :maxlength="100" placeholder="例如：新版本协作空间" />
+        </el-form-item>
         <el-form-item label="项目描述">
-          <el-input v-model="form.description" type="textarea" :maxlength="2000" show-word-limit />
+          <el-input
+            v-model="form.description"
+            type="textarea"
+            :rows="3"
+            :maxlength="2000"
+            show-word-limit
+            placeholder="说明项目目标、范围与协作方式（可选）"
+          />
         </el-form-item>
         <el-form-item label="项目类型">
           <el-select v-model="form.type">
@@ -209,12 +222,14 @@ onMounted(load)
             </el-option-group>
           </el-select>
         </el-form-item>
-        <el-form-item label="开始日期">
-          <el-date-picker v-model="form.startDate" value-format="YYYY-MM-DD" :disabled-date="startDateDisabled" />
-        </el-form-item>
-        <el-form-item label="截止日期">
-          <el-date-picker v-model="form.dueDate" value-format="YYYY-MM-DD" :disabled-date="dueDateDisabled" />
-        </el-form-item>
+        <div class="form-row">
+          <el-form-item label="开始日期">
+            <el-date-picker v-model="form.startDate" value-format="YYYY-MM-DD" :disabled-date="startDateDisabled" />
+          </el-form-item>
+          <el-form-item label="截止日期">
+            <el-date-picker v-model="form.dueDate" value-format="YYYY-MM-DD" :disabled-date="dueDateDisabled" />
+          </el-form-item>
+        </div>
         <el-form-item v-if="editingProject" label="项目状态">
           <el-select v-model="form.status">
             <el-option label="准备中" value="PREPARING" />
@@ -223,21 +238,51 @@ onMounted(load)
             <el-option label="已归档" value="ARCHIVED" />
           </el-select>
         </el-form-item>
-        <el-alert
+        <div
           v-if="validationMessage"
-          :title="validationMessage"
-          type="warning"
-          :closable="false"
-        />
+          class="form-message"
+          role="alert"
+        >{{ validationMessage }}</div>
+      </el-form>
+      <template #footer>
+        <el-button @click="dialogVisible = false">取消</el-button>
         <el-button
           type="primary"
-          native-type="submit"
           :loading="saving"
           :disabled="Boolean(validationMessage) || saving"
+          @click="saveProject"
         >
-          {{ editingProject ? '保存修改' : '新建' }}
+          {{ editingProject ? '保存修改' : '创建项目' }}
         </el-button>
-      </el-form>
+      </template>
     </el-dialog>
   </main>
 </template>
+
+<style scoped>
+.form-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 14px;
+}
+
+.form-message {
+  margin: 0 0 14px;
+  padding: 9px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  background: var(--color-surface-raised);
+  color: var(--color-text-secondary);
+  font-size: 13px;
+}
+
+.project-grid > .empty-state {
+  grid-column: 1 / -1;
+}
+
+@media (max-width: 640px) {
+  .form-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+</style>

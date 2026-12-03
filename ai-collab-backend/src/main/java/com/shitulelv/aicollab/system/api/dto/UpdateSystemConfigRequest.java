@@ -12,21 +12,6 @@ public record UpdateSystemConfigRequest(
         @NotNull(message = "chatEnabled 不能为空")
         Boolean chatEnabled,
 
-        @NotNull(message = "workerConcurrency 不能为空")
-        @Min(value = 1, message = "workerConcurrency 最小为 1")
-        @Max(value = 4, message = "workerConcurrency 最大为 4")
-        Integer workerConcurrency,
-
-        @NotNull(message = "workerDelayMs 不能为空")
-        @Min(value = 200, message = "workerDelayMs 最小为 200ms")
-        @Max(value = 60000, message = "workerDelayMs 最大为 60000ms")
-        Long workerDelayMs,
-
-        @NotNull(message = "scheduleDelayMs 不能为空")
-        @Min(value = 1000, message = "scheduleDelayMs 最小为 1000ms")
-        @Max(value = 300000, message = "scheduleDelayMs 最大为 300000ms")
-        Long scheduleDelayMs,
-
         @NotNull(message = "systemMaintenanceMode 不能为空")
         Boolean systemMaintenanceMode,
 

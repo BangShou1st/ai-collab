@@ -1,5 +1,60 @@
 # 能力矩阵
 
+## 2026-12-02 服务商连接与显式模型选择（V114）
+
+| 能力 | 当前实现 | 验证口径 |
+| --- | --- | --- |
+| 服务商连接 × 多模型 | `ai_provider_connection` 管理连接端点与凭据；`user_ai_provider` / `shared_ai_provider` 关联多模型配置，模型各自维护窗口、输出上限、温度、能力及启停状态 | `V114ProviderConnectionMigrationPostgresTest`、`ProviderConnectionAdminSharedPoolTest` |
+| Agent / RAG / 规划显式选模 | 新请求传 `modelConfigId`，Java 校验模型和连接启用及调用权限；Run 与规划草稿保存本次模型 | DTO/服务层测试 + V114 迁移集成；真实黑盒结果见 2026-12-02 最终验收报告 |
+| 运行期间模型锁定 | Agent Run 将模型 ID 持久化，审批、澄清和暂停恢复沿用锁定配置；新一轮可重新选模 | `AgentRunService*Test`、Worker 模型配置线协议测试 |
+
+## 2026-12-03 Agent Observation Masking 与 500K Harness 复测
+
+| 能力 | 当前实现 | 验证口径 |
+| --- | --- | --- |
+| 按水位折叠早期工具结果 | 估算活跃消息达到正数 `soft_trigger_tokens` 的 65% 后才折叠早期工具结果；低于水位时完整保留 ToolMessage，最近两轮始终原样保留 | Worker `test_observation_masking_*`；2026-12-03 全量 `pytest` 1,071 passed / 4 skipped |
+| 小窗口上下文压缩 | 优先使用服务端软压缩线；缺少软线时按模型窗口 85% 兜底；上下文重估后压缩摘要进入模型请求 | `test_pre_compaction_runs_before_first_model_on_small_window`；Worker 全量测试 |
+| T1 500K 模型复测 | 10 步 / 21 工具调用，`forced=false`；206,449 输入 tokens、174,336 缓存 tokens（84.4%）；上下文 24,772 / 500,000；22 条真实引用 | `runId=ebe83ead-f82a-4fb0-9c41-8cbbb12ea6d7` 的 `agent_run`、事件和工具账本；阶段 A 为 14 步 / 32 工具、缓存命中 61.1% |
+
+## 2026-12-03 T8 规划修复与草稿复测
+
+| 能力 | 当前实现 | 验证口径 |
+| --- | --- | --- |
+| REPAIR 范围序列化 | 规划反思允许范围中的 `set[str]` 在进入修复提示前排序并序列化为 JSON 数组 | Python 回归覆盖 SKELETON → DETAIL → REFLECT(HARD) → REPAIR → REFLECT 全链 |
+| 规划 attempt 凭据租借 | 短令牌绑定 `plid` / `aid`；仅活动中的当前 attempt 可按模型代际申请 EMBEDDING / RERANK 租约，过期或旧 attempt 拒绝 | `CredentialLeaseServiceTest` 覆盖当前与陈旧 attempt |
+| 终态工具活动统计 | Run 已进入终态后，只有 `TOOL_CALL_PROPOSED` 而没有 `TOOL_CALL_STARTED` 的提案从终态执行统计中排除 | `agent-activity` 回归测试覆盖终态提案 |
+| T8 草稿状态 | 新规划 `e5558ebd-9412-49a3-90aa-d0708099a5dd` 为 `READY v4`，4 项负责人提示已处理；原规划 `248d28ea-fdd7-4bbc-b97d-4bd4cd169d85` 保持 `READY_WITH_ISSUES` | UI 与 PostgreSQL 只读核对：新草稿 active attempt=false、confirmed=false、确认记录 0；未创建正式任务 |
+
+## 2026-12-03 三栈最终门禁
+
+| 层 | 结果 | 记录 |
+| --- | --- | --- |
+| 后端 | `mvnw verify` PASS：1,951 tests、0 failures、0 errors、23 skipped | Windows 原生 PowerShell；Testcontainers 创建隔离 PostgreSQL；`BUILD SUCCESS` |
+| Python Worker | PASS：pytest 1,071 passed / 4 skipped；Ruff check、239 文件 format check、strict mypy 106 源文件通过 | `uv run --locked`；测试子进程未继承 `*_API_KEY` 环境变量 |
+| 前端 | PASS：lint 0 errors / 46 warnings；typecheck；92 test files / 622 tests；build | Vite 仍提示 bundle size，未影响构建退出码 |
+
+## 2026-12-02 个人 AI 上下文窗口与 Agent 工作区交互（V113）
+
+| 能力 | 当前实现 | 验证口径 |
+| --- | --- | --- |
+| 个人模型上下文窗口 | `user_ai_provider.context_window_tokens` 支持个人覆盖；缺省沿用管理员 `ai_model_profile`；个人值以未核实估算参与 Agent 预算 | `ModelWindowResolverTest` + V113 PostgreSQL 迁移/仓储集成 |
+| Agent 工作区 | 状态条固定于对话外层；消息滚动条锚定聊天列右侧；等待澄清显示实际问题，暂停/等待态去重 | 前端交互回归 + bsk 页面截图，最终验收记录待补 |
+
+## 2026-12-01 Agent Harness、工作台与 MQ 融合（V112）
+
+> 设计：[agent-harness-workspace-and-mq-fusion-2026-12-01.md](design/agent-harness-workspace-and-mq-fusion-2026-12-01.md)
+> 验收记录：[harness-workspace-mq-fusion](acceptance-evidence/2026-12-01/harness-workspace-mq-fusion/README.md)
+
+| 能力 | 当前实现 | 验证口径 |
+| --- | --- | --- |
+| Java↔Python 会话预算 | Java 显式映射 `NONE→OK`、`FINALIZE→FINALIZE`、`EXHAUSTED→EXHAUSTED`；Python 保留 `SOFT/HARD` 向后兼容 | Java JSON 与 Python Pydantic 契约测试 + 全量门禁，真实模型运行结果见验收记录 |
+| 压缩历史与用量账本 | 摘要跨运行继承；上下文只取压缩边界之后消息；压缩次数累计，未发生有效压缩时不覆盖摘要 | PostgreSQL 集成测试 + 真实长对话结果见验收记录 |
+| 私有会话与写审批 | MEMBER 仅能读取自己的会话提案；OWNER/ADMIN 可处理项目待审提案；通用写工具生成审批提案，批准前不写业务表 | 服务层与 PostgreSQL 集成测试 + bsk 场景结果见验收记录 |
+| AI 统一限流 | KNOWLEDGE_QA、AGENT_RUN、TASK_PLAN 共用 `(userId, purpose)` Lua 滑动窗口，超限返回 429 | 用途/窗口单测 + 入口接线测试 |
+| 项目记忆新鲜度 | 文档与项目事件经 RocketMQ 消费组驱动失效和候选抽取，并清理 Redis L1 缓存 | 真实 RocketMQ、本地数据库和 UI 场景结果见验收记录 |
+| Agent 工作台 | 通用对话、原生工具调用、行内审批；单一顶部条与上下文/轨迹/产物三栏检查器 | 前端完整门禁 + bsk 六场景；边界与截图 SHA-256 见验收记录 |
+| Flyway | **V1–V112**，连续 112 个迁移版本；V112 新增压缩、Token、工具/记忆/文档快照字段及事件类型 | 本地全新开发库从 V1 顺序迁移至 V112 的结果见验收记录 |
+
 ## 2026-11-30 P7 做减法与废弃表清理（收口）
 
 > 上位设计：[ai-service-split-and-redis-2026-11-25.md](design/ai-service-split-and-redis-2026-11-25.md) §11 做减法清单 / §13 P7 阶段 / §18 停止条件
@@ -190,8 +245,9 @@
 
 | 功能 | 关键组件 | 模型要求 | 状态 | 验证层级 | 证据 |
 | --- | --- | --- | --- | --- | --- |
-| 多提供商模型路由（OpenAI 兼容 / 全站共享 / Ollama） | `infrastructure/ai/model/Routing*`、`SharedAiProvider` | 按用户与用途路由 | 已验收 | 集成 + 真实模型 | [space-bunny-acceptance-report](./archive/reports/space-bunny-acceptance-report.md) |
+| 多提供商模型路由（OpenAI 兼容 / Anthropic / Gemini / 全站共享） | V114 `ai_provider_connection`、`user_ai_provider`、`shared_ai_provider`、`UserAiProviderService.requireExplicit` | 新业务页面显式选择；旧运行保留兼容读取 | 已实现；本轮黑盒状态见最终验收报告 | 集成 + 真实模型 | `ProviderConnectionAdminSharedPoolTest`、V114 迁移测试 |
 | 模型配置快照与凭据加密 | V51 迁移、`ModelSecretCipher` | 无 | 已验收 | 集成 | 同上 |
+| 个人 Provider 上下文窗口 | `user_ai_provider.context_window_tokens`、`ModelWindowResolver`、V113 | 可选个人覆盖；按未核实估算处理 | 已实现 | 单测 + PostgreSQL 迁移/仓储集成 | `ModelWindowResolverTest`、`V102LegacyProviderMigrationPostgresTest` |
 | 模型能力探测 | `AiCapabilityProbeService` | 无 | 已实现 | 单测/集成 | 本轮快照代码 |
 | Ollama 本地 Embedding（含本地目标白名单） | `EmbeddingEndpointPolicy`、`embedding.local-allowed-targets` | 无 | 已验收 | 集成 + 真实模型 | `real-ollama-index-active.png` |
 | Embedding 索引代际（候选/构建/显式激活） | **P2 起迁 Python `ai_index.generation`**；Java 侧 `embedding_index_generation` / `embedding_index_document` 表与 `EmbeddingIndexService` 已于 **P7（V111）删除** | 无 | 已验收（P2 迁移 Python） | 集成 | `docs/benchmark/2026-11-28-ai-service-split/README.md`（E2 建索引与激活链路） |

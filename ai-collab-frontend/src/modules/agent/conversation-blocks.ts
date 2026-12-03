@@ -2,37 +2,53 @@ import type { AgentActivity } from './agent-activity'
 import type { AgentMessage } from './types'
 
 export interface ConversationBlockMessage { kind: 'message'; message: AgentMessage }
-export interface ConversationBlockActivities { kind: 'activities'; items: AgentActivity[] }
+export interface ConversationBlockActivities {
+  kind: 'activities'
+  runId: string
+  items: AgentActivity[]
+  /** 当前仍在执行的轮次默认展开；已结束轮次默认折叠。 */
+  active: boolean
+}
 export type ConversationBlock = ConversationBlockMessage | ConversationBlockActivities
 
 /**
- * Build run-chronological conversation blocks for the current/latest run:
- * USER goal -> activities -> ASSISTANT result. Older runs render as plain messages.
- * Only the already-loaded latest run history is used; no extra per-run fetching.
+ * Build run-chronological conversation blocks. Persisted activities are indexed
+ * by runId so every historical USER → ASSISTANT turn gets its own trace.
  */
 export function buildConversationBlocks(
   messages: AgentMessage[],
-  runId: string | null,
-  acts: AgentActivity[],
+  activitiesByRunId: Record<string, AgentActivity[]>,
+  activeRunId: string | null,
+  activeRun: boolean,
 ): ConversationBlock[] {
   const blocks: ConversationBlock[] = []
-  if (!runId || !acts.length) {
-    for (const m of messages) blocks.push({ kind: 'message', message: m })
-    return blocks
+  const insertedRuns = new Set<string>()
+  for (const message of messages) {
+    blocks.push({ kind: 'message', message })
+    const runId = message.role === 'USER' ? message.runId : null
+    if (!runId || insertedRuns.has(runId)) continue
+    const items = activitiesByRunId[runId]
+    if (!items?.length) continue
+    blocks.push({ kind: 'activities', runId, items, active: runId === activeRunId && activeRun })
+    insertedRuns.add(runId)
   }
-  const matchIndex = messages.findIndex((m) => m.role === 'USER' && (m.runId ?? null) === runId)
-  if (matchIndex >= 0) {
-    for (let i = 0; i <= matchIndex; i++) blocks.push({ kind: 'message', message: messages[i] })
-    blocks.push({ kind: 'activities', items: acts })
-    for (let i = matchIndex + 1; i < messages.length; i++) blocks.push({ kind: 'message', message: messages[i] })
-    return blocks
+
+  // Defensive fallback for older messages without run IDs: retain the live trace
+  // after the latest user prompt rather than losing it during an in-flight turn.
+  const fallbackRunId = activeRunId && !insertedRuns.has(activeRunId) ? activeRunId : null
+  const fallbackItems = fallbackRunId ? activitiesByRunId[fallbackRunId] : null
+  if (fallbackRunId && fallbackItems?.length) {
+    let lastUserIndex = -1
+    blocks.forEach((block, index) => {
+      if (block.kind === 'message' && block.message.role === 'USER') lastUserIndex = index
+    })
+    if (lastUserIndex >= 0) {
+      blocks.splice(lastUserIndex + 1, 0, {
+        kind: 'activities', runId: fallbackRunId, items: fallbackItems, active: activeRun,
+      })
+    } else {
+      blocks.push({ kind: 'activities', runId: fallbackRunId, items: fallbackItems, active: activeRun })
+    }
   }
-  let lastUserIndex = -1
-  messages.forEach((m, i) => { if (m.role === 'USER') lastUserIndex = i })
-  messages.forEach((m, i) => {
-    blocks.push({ kind: 'message', message: m })
-    if (i === lastUserIndex) blocks.push({ kind: 'activities', items: acts })
-  })
-  if (lastUserIndex < 0) blocks.push({ kind: 'activities', items: acts })
   return blocks
 }

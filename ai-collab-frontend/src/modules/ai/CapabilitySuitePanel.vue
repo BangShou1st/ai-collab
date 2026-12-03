@@ -1,249 +1,521 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
-import { ElMessageBox } from 'element-plus'
-import { userAiApi, type UserAiProvider } from './user-ai-api'
+import { Loading } from '@element-plus/icons-vue'
+import { showApiError } from '../../api/api-result'
+import { adminAiProviderApi } from '../../api/admin-ai-provider-api'
 import {
   CAPABILITY_EVIDENCE_LABELS,
   CAPABILITY_EVIDENCE_ROWS,
-  capabilityEvidence,
+  PROBE_MODES,
   PROBE_STATUS_LABELS,
+  capabilityEvidence,
+  emptyProbeResults,
   probeResultsFromViews,
   type CapabilityEvidenceStatus,
   type ProbeMode,
   type ProbeResultState,
 } from './ai-purpose-status'
-import { SUITE_STEPS, suiteRequestBudget, useCapabilitySuite } from './use-capability-suite'
+import { userAiApi, type AiProviderModel, type UserAiProvider } from './user-ai-api'
 
 /**
- * 统一“检测并配置”面板：所有个人自定义 Provider 共用。
- * 一次确认后由后端串行执行：静态检查 → 模型发现/准入 → 真实生成 → 流式
- * →（可选）规划 →（可选）原生工具，PASS 能力自动 CAS 写回。
- * 全部真实出站请求只由本面板的按钮触发；同一 Provider 同时只允许一个检测任务（后端互斥）。
+ * 单模型能力探针：每次只对当前模型发起一类真实请求，结果落库后按模型独立展示。
+ * updatedAt 变化只刷新证据，不会清掉用户刚结束的检测结论。
  */
 const props = defineProps<{
-  provider: UserAiProvider
+  mode?: 'personal' | 'admin'
+  connectionId: string
+  model: AiProviderModel
+  providerName?: string
 }>()
 const emit = defineEmits<{ completed: [] }>()
 
-const suite = useCapabilitySuite()
-const options = reactive({ planning: false, nativeTools: false })
-const persisted = ref<Record<ProbeMode, ProbeResultState | null>>(probeResultsFromViews([]))
+const reportOpen = ref(false)
+const selectedMode = ref<ProbeMode>('CONNECTIVITY')
+const persisted = ref<Record<ProbeMode, ProbeResultState | null>>(emptyProbeResults())
 const persistedLoading = ref(false)
-const confirming = ref(false)
-/** 面板默认折叠：真实请求只由显式展开后的按钮触发，检测结束自动展开展示结论。 */
-const expanded = ref(false)
-
-const runState = computed(() => suite.runs[props.provider.id] ?? null)
-const running = computed(() => runState.value?.running ?? false)
-const verifiedCount = computed(() =>
-  CAPABILITY_EVIDENCE_ROWS.filter((row) => capabilityEvidence(row, props.provider, persisted.value) === 'VERIFIED').length,
-)
-
-watch(running, (isRunning, wasRunning) => {
-  if (wasRunning && !isRunning) expanded.value = true
+const runState = reactive({
+  running: false,
+  mode: null as ProbeMode | null,
+  detail: '',
+  error: '',
+  latencyMs: null as number | null,
 })
 
-type DetectionScope = 'BASIC' | 'KNOWLEDGE_CHAT' | 'PLANNING' | 'AGENT' | 'ALL'
-const detectionScope = ref<DetectionScope>('BASIC')
+const provider = computed<UserAiProvider>(() => ({
+  id: props.model.modelConfigId,
+  name: props.model.name,
+  shared: props.model.shared,
+  providerType: props.model.shared ? 'OPENAI_COMPATIBLE' : 'OPENAI_COMPATIBLE',
+  baseUrl: '',
+  apiPath: '',
+  hasApiKey: props.model.hasApiKey,
+  modelName: props.model.modelName,
+  enabled: props.model.enabled,
+  isDefault: false,
+  temperature: props.model.temperature,
+  maxOutputTokens: props.model.maxOutputTokens,
+  contextWindowTokens: props.model.contextWindowTokens,
+  capabilities: props.model.capabilities,
+  updatedAt: props.model.updatedAt,
+}))
+const verifiedCount = computed(
+  () =>
+    CAPABILITY_EVIDENCE_ROWS.filter(
+      (row) => capabilityEvidence(row, provider.value, persisted.value) === 'VERIFIED',
+    ).length,
+)
+const modeLabel = computed(
+  () => PROBE_MODES.find((item) => item.value === selectedMode.value)?.label ?? selectedMode.value,
+)
+const currentEvidence = computed(() => persisted.value[selectedMode.value])
 
-function setScope(scope: DetectionScope): void {
-  detectionScope.value = scope
-  if (scope === 'BASIC' || scope === 'KNOWLEDGE_CHAT') {
-    options.planning = false
-    options.nativeTools = false
-  } else if (scope === 'PLANNING') {
-    options.planning = true
-    options.nativeTools = false
-  } else if (scope === 'AGENT') {
-    options.planning = false
-    options.nativeTools = true
-  } else if (scope === 'ALL') {
-    options.planning = true
-    options.nativeTools = true
+async function loadPersisted(): Promise<void> {
+  const connectionId = props.connectionId
+  const modelId = props.model.id
+  persistedLoading.value = true
+  try {
+    const result =
+      props.mode === 'admin'
+        ? await adminAiProviderApi.connectionModelProbeResults(connectionId, modelId)
+        : await userAiApi.connectionModelProbeResults(connectionId, modelId)
+    if (connectionId === props.connectionId && modelId === props.model.id) {
+      persisted.value = probeResultsFromViews(result.data ?? [])
+    }
+  } catch {
+    // 历史证据读取失败不阻断探针动作。
+  } finally {
+    if (connectionId === props.connectionId && modelId === props.model.id)
+      persistedLoading.value = false
   }
 }
 
-/** 可选步骤默认按能力声明预勾；配置版本变化（编辑模型/Key 等）后重新拉取落库结论，旧结果按 STALE 展示。 */
 watch(
-  () => [props.provider.id, props.provider.updatedAt],
+  () => [props.connectionId, props.model.id],
   () => {
-    const hasTools = props.provider.capabilities.includes('NATIVE_TOOLS')
-    options.planning = false
-    options.nativeTools = hasTools
-    detectionScope.value = hasTools ? 'AGENT' : 'BASIC'
-    suite.reset(props.provider.id)
+    runState.running = false
+    runState.mode = null
+    runState.detail = ''
+    runState.error = ''
+    runState.latencyMs = null
+    persisted.value = emptyProbeResults()
     void loadPersisted()
   },
   { immediate: true },
 )
 
-async function loadPersisted(): Promise<void> {
-  persistedLoading.value = true
+async function runProbe(mode: ProbeMode = selectedMode.value): Promise<void> {
+  if (runState.running) return
+  selectedMode.value = mode
+  runState.running = true
+  runState.mode = mode
+  runState.detail = ''
+  runState.error = ''
+  runState.latencyMs = null
   try {
-    persisted.value = probeResultsFromViews((await userAiApi.probeResults(props.provider.id)).data ?? [])
-  } catch {
-    // 读取失败保持空态：面板主要展示本次套件结果
+    if (props.mode === 'admin') {
+      await adminAiProviderApi.testConnectionModelCapability(
+        props.connectionId,
+        props.model.id,
+        mode,
+      )
+    } else {
+      await userAiApi.testConnectionModelCapability(props.connectionId, props.model.id, mode)
+    }
+    await loadPersisted()
+    const evidence = persisted.value[mode]
+    runState.detail = evidence?.detail ?? (evidence?.status === 'PASS' ? '真实请求已通过。' : '')
+    runState.latencyMs = evidence?.latencyMs ?? null
+    emit('completed')
+  } catch (error) {
+    runState.error = showApiError(error, '模型能力探针')
   } finally {
-    persistedLoading.value = false
+    runState.running = false
   }
 }
 
-const budgetText = computed(() => `本次检测约发起 ${suiteRequestBudget(options)} 次模型请求`)
-
-/** 确认一次即授权本次列出的全部请求；确认对话框列明消耗。 */
-async function runSuite(): Promise<void> {
-  if (running.value || confirming.value) return
-  confirming.value = true
-  try {
-    await ElMessageBox.confirm(
-      `将对「${props.provider.name}」执行检测并配置：${budgetText.value}。探针通过的能力将自动写入该模型配置。`,
-      '检测并配置',
-      { confirmButtonText: '开始检测', cancelButtonText: '取消', type: 'info' },
-    )
-  } catch {
-    confirming.value = false
-    return
-  }
-  confirming.value = false
-  await suite.run(props.provider.id, { planning: options.planning, nativeTools: options.nativeTools }, {
-    provider: props.provider,
-    staticConfig: {
-      providerType: props.provider.providerType,
-      baseUrl: props.provider.baseUrl,
-      apiPath: props.provider.apiPath,
-      modelName: props.provider.modelName,
-      capabilities: props.provider.capabilities,
-    },
-  })
-  await loadPersisted()
-  emit('completed')
-}
-
-const STEP_LABELS: Record<string, string> = Object.fromEntries(SUITE_STEPS.map((step) => [step.key, step.label]))
-
-function stepLabel(key: string): string {
-  return STEP_LABELS[key] ?? key
+function openProbe(): void {
+  reportOpen.value = true
+  if (!currentEvidence.value && !runState.running) void runProbe('CONNECTIVITY')
 }
 
 function statusType(status: string): 'success' | 'danger' | 'warning' | 'info' {
   if (status === 'PASS' || status === 'VERIFIED') return 'success'
   if (status === 'FAIL' || status === 'NOT_SUPPORTED') return 'danger'
-  if (status === 'INCONCLUSIVE' || status === 'STALE' || status === 'DECLARED_UNVERIFIED') return 'warning'
+  if (status === 'INCONCLUSIVE' || status === 'STALE' || status === 'DECLARED_UNVERIFIED')
+    return 'warning'
   return 'info'
 }
 
 function statusText(status: string): string {
   if (status === 'RUNNING') return '测试中…'
-  if (status === 'PENDING') return '等待中'
-  if (status === 'SKIPPED') return '已跳过'
-  return PROBE_STATUS_LABELS[status as keyof typeof PROBE_STATUS_LABELS]
-    ?? CAPABILITY_EVIDENCE_LABELS[status as CapabilityEvidenceStatus]
-    ?? status
+  return (
+    PROBE_STATUS_LABELS[status as keyof typeof PROBE_STATUS_LABELS] ??
+    CAPABILITY_EVIDENCE_LABELS[status as CapabilityEvidenceStatus] ??
+    status
+  )
 }
 
-function evidenceStatus(key: (typeof CAPABILITY_EVIDENCE_ROWS)[number]['key']): CapabilityEvidenceStatus {
+function evidenceStatus(
+  key: (typeof CAPABILITY_EVIDENCE_ROWS)[number]['key'],
+): CapabilityEvidenceStatus {
   const row = CAPABILITY_EVIDENCE_ROWS.find((item) => item.key === key)!
-  return capabilityEvidence(row, props.provider, persisted.value)
+  return capabilityEvidence(row, provider.value, persisted.value)
 }
 
+function compactCapabilityLabel(key: (typeof CAPABILITY_EVIDENCE_ROWS)[number]['key']): string {
+  if (key === 'CHAT') return '对话'
+  if (key === 'STREAMING') return '流式'
+  if (key === 'PLANNING') return '规划'
+  return '工具'
+}
 </script>
 
 <template>
-  <div class="suite-panel">
-    <div class="suite-head">
-      <el-button text type="primary" size="small" data-test="suite-toggle" @click="expanded = !expanded">
-        {{ expanded ? '收起能力检测' : '能力检测与配置' }}
-      </el-button>
-      <span v-if="!persistedLoading" class="suite-head__summary">
-        已验证 {{ verifiedCount }} / {{ CAPABILITY_EVIDENCE_ROWS.length }}
-      </span>
+  <div class="probe-panel">
+    <div class="probe-compact" aria-label="模型能力探针摘要">
+      <div class="capability-dots" role="list">
+        <span
+          v-for="row in CAPABILITY_EVIDENCE_ROWS"
+          :key="row.key"
+          class="capability-dot-item"
+          :class="`is-${statusType(evidenceStatus(row.key))}`"
+          role="listitem"
+          :title="`${row.label}：${statusText(evidenceStatus(row.key))}`"
+        >
+          <span class="capability-dot" aria-hidden="true" />
+          <span>{{ compactCapabilityLabel(row.key) }}</span>
+        </span>
+      </div>
+      <button type="button" class="probe-link" data-test="model-probe" @click="openProbe">
+        {{ runState.running ? '探针中' : '单模型探针' }}
+      </button>
     </div>
 
-    <div v-show="expanded || running" class="suite-panel__body">
-      <div class="suite-actions">
-        <div class="suite-scope-group">
-          <span class="suite-scope-title">检测范围：</span>
-          <el-radio-group v-model="detectionScope" size="small" :disabled="running" @change="setScope">
-            <el-radio-button value="BASIC">基础检测</el-radio-button>
-            <el-radio-button value="KNOWLEDGE_CHAT">知识问答适用</el-radio-button>
-            <el-radio-button value="PLANNING">规划检测</el-radio-button>
-            <el-radio-button value="AGENT">Agent/工具检测</el-radio-button>
-            <el-radio-button value="ALL">全面检测</el-radio-button>
-          </el-radio-group>
-        </div>
-        <div class="suite-run-row">
-          <el-button size="small" type="primary" :loading="running || confirming" data-test="detect-and-configure" @click="runSuite">
-            检测并配置
-          </el-button>
-          <span class="suite-hint">{{ budgetText }}</span>
-        </div>
+    <el-drawer
+      v-model="reportOpen"
+      :title="`单模型探针 · ${model.name}`"
+      direction="rtl"
+      size="min(560px, 92vw)"
+    >
+      <div class="drawer-content">
+        <section class="probe-hero">
+          <div>
+            <span class="probe-scope">所属连接</span>
+            <strong>{{ providerName || '当前服务商' }}</strong>
+            <code>{{ model.modelName }}</code>
+          </div>
+          <el-tag v-if="persistedLoading" size="small" effect="plain">读取证据中</el-tag>
+          <el-tag v-else size="small" type="success" effect="plain"
+            >已验证 {{ verifiedCount }} / 4</el-tag
+          >
+        </section>
+
+        <section class="probe-control">
+          <div class="probe-control__head">
+            <div>
+              <h3>选择一项真实能力请求</h3>
+              <p>每次只测试当前模型的一种能力，结果写入该模型自己的探针记录。</p>
+            </div>
+            <el-tag
+              size="small"
+              :type="statusType(currentEvidence?.status ?? 'NOT_TESTED')"
+              effect="plain"
+            >
+              {{ statusText(currentEvidence?.status ?? 'NOT_TESTED') }}
+            </el-tag>
+          </div>
+          <div class="probe-mode-row">
+            <button
+              v-for="item in PROBE_MODES"
+              :key="item.value"
+              type="button"
+              class="probe-mode"
+              :class="{ 'is-active': selectedMode === item.value }"
+              :aria-pressed="selectedMode === item.value"
+              :disabled="runState.running"
+              @click="selectedMode = item.value"
+            >
+              {{ item.label }}
+            </button>
+            <el-button
+              type="primary"
+              size="small"
+              :loading="runState.running"
+              data-test="run-model-probe"
+              @click="runProbe()"
+            >
+              {{ runState.running ? '请求中' : `检测 ${modeLabel}` }}
+            </el-button>
+          </div>
+          <div v-if="runState.running" class="probe-running" role="status">
+            <el-icon class="probe-spinner"><Loading /></el-icon>
+            正在向 {{ model.modelName }} 发起真实请求…
+          </div>
+          <p v-if="runState.error" class="probe-error" role="alert">{{ runState.error }}</p>
+          <p v-else-if="runState.detail" class="probe-detail">
+            {{ runState.detail }}
+            <span v-if="runState.latencyMs"> · {{ runState.latencyMs }}ms</span>
+          </p>
+        </section>
+
+        <section class="evidence-section">
+          <div class="evidence-head">
+            <h3>能力证据</h3>
+            <span>按最近一次配置计算</span>
+          </div>
+          <article v-for="row in CAPABILITY_EVIDENCE_ROWS" :key="row.key" class="evidence-row">
+            <div class="evidence-row__head">
+              <strong>{{ row.label }}</strong>
+              <el-tag :type="statusType(evidenceStatus(row.key))" size="small">
+                {{ statusText(evidenceStatus(row.key)) }}
+              </el-tag>
+            </div>
+            <p>{{ persisted[row.probe]?.detail || row.description }}</p>
+            <span v-if="persisted[row.probe]?.latencyMs" class="evidence-latency">
+              响应 {{ persisted[row.probe]?.latencyMs }}ms
+            </span>
+          </article>
+        </section>
       </div>
-
-      <ul v-if="runState" class="suite-steps" :aria-busy="running">
-        <li v-for="(state, key) in runState.steps" :key="key" class="suite-step" :data-status="state.status">
-          <span class="suite-step__label">{{ stepLabel(String(key)) }}</span>
-          <el-tag :type="statusType(state.status)" size="small" effect="light">
-            {{ statusText(state.status) }}
-          </el-tag>
-          <span v-if="state.status === 'PASS' && 'latencyMs' in state && state.latencyMs" class="suite-step__detail">
-            {{ state.latencyMs }}ms
-          </span>
-          <span v-if="'detail' in state && state.detail" class="suite-step__detail">{{ state.detail }}</span>
-        </li>
-      </ul>
-
-      <el-alert
-        v-if="runState?.writeBack && !runState.writeBack.applied && runState.writeBack.reason"
-        type="warning"
-        :title="runState.writeBack.reason"
-        :closable="false"
-        show-icon
-      />
-      <el-alert
-        v-if="runState?.writeBack?.applied && runState.writeBack.reason"
-        type="info"
-        :title="runState.writeBack.reason"
-        :closable="false"
-        show-icon
-      />
-
-      <div v-if="!persistedLoading" class="suite-evidence">
-        <span class="suite-evidence__title">能力验证状态：</span>
-        <table class="evidence-table">
-          <thead>
-            <tr><th>能力</th><th>状态</th><th>说明</th></tr>
-          </thead>
-          <tbody>
-            <tr v-for="row in CAPABILITY_EVIDENCE_ROWS" :key="row.key">
-              <td>{{ row.label }}</td>
-              <td><el-tag :type="statusType(evidenceStatus(row.key))" size="small">{{ statusText(evidenceStatus(row.key)) }}</el-tag></td>
-              <td class="evidence-table__desc">{{ row.description }}</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    </div>
+    </el-drawer>
   </div>
 </template>
 
 <style scoped>
-.suite-panel { display: flex; flex-direction: column; gap: 8px; }
-.suite-head { display: flex; align-items: center; gap: 8px; }
-.suite-head__summary { color: var(--color-text-secondary); font-size: 12px; }
-.suite-panel__body { display: flex; flex-direction: column; gap: 8px; }
-.suite-actions { display: flex; flex-direction: column; gap: 8px; }
-.suite-scope-group { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.suite-scope-title { font-size: 13px; color: var(--color-text-secondary); font-weight: 500; }
-.suite-run-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.suite-hint { color: var(--color-text-secondary); font-size: 12px; }
-.suite-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
-.suite-step { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px; }
-.suite-step__label { min-width: 150px; color: var(--color-text-primary); }
-.suite-step__detail { color: var(--color-text-secondary); font-size: 12px; }
-.suite-evidence { display: flex; flex-direction: column; gap: 4px; border-top: 1px dashed var(--color-border); padding-top: 8px; }
-.suite-evidence__title { font-size: 12px; color: var(--color-text-secondary); }
-.evidence-table { width: 100%; border-collapse: collapse; font-size: 13px; }
-.evidence-table th { text-align: left; font-weight: normal; color: var(--color-text-secondary); font-size: 12px; padding: 2px 8px 2px 0; }
-.evidence-table td { padding: 3px 8px 3px 0; }
-.evidence-table__desc { color: var(--color-text-secondary); font-size: 12px; }
+.probe-panel {
+  min-width: 0;
+  border-top: 1px dashed var(--color-border);
+  padding-top: 8px;
+}
+.probe-compact {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+.capability-dots {
+  display: flex;
+  align-items: center;
+  gap: 7px 9px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.capability-dot-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--color-text-secondary);
+  font-size: 10px;
+  white-space: nowrap;
+}
+.capability-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--color-text-muted);
+}
+.capability-dot-item.is-success .capability-dot {
+  background: var(--color-success);
+}
+.capability-dot-item.is-danger .capability-dot {
+  background: var(--color-danger);
+}
+.capability-dot-item.is-warning .capability-dot {
+  background: var(--color-warning);
+}
+.probe-link {
+  flex: none;
+  padding: 3px 0;
+  border: 0;
+  background: transparent;
+  color: var(--color-primary);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+.probe-link:hover {
+  color: var(--color-primary-hover);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.probe-link:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+.drawer-content {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding-bottom: 12px;
+}
+.probe-hero {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+  background: var(--color-surface);
+}
+.probe-hero > div {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.probe-scope {
+  color: var(--color-text-muted);
+  font-size: 10px;
+  letter-spacing: 0.04em;
+}
+.probe-hero strong {
+  color: var(--color-text);
+  font-size: 14px;
+}
+.probe-hero code {
+  color: var(--color-text-secondary);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+.probe-control,
+.evidence-section {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  padding: 14px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+  background: var(--color-surface);
+}
+.probe-control__head,
+.evidence-head,
+.evidence-row__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+.probe-control h3,
+.evidence-section h3 {
+  margin: 0;
+  color: var(--color-text);
+  font-size: 13px;
+}
+.probe-control p {
+  margin: 3px 0 0;
+  color: var(--color-text-secondary);
+  font-size: 11px;
+  line-height: 1.45;
+}
+.probe-mode-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.probe-mode {
+  min-height: 27px;
+  padding: 4px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: 999px;
+  background: var(--color-surface-raised);
+  color: var(--color-text-secondary);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+.probe-mode.is-active {
+  border-color: var(--color-primary);
+  background: var(--color-primary-soft);
+  color: var(--color-primary-hover);
+}
+.probe-mode:disabled {
+  cursor: wait;
+  opacity: 0.65;
+}
+.probe-mode:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+}
+.probe-running,
+.probe-detail,
+.probe-error {
+  margin: 0;
+  padding: 9px 11px;
+  border-radius: var(--radius-surface);
+  font-size: 11px;
+  line-height: 1.45;
+}
+.probe-running {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  border: 1px solid var(--color-border);
+  background: var(--color-surface-raised);
+  color: var(--color-text-secondary);
+}
+.probe-spinner {
+  color: var(--color-primary);
+  animation: probe-spin 1s linear infinite;
+}
+.probe-detail {
+  border: 1px solid var(--color-border);
+  background: var(--color-surface-raised);
+  color: var(--color-text-secondary);
+}
+.probe-error {
+  border: 1px solid var(--color-danger-border);
+  background: var(--color-danger-soft);
+  color: var(--color-danger);
+}
+.evidence-head {
+  align-items: baseline;
+}
+.evidence-head span {
+  color: var(--color-text-muted);
+  font-size: 10px;
+}
+.evidence-row {
+  padding: 10px 11px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-surface);
+  background: var(--color-surface-raised);
+}
+.evidence-row__head strong {
+  color: var(--color-text);
+  font-size: 12px;
+}
+.evidence-row p {
+  margin: 5px 0 0;
+  color: var(--color-text-secondary);
+  font-size: 11px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.evidence-latency {
+  display: inline-block;
+  margin-top: 5px;
+  color: var(--color-text-muted);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+@keyframes probe-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (max-width: 640px) {
+  .probe-compact {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .probe-spinner {
+    animation: none;
+  }
+}
 </style>

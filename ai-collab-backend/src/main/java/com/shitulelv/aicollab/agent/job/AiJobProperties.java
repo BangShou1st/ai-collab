@@ -6,14 +6,12 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
 /**
  * Memory 任务开关与边界（P1 契约 §4）。
  *
- * <p>{@code enabled=false}（默认）：管理员不能创建任务，补偿扫描与 Redisson 客户端都不装配。
- * {@code leaseSeconds} 是 claim/heartbeat 的续租时长，契约固定 60s。越界值按边界收敛，
+ * <p>任务能力默认常开；{@code leaseSeconds} 是 claim/heartbeat 的续租时长，契约固定 60s。越界值按边界收敛，
  * 不因配置写错阻止启动。补偿扫描间隔由 {@code memory.job.compensation-interval}
  * （{@code AI_TASK_COMPENSATION_INTERVAL}，默认 30s）直接给 {@code @Scheduled} 使用。</p>
  */
 @ConfigurationProperties("memory.job")
 public record AiJobProperties(
-        @DefaultValue("false") boolean enabled,
         @DefaultValue("3") int maxAttempts,
         @DefaultValue("60") int leaseSeconds) {
 
@@ -37,6 +35,6 @@ public record AiJobProperties(
 
     /** 默认值，供不依赖 Spring Binder 的代码与测试使用。 */
     public static AiJobProperties defaults() {
-        return new AiJobProperties(false, DEFAULT_MAX_ATTEMPTS, DEFAULT_LEASE_SECONDS);
+        return new AiJobProperties(DEFAULT_MAX_ATTEMPTS, DEFAULT_LEASE_SECONDS);
     }
 }

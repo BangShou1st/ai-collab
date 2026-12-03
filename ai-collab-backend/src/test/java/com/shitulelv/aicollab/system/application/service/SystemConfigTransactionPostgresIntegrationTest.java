@@ -175,8 +175,7 @@ class SystemConfigTransactionPostgresIntegrationTest {
         assertThat(readFromGroup("it-b")).containsExactly("2");
 
         assertThat(service.getActiveConfig().version()).isEqualTo(2L);
-        assertThat(service.getWorkerConcurrency()).isEqualTo(4);
-        assertThat(service.getWorkerDelayMs()).isEqualTo(1500L);
+        assertThat(service.getActiveConfig().ragMaxSources()).isEqualTo(15);
         assertThat(dbVersion()).isEqualTo(2L);
     }
 
@@ -194,7 +193,7 @@ class SystemConfigTransactionPostgresIntegrationTest {
         });
 
         assertThat(service.getActiveConfig().version()).isEqualTo(1L);
-        assertThat(service.getWorkerConcurrency()).isEqualTo(2);
+        assertThat(service.getActiveConfig().ragMaxSources()).isEqualTo(12);
         assertThat(dbVersion()).isEqualTo(1L);
         assertThat(auditCount()).isZero();
 
@@ -223,7 +222,6 @@ class SystemConfigTransactionPostgresIntegrationTest {
         SystemConfigView restored = service.restoreConfig(ADMIN, auditId, "admin");
         assertThat(restored.version()).isEqualTo(3L);
         assertThat(service.getActiveConfig().version()).isEqualTo(3L);
-        assertThat(service.getWorkerConcurrency()).isEqualTo(2);
         assertThat(dbVersion()).isEqualTo(3L);
     }
 
@@ -276,7 +274,8 @@ class SystemConfigTransactionPostgresIntegrationTest {
             assertThat(outcomes).contains("SUCCESS", "VERSION_CONFLICT");
             assertThat(dbVersion()).isEqualTo(2L);
             assertThat(service.getActiveConfig().version()).isEqualTo(2L);
-            assertThat(service.getWorkerDelayMs()).isEqualTo(outcomes.indexOf("SUCCESS") == 0 ? 3500L : 4500L);
+            assertThat(service.getActiveConfig().ragMaxSources())
+                    .isEqualTo(outcomes.indexOf("SUCCESS") == 0 ? 35 : 45);
         } finally {
             executor.shutdownNow();
         }
@@ -300,7 +299,6 @@ class SystemConfigTransactionPostgresIntegrationTest {
         // 补读到旧版本消息后，真实同步路径的版本单调防护保证只应用最新配置
         service.syncFromBroadcast(2L);
         assertThat(service.getActiveConfig().version()).isEqualTo(3L);
-        assertThat(service.getWorkerConcurrency()).isEqualTo(4);
     }
 
     @Test
@@ -313,7 +311,6 @@ class SystemConfigTransactionPostgresIntegrationTest {
         assertThat(dbVersion()).isEqualTo(2L);
         assertThat(auditCount()).isEqualTo(1);
         assertThat(service.getActiveConfig().version()).isEqualTo(2L);
-        assertThat(service.getWorkerConcurrency()).isEqualTo(4);
     }
 
     private String updateAfter(CountDownLatch start, long expectedVersion, long workerDelay) {
@@ -381,9 +378,10 @@ class SystemConfigTransactionPostgresIntegrationTest {
 
     private UpdateSystemConfigRequest request(long expectedVersion, boolean agentEnabled,
                                               int concurrency, long workerDelay, long scheduleDelay) {
+        int ragSources = Math.max(1, Math.min(50, (int) (workerDelay / 100)));
         return new UpdateSystemConfigRequest(
-                agentEnabled, true, concurrency, workerDelay, scheduleDelay,
-                false, "", true, "", "", 0.55, 12, expectedVersion);
+                agentEnabled, true,
+                false, "", true, "", "", 0.55, ragSources, expectedVersion);
     }
 
     private long dbVersion() {

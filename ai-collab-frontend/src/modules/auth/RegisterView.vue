@@ -6,6 +6,7 @@ import { authApi } from '../../api/auth-api'
 import { showApiError } from '../../api/api-result'
 import { useAuthStore } from '../../stores/auth-store'
 import AuthLayout from './components/AuthLayout.vue'
+import AuthNotice from './components/AuthNotice.vue'
 import './auth-card.css'
 
 const auth = useAuthStore()
@@ -86,20 +87,16 @@ async function submit(): Promise<void> {
     <el-card class="auth-card auth-form-card" shadow="always">
       <template #header>
         <div class="card-header-block">
-          <p class="eyebrow card-eyebrow">
-            <span>JOIN AI COLLAB</span>
-          </p>
           <h1 class="card-title">创建新账号</h1>
           <p class="subtitle card-subtitle">注册后即可创建并管理自己的项目团队</p>
         </div>
       </template>
 
-      <el-alert
+      <AuthNotice
         v-if="!loadingPolicy && !enabled"
+        tone="info"
         title="当前未开放公开注册"
-        type="info"
-        :closable="false"
-        show-icon
+        description="请联系管理员创建账号，或通过项目邀请加入。"
       />
 
       <el-form class="register-form" label-position="top" @submit.prevent="submit">
@@ -150,12 +147,10 @@ async function submit(): Promise<void> {
           />
         </el-form-item>
 
-        <el-alert
+        <AuthNotice
           v-if="validationMessage"
+          tone="warning"
           :title="validationMessage"
-          type="warning"
-          :closable="false"
-          show-icon
         />
 
         <el-button

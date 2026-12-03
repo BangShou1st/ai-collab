@@ -175,6 +175,8 @@ class PlanContext(_ResponseWire):
     attempt_id: uuid.UUID
     project_id: uuid.UUID
     user_id: uuid.UUID
+    #: 本次规划显式选择的模型配置；Java 按该配置签发模型租约。
+    model_config_id: uuid.UUID | None = None
     mode: PlanMode
     title: str = Field(max_length=160)
     goal: str = Field(max_length=2_000)

@@ -185,6 +185,52 @@ def test_heuristic_rerank_orders_and_marks() -> None:
     assert ranked[1].rerank == pytest.approx(0.03 * 0.35)
 
 
+def test_headerless_pitr_steps_survive_hybrid_fusion_and_rank_ahead_of_section_overlap() -> None:
+    query = (
+        "PostgreSQL PITR point-in-time recovery WAL base backup archive_command "
+        "recovery_target_time restore"
+    )
+    section_start = _cand(
+        DOC_A,
+        211,
+        heading=None,
+        content=(
+            "25.3 Continuous Archiving and Point-in-Time Recovery (PITR). PostgreSQL "
+            "maintains a write ahead log (WAL) in the pg_wal subdirectory."
+        ),
+    )
+    overlapping_start = _cand(
+        DOC_A,
+        212,
+        heading=None,
+        content=(
+            "Point-in-Time Recovery (PITR). PostgreSQL maintains a write ahead log "
+            "(WAL) in the pg_wal subdirectory."
+        ),
+    )
+    recovery_steps = _cand(
+        DOC_A,
+        215,
+        heading=None,
+        content=(
+            "For point-in-time recovery, restore a base backup and replay archived WAL. "
+            "Use archive_command to retain each segment and recovery_target_time to "
+            "stop replay at the requested time."
+        ),
+    )
+
+    fused = rrf_fuse(
+        [section_start, overlapping_start],
+        [section_start, overlapping_start, recovery_steps],
+        top_k=20,
+    )
+    ranked = heuristic_rerank(query, fused, top_n=5)
+
+    assert recovery_steps.key in {candidate.key for candidate in fused}
+    assert ranked[0].key == recovery_steps.key
+    assert ranked[0].heading is None
+
+
 def test_heuristic_rerank_blank_query_degrades() -> None:
     cands = [_cand(DOC_A, i, rrf=0.01 * i) for i in range(3)]
     ranked = heuristic_rerank("  ", cands, top_n=2)

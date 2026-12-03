@@ -90,6 +90,7 @@ class LeaseRequest(BaseModel):
     task_id: uuid.UUID | None = None
     run_id: uuid.UUID | None = None
     generation_id: uuid.UUID | None = Field(default=None, exclude_if=lambda value: value is None)
+    model_config_id: uuid.UUID | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def _require_principal_unless_system_task(self) -> LeaseRequest:
@@ -103,13 +104,17 @@ class LeaseRequest(BaseModel):
 
     def cache_key(self) -> tuple[str, ...]:
         scope = self.task_id or self.run_id
-        key = (
+        key: tuple[str, ...] = (
             self.purpose.value,
             str(self.user_id or "-"),
             str(self.project_id or "-"),
             str(scope or "-"),
         )
-        return (*key, str(self.generation_id)) if self.generation_id is not None else key
+        if self.generation_id is not None:
+            key = (*key, f"generation:{self.generation_id}")
+        if self.model_config_id is not None:
+            key = (*key, f"model:{self.model_config_id}")
+        return key
 
 
 class LeaseParams(BaseModel):

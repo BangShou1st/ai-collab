@@ -13,6 +13,7 @@ import com.shitulelv.aicollab.knowledge.application.view.KnowledgeAnswerView;
 import com.shitulelv.aicollab.knowledge.application.view.KnowledgeFeedbackView;
 import com.shitulelv.aicollab.knowledge.application.view.KnowledgeSessionDetailView;
 import com.shitulelv.aicollab.knowledge.application.view.KnowledgeSessionView;
+import jakarta.validation.Valid;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -55,9 +56,10 @@ public class KnowledgeController {
     @PostMapping
     public ResponseEntity<ApiResponse<KnowledgeSessionView>> create(
             @PathVariable UUID projectId,
+            @RequestBody(required = false) CreateKnowledgeSessionRequest request,
             @AuthenticationPrincipal Jwt jwt) {
         return ResponseEntity.status(201)
-                .body(ApiResponse.success(sessions.create(projectId, null, userId(jwt))));
+                .body(ApiResponse.success(sessions.create(projectId, request, userId(jwt))));
     }
 
     @GetMapping("/{sessionId}")
@@ -90,7 +92,7 @@ public class KnowledgeController {
     public ApiResponse<KnowledgeAnswerView> ask(
             @PathVariable UUID projectId,
             @PathVariable UUID sessionId,
-            @RequestBody KnowledgeQuestionRequest request,
+            @Valid @RequestBody KnowledgeQuestionRequest request,
             @AuthenticationPrincipal Jwt jwt) {
         return ApiResponse.success(qaRelay.ask(projectId, sessionId, request, userId(jwt)));
     }
@@ -99,7 +101,7 @@ public class KnowledgeController {
     public ResponseEntity<SseEmitter> askStream(
             @PathVariable UUID projectId,
             @PathVariable UUID sessionId,
-            @RequestBody KnowledgeQuestionRequest request,
+            @Valid @RequestBody KnowledgeQuestionRequest request,
             @AuthenticationPrincipal Jwt jwt) {
         SseEmitter emitter = new SseEmitter(300_000L);
         qaRelay.askStream(projectId, sessionId, request, userId(jwt), emitter);

@@ -2,10 +2,13 @@ package com.shitulelv.aicollab.agent.application.internal;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.shitulelv.aicollab.agent.application.AgentApprovalService;
 import com.shitulelv.aicollab.agent.application.runtime.AgentToolScheduler;
 import com.shitulelv.aicollab.agent.application.view.AgentRunView;
+import com.shitulelv.aicollab.agent.domain.model.AgentExecutionContext;
 import com.shitulelv.aicollab.agent.domain.model.AgentEventType;
+import com.shitulelv.aicollab.agent.domain.model.AgentPageContext;
 import com.shitulelv.aicollab.agent.domain.model.AgentScenario;
 import com.shitulelv.aicollab.agent.domain.tool.AgentTool;
 import com.shitulelv.aicollab.agent.domain.tool.AgentToolContext;
@@ -136,37 +139,40 @@ public class AgentToolInvocationService {
                     .orElseGet(() -> Outcome.unknown(invocationId));
         }
 
-        // 3. 工具存在性与策略校验。
-        Optional<AgentTool> found = registry.find(toolName);
-        if (found.isEmpty()) {
-            return finishUnknown(run, invocationId, toolName, "AGENT_TOOL_NOT_FOUND");
-        }
-        AgentTool tool = found.get();
+        // 3. 工具存在性与策略校验：与 context 下发共用 resolveEffectiveTools 的单一权威裁决。
         String projectRole = run.role();
         if (projectAccess != null) {
             projectRole = projectAccess.requireMember(
                     run.projectId(), run.requesterId()).name();
         }
+        AgentScenario scenario = scenarios.resolve(run);
+        AgentExecutionContext execution = new AgentExecutionContext(
+                run.id(), run.sessionId(), run.projectId(), run.requesterId(), projectRole,
+                run.scheduled(), pageContext(run),
+                com.shitulelv.aicollab.agent.domain.model.AgentRuntimeLimits.forRun(
+                        run.contextPolicyVersion(), run.depth(), run.skillCode()),
+                run.depth(), List.of());
+        Optional<AgentTool> found = registry.resolveEffectiveTool(toolName, execution, scenario);
+        if (found.isEmpty()) {
+            return finishUnknown(run, invocationId, invocationKey, toolName, "AGENT_TOOL_NOT_FOUND");
+        }
+        AgentTool tool = found.get();
         AgentToolContext toolCtx = new AgentToolContext(run.id(), run.projectId(), run.requesterId(),
                 projectRole, run.scheduled(), run.depth(), invocationId);
         try {
-            registry.checkPolicy(tool, toolCtx);
+            registry.checkEffectivePolicy(tool, execution, scenario);
         } catch (BusinessException rejection) {
-            return finishRejected(run, invocationId, toolName, rejection.getErrorCode().name());
+            return finishRejected(run, invocationId, invocationKey, toolName, rejection.getErrorCode().name());
+        } catch (IllegalArgumentException rejection) {
+            return finishRejected(run, invocationId, invocationKey, toolName, "AGENT_TOOL_FORBIDDEN");
         }
 
-        // 4. 写工具场景开关（P4 判据随迁：场景不允许写时拒绝）。
-        AgentScenario scenario = scenarios.resolve(run);
-        if (tool.writesBusinessData() && !scenario.allowWriteTools()) {
-            return finishRejected(run, invocationId, toolName, "SKILL_WRITE_FORBIDDEN");
-        }
-
-        // 5. 取消检查（取消后拒绝新工具调用，契约 §5.5）。
+        // 4. 取消检查（取消后拒绝新工具调用，契约 §5.5）。
         if (repository.isCancelRequested(run.projectId(), run.id())) {
             throw new BusinessException(ErrorCode.AGENT_RUN_CANCELED);
         }
 
-        // 6. 写工具分流：审批写只提案、绝不执行（契约 §3.6.5 / §5.4）；受控写在受理前
+        // 5. 写工具分流：审批写只提案、绝不执行（契约 §3.6.5 / §5.4）；受控写在受理前
         //    登记派发证据（结果未知时不得重发）。普通只读工具直接执行。
         if (tool instanceof ApprovalWriteAgentTool writeTool) {
             return proposeOnly(run, invocationId, invocationKey, toolName, arguments, writeTool,
@@ -176,10 +182,11 @@ public class AgentToolInvocationService {
             ledger.markDispatched(invocationId, epoch, tool.executionSafety().name());
         }
 
-        // 7. 执行（配额池 + deadline；无事务状态下进行）。
+        // 6. 执行（配额池 + deadline；无事务状态下进行）。
         transactions.executeWithoutResult(status -> emit(run, AgentEventType.TOOL_CALL_STARTED,
                 json.createObjectNode()
                         .put("invocationId", invocationId.toString())
+                        .put("toolCallId", invocationKey)
                         .put("toolName", toolName)));
         long deadlineNanos = System.nanoTime()
                 + (toolName.startsWith("mcp.") ? MCP_DEADLINE : INTERNAL_DEADLINE).toNanos();
@@ -188,29 +195,59 @@ public class AgentToolInvocationService {
             result = scheduler.submit(toolCtx, deadlineNanos, () -> tool.execute(toolCtx, arguments))
                     .get(deadlineNanos - System.nanoTime(), TimeUnit.NANOSECONDS);
         } catch (java.util.concurrent.RejectedExecutionException quota) {
-            return finishFailure(run, invocationId, toolName, "AGENT_TOOL_QUEUE_FULL");
+            return finishFailure(run, invocationId, invocationKey, toolName, arguments, "AGENT_TOOL_QUEUE_FULL");
         } catch (java.util.concurrent.TimeoutException timeout) {
-            return finishFailure(run, invocationId, toolName, "AGENT_TOOL_TIMEOUT");
+            return finishFailure(run, invocationId, invocationKey, toolName, arguments, "AGENT_TOOL_TIMEOUT");
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            return finishFailure(run, invocationId, toolName, "AGENT_TOOL_INTERRUPTED");
+            return finishFailure(run, invocationId, invocationKey, toolName, arguments, "AGENT_TOOL_INTERRUPTED");
         } catch (java.util.concurrent.ExecutionException e) {
             log.warn("Agent tool execution failed: tool={} error={}", toolName,
                     e.getCause() == null ? "?" : e.getCause().getClass().getSimpleName());
-            return finishFailure(run, invocationId, toolName, "AGENT_TOOL_EXECUTION_FAILED");
+            return finishFailure(run, invocationId, invocationKey, toolName, arguments,
+                    "AGENT_TOOL_EXECUTION_FAILED");
         }
 
         // 8. 分支收口：用户输入 / 普通读写。
         if ("request_user_input".equals(toolName)) {
+            String question = extractUserQuestions(arguments);
+            if (question.isBlank()) {
+                // 空问题无法让用户继续，不能把 Run 留在 WAITING_FOR_USER_INPUT 的死状态；
+                // 把校验结果交回模型，让它重新组织明确的问题或直接给出可执行结果。
+                return finishFailure(run, invocationId, invocationKey, toolName, arguments,
+                        "AGENT_USER_INPUT_QUESTION_EMPTY");
+            }
             return finishUserInput(run, invocationId, toolName,
-                    arguments.path("question").asText(""));
+                    question);
         }
-        return finishPlain(run, invocationId, toolName, arguments, result);
+        return finishPlain(run, invocationId, invocationKey, toolName, arguments, result);
+    }
+
+    /**
+     * 结构化澄清工具 schema 使用 {@code questions[]}，而旧调用方/响应消费使用单数
+     * {@code question}。两者都接受，并归一为可展示的文本，避免 WAITING_FOR_USER_INPUT
+     * 被空问题卡成失败。
+     */
+    static String extractUserQuestions(JsonNode arguments) {
+        if (arguments == null) return "";
+        JsonNode questions = arguments.path("questions");
+        if (questions.isArray()) {
+            List<String> values = new java.util.ArrayList<>();
+            for (JsonNode item : questions) {
+                String text = item.isTextual() ? item.asText().strip() : "";
+                if (!text.isBlank()) values.add(text);
+            }
+            if (!values.isEmpty()) return String.join("\n", values);
+        }
+        if (questions.isTextual() && !questions.asText().isBlank()) {
+            return questions.asText().strip();
+        }
+        return arguments.path("question").asText("").strip();
     }
 
     // ------------------------------------------------------------- finishing
 
-    private Outcome finishPlain(AgentRunView run, UUID invocationId, String toolName,
+    private Outcome finishPlain(AgentRunView run, UUID invocationId, String invocationKey, String toolName,
             JsonNode arguments, AgentToolResult result) {
         JsonNode sanitized = sanitizer.sanitize(json.valueToTree(result));
         boolean failed = result.status() != AgentToolResult.Status.SUCCEEDED;
@@ -219,11 +256,8 @@ public class AgentToolInvocationService {
             return Outcome.unknown(invocationId);
         }
         transactions.executeWithoutResult(status -> {
-            repository.recordToolResult(run, toolName, arguments, sanitized, failed);
-            emit(run, failed ? AgentEventType.TOOL_CALL_FAILED : AgentEventType.TOOL_CALL_COMPLETED,
-                    json.createObjectNode().put("invocationId", invocationId.toString())
-                            .put("toolName", toolName)
-                            .put("status", result.status().name()));
+            repository.recordToolResult(run, toolName,
+                    eventArguments(arguments, invocationId), sanitized, failed);
         });
         return failed
                 ? Outcome.failed(invocationId, sanitized)
@@ -250,7 +284,8 @@ public class AgentToolInvocationService {
                     .put("revision", outcome.approval().revision());
             ledger.finalize(invocationId, "PENDING", toolResult, outcome.approval().id());
             transactions.executeWithoutResult(status -> {
-                repository.recordToolResult(run, toolName, arguments, toolResult, false);
+                repository.recordToolResult(run, toolName,
+                        eventArguments(arguments, invocationId), toolResult, false);
                 // 契约 §3.6.5：run 置 WAITING_FOR_APPROVAL（Python interrupt 挂起，审批后 resume）。
                 internal.markWaitingForApproval(run.projectId(), run.id());
             });
@@ -265,7 +300,9 @@ public class AgentToolInvocationService {
             ledger.finalize(invocationId, "REJECTED", error, null);
             transactions.executeWithoutResult(status ->
                     emit(run, AgentEventType.TOOL_CALL_FAILED, json.createObjectNode()
-                            .put("invocationId", invocationId.toString()).put("toolName", toolName)
+                            .put("invocationId", invocationId.toString())
+                            .put("callId", invocationKey).put("toolCallId", invocationKey)
+                            .put("toolName", toolName)
                             .put("errorCode", failure.getErrorCode().name())));
             return Outcome.rejected(invocationId, error);
         }
@@ -287,17 +324,12 @@ public class AgentToolInvocationService {
         return Outcome.pendingUserInput(invocationId, question);
     }
 
-    private Outcome finishFailure(AgentRunView run, UUID invocationId, String toolName,
-            String errorCode) {
+    private Outcome finishFailure(AgentRunView run, UUID invocationId, String invocationKey,
+            String toolName, JsonNode arguments, String errorCode) {
         JsonNode error = json.createObjectNode().put("code", errorCode).put("message", errorCode);
         String ledgerStatus = ledger.finalize(invocationId, "FAILED", error, null);
         transactions.executeWithoutResult(status -> {
-            emit(run, AgentEventType.TOOL_CALL_FAILED, json.createObjectNode()
-                    .put("invocationId", invocationId.toString()).put("toolName", toolName)
-                    .put("errorCode", errorCode));
-            repository.recordToolResult(run, toolName,
-                    json.createObjectNode().put("invocationId", invocationId.toString()),
-                    error, true);
+            repository.recordToolResult(run, toolName, eventArguments(arguments, invocationId), error, true);
         });
         if ("UNKNOWN".equals(ledgerStatus)) {
             return Outcome.unknown(invocationId);
@@ -305,22 +337,40 @@ public class AgentToolInvocationService {
         return Outcome.failed(invocationId, error);
     }
 
-    private Outcome finishRejected(AgentRunView run, UUID invocationId, String toolName,
+    private Outcome finishRejected(AgentRunView run, UUID invocationId, String invocationKey, String toolName,
             String errorCode) {
         JsonNode error = json.createObjectNode().put("code", errorCode).put("message", errorCode);
         ledger.finalize(invocationId, "REJECTED", error, null);
         transactions.executeWithoutResult(status ->
                 emit(run, AgentEventType.TOOL_CALL_FAILED, json.createObjectNode()
-                        .put("invocationId", invocationId.toString()).put("toolName", toolName)
+                        .put("invocationId", invocationId.toString())
+                        .put("callId", invocationKey).put("toolCallId", invocationKey)
+                        .put("toolName", toolName)
                         .put("errorCode", errorCode)));
         return Outcome.rejected(invocationId, error);
     }
 
-    private Outcome finishUnknown(AgentRunView run, UUID invocationId, String toolName,
+    private Outcome finishUnknown(AgentRunView run, UUID invocationId, String invocationKey, String toolName,
             String errorCode) {
         JsonNode error = json.createObjectNode().put("code", errorCode).put("message", errorCode);
         ledger.finalize(invocationId, "UNKNOWN", error, null);
+        transactions.executeWithoutResult(status ->
+                emit(run, AgentEventType.TOOL_CALL_FAILED, json.createObjectNode()
+                        .put("invocationId", invocationId.toString())
+                        .put("callId", invocationKey).put("toolCallId", invocationKey)
+                        .put("toolName", toolName)
+                        .put("errorCode", errorCode).put("status", "UNKNOWN")));
         return Outcome.unknown(invocationId);
+    }
+
+    /** Attach the internal ledger identity without changing the original tool arguments. */
+    private ObjectNode eventArguments(JsonNode arguments, UUID invocationId) {
+        ObjectNode payload = arguments != null && arguments.isObject()
+                ? ((ObjectNode) arguments).deepCopy()
+                : json.createObjectNode();
+        if (arguments != null && !arguments.isObject()) payload.set("arguments", arguments.deepCopy());
+        payload.put("invocationId", invocationId.toString());
+        return payload;
     }
 
     // ---------------------------------------------------------------- helpers
@@ -375,6 +425,17 @@ public class AgentToolInvocationService {
         return UUID.nameUUIDFromBytes(
                 ("agent-invocation:" + runId + ":" + invocationKey)
                         .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    }
+
+    private AgentPageContext pageContext(AgentRunView run) {
+        if (run.pageContextJson() == null || run.pageContextJson().isBlank()) {
+            return AgentPageContext.empty();
+        }
+        try {
+            return json.readValue(run.pageContextJson(), AgentPageContext.class);
+        } catch (com.fasterxml.jackson.core.JsonProcessingException ignored) {
+            return AgentPageContext.empty();
+        }
     }
 
     /** 工具调用受理结果（契约 §3.6 响应形状的 Java 侧模型）。 */

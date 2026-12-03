@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { showApiError } from '../../api/api-result'
+import EmptyState from '../../shared/EmptyState.vue'
 import PageHeader from '../../shared/PageHeader.vue'
 import { projectApi } from '../project/project-api'
 import type { Project } from '../project/types'
@@ -70,23 +71,22 @@ function taskShare(member: MemberLoad, value: number): string {
 <template>
   <main class="workspace-page">
     <PageHeader
-      eyebrow="项目执行"
       title="成员负载"
       description="基于任务分配与估算工时的当前工作量"
-      :context="project?.name"
     >
       <template #actions>
         <el-button :loading="loading" @click="load">刷新</el-button>
       </template>
     </PageHeader>
     <section v-loading="loading" class="load-container">
-      <el-alert
+      <div
         v-if="!loading && !loadError && unassignedUncompleted > 0"
-        type="info"
-        :closable="false"
-        class="unassigned-note"
-        :title="`另有 ${unassignedUncompleted} 个未完成任务尚未分配负责人，不计入下列任何成员`"
-      />
+        class="inline-notice unassigned-note"
+        role="note"
+      >
+        <span class="status-dot run" />
+        <span>另有 {{ unassignedUncompleted }} 个未完成任务尚未分配负责人，不计入下列任何成员。</span>
+      </div>
       <el-result
         v-if="!loading && loadError && members.length === 0"
         icon="error"
@@ -97,10 +97,11 @@ function taskShare(member: MemberLoad, value: number): string {
           <el-button type="primary" @click="load">重试</el-button>
         </template>
       </el-result>
-      <el-empty
+      <EmptyState
         v-else-if="!loading && members.length === 0"
-        description="项目还没有成员，或成员数据暂时不可见"
-        :image-size="64"
+        compact
+        title="暂无成员负载"
+        description="项目还没有成员，或成员数据暂时不可见。"
       />
       <div v-else class="load-grid">
         <el-card v-for="member in members" :key="member.userId" class="member-card">
@@ -172,7 +173,7 @@ function taskShare(member: MemberLoad, value: number): string {
 
 <style scoped>
 .load-container {
-  padding: 0 24px;
+  padding: 0;
 }
 
 .load-grid {

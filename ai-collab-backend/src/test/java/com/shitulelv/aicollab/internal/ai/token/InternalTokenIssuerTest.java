@@ -123,6 +123,28 @@ class InternalTokenIssuerTest {
     }
 
     @Test
+    void knowledgeQaTokenGrantsQueryPlanLeasePurpose() throws Exception {
+        KeyPair keyPair = newKeyPair();
+        InternalTokenIssuer issuer = new InternalTokenIssuer(keyPair.getPrivate(), "k1", 300,
+                Clock.fixed(Instant.ofEpochSecond(1_800_000_000L), ZoneOffset.UTC));
+        java.util.UUID user = java.util.UUID.fromString("11111111-1111-1111-1111-111111111111");
+        java.util.UUID project = java.util.UUID.fromString("22222222-2222-2222-2222-222222222222");
+
+        JsonNode claims = payload(issuer.issueKnowledgeQaToken(user, project));
+
+        // QA 管线先做查询规划再检索；缺少 QUERY_PLAN 会让规划步骤被 403 拒绝并拖到 deadline。
+        assertThat(claims.path("purp").toString())
+                .contains("KNOWLEDGE_CHAT")
+                .contains("QUERY_PLAN")
+                .contains("EMBEDDING")
+                .contains("RERANK");
+        assertThat(claims.path("scope").asText())
+                .isEqualTo("knowledge:qa credentials:lease usage:report");
+        assertThat(claims.path("uid").asText()).isEqualTo(user.toString());
+        assertThat(claims.path("pid").asText()).isEqualTo(project.toString());
+    }
+
+    @Test
     void taskTokenCarriesTaskScopeIdentityEpochAndPurposes() throws Exception {
         KeyPair keyPair = newKeyPair();
         long now = 1_800_000_000L;

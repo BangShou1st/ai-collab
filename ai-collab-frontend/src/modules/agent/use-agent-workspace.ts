@@ -1,4 +1,4 @@
-import { computed, onUnmounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { showApiError } from '../../api/api-result'
@@ -11,13 +11,16 @@ import type { ProjectMember } from '../project/types'
 import { streamAgentEvents } from './agent-event-stream'
 import { applyAgentEvent, emptyAgentTimeline, reconcileAgentRun, reconcileRunProgress, type AgentTimelineState } from './agent-run-store'
 import { agentRunPresentation } from './agent-run-state'
-import { reduceAgentActivities, currentModelFromEvents } from './agent-activity'
+import { reduceAgentActivities, currentModelFromEvents, toolCallCountOf } from './agent-activity'
 import { buildConversationBlocks, type ConversationBlock } from './conversation-blocks'
 import { RUN_STATUS_LABEL } from './agent-labels'
 import { useAuthStore } from '../../stores/auth-store'
 import { AgentSseDiagnosticTracker, describeAgentSseDisconnect, emitAgentSseDiagnostic, type AgentSseDiagnosticSnapshot } from './agent-sse-diagnostics'
 import { shouldPollApprovalInbox, useApprovalInbox } from './use-approval-inbox'
+import { userAiApi } from '../ai/user-ai-api'
+import { readModelSelection } from '../ai/model-selection-storage'
 import type { AgentApproval, AgentContentFrame, AgentMessage, AgentPageContext, AgentPlanView, AgentRun, AgentRunDetail, AgentRunEvent, AgentSession, AgentSessionSummary, AgentSkill } from './types'
+import type { ProjectDocument } from '../document/types'
 
 /** 正文预览展示上限：到限仅停止追加展示，不影响后台生成与持久化。 */
 const CONTENT_PREVIEW_MAX_CHARS = 8000
@@ -27,6 +30,38 @@ const SETTLED_RUN_STATUSES = new Set([
   'SUCCEEDED', 'FAILED', 'FAILED_RETRYABLE', 'CANCELED', 'BUDGET_EXCEEDED',
   'WAITING_FOR_APPROVAL', 'WAITING_FOR_USER_INPUT', 'PAUSED',
 ])
+const MODEL_LOCKED_RUN_STATUSES = new Set([
+  'QUEUED', 'RUNNING', 'WAITING_FOR_APPROVAL', 'WAITING_FOR_USER_INPUT', 'PAUSED',
+])
+
+export function isAgentModelSelectionLocked(status: string | null | undefined): boolean {
+  return MODEL_LOCKED_RUN_STATUSES.has(status ?? '')
+}
+
+const DRAFT_SESSION_KEY = '__draft__'
+
+interface AgentSessionUiState {
+  question: string
+  focusedDocuments: Array<{ id: string; filename: string }>
+  selectedSkillCode: string | null
+  modelConfigId: string | null
+}
+
+function normalizeRunEventsById(raw: unknown, fallbackRunId: string | null): Record<string, AgentRunEvent[]> {
+  if (Array.isArray(raw)) return fallbackRunId ? { [fallbackRunId]: raw as AgentRunEvent[] } : {}
+  if (!raw || typeof raw !== 'object') return {}
+  const grouped: Record<string, AgentRunEvent[]> = {}
+  for (const [runId, events] of Object.entries(raw)) {
+    if (Array.isArray(events)) grouped[runId] = events as AgentRunEvent[]
+  }
+  return grouped
+}
+
+function mergeRunEvents(history: AgentRunEvent[], live: AgentRunEvent[]): AgentRunEvent[] {
+  const bySequence = new Map<number, AgentRunEvent>()
+  for (const event of [...history, ...live]) bySequence.set(event.sequence, event)
+  return [...bySequence.values()].sort((left, right) => left.sequence - right.sequence)
+}
 
 export interface ContentPreviewState {
   runId: string
@@ -36,6 +71,8 @@ export interface ContentPreviewState {
   truncated: boolean
   /** 该请求的 MODEL_COMPLETED 已到达（纯文本轮等待最终消息落库后收口） */
   finalized: boolean
+  /** 只有最终文本轮完成后，持久助手消息才能替换预览。 */
+  finalAnswerReady: boolean
 }
 
 /**
@@ -50,25 +87,38 @@ export function useAgentWorkspace() {
   const projectId = computed(() => String(route.params.projectId ?? ''))
   const currentUserId = computed(() => String(auth.currentUser?.id ?? ''))
   const mobileView = ref<'sessions' | 'chat' | 'inspector'>('chat')
-  const inspectorOverlaysConversation = typeof window !== 'undefined'
-    && window.matchMedia?.('(min-width: 761px) and (max-width: 1280px)').matches
-  const showInspector = ref(!inspectorOverlaysConversation)
+  const showInspector = ref(false)
   const pendingApprovals = computed(() => approvals.value.filter((x) => x.status === 'PENDING'))
   const resolvedApprovals = computed(() => approvals.value.filter((x) => x.status !== 'PENDING'))
   const sessions = ref<AgentSession[]>([])
   const summaries = ref<AgentSessionSummary[]>([])
   const sessionId = ref('')
+  const draftMode = ref(false)
   const messages = ref<AgentMessage[]>([])
   const approvals = ref<AgentApproval[]>([])
   const runDetail = ref<AgentRunDetail | null>(null)
+  const historicalRunEvents = ref<Record<string, AgentRunEvent[]>>({})
   const activities = computed(() => reduceAgentActivities(timeline.value.events))
   // 当前实际使用的模型：模型轮次事件优先（换模型后下一轮即更新），回退到运行详情快照
   const activeModel = computed(() => currentModelFromEvents(timeline.value.events)
     ?? (runDetail.value?.modelConfiguration
       ? { provider: runDetail.value.modelConfiguration.provider, model: runDetail.value.modelConfiguration.model, live: false }
       : null))
+  const activeRunIsInFlight = computed(() => Boolean(activeRun.value
+    && !['SUCCEEDED', 'FAILED', 'FAILED_RETRYABLE', 'CANCELED', 'BUDGET_EXCEEDED'].includes(activeRun.value.status)))
+  const activitiesByRunId = computed<Record<string, ReturnType<typeof reduceAgentActivities>>>(() => {
+    const events = { ...historicalRunEvents.value }
+    const liveRunId = timeline.value.run?.id
+    if (liveRunId) events[liveRunId] = mergeRunEvents(events[liveRunId] ?? [], timeline.value.events)
+    return Object.fromEntries(Object.entries(events).map(([runId, runEvents]) => [
+      runId,
+      // Clarification prompts are rendered as conversation messages, not technical trace rows.
+      reduceAgentActivities(runEvents).filter(activity => activity.kind !== 'waiting'),
+    ]))
+  })
   const conversationBlocks = computed<ConversationBlock[]>(() =>
-    buildConversationBlocks(messages.value, activeRun.value?.id ?? null, activities.value),
+    buildConversationBlocks(messages.value, activitiesByRunId.value,
+      activeRun.value?.id ?? null, activeRunIsInFlight.value),
   )
   const summaryOf = (id: string) => {
     const summary = summaries.value.find((s) => s.id === id)
@@ -107,7 +157,7 @@ export function useAgentWorkspace() {
     }
     return null
   }
-  const statusDot = (status: string | null | undefined) => {
+  const statusDot = (status: string | null | undefined): 'run' | 'wait' | 'fail' | 'done' | 'idle' => {
     if (status === 'RUNNING' || status === 'QUEUED') return 'run'
     if (status === 'PAUSED' || status === 'WAITING_FOR_APPROVAL' || status === 'WAITING_FOR_USER_INPUT') return 'wait'
     if (status === 'FAILED' || status === 'FAILED_RETRYABLE' || status === 'BUDGET_EXCEEDED') return 'fail'
@@ -127,11 +177,130 @@ export function useAgentWorkspace() {
   const members = ref<ProjectMember[]>([])
   const skills = ref<AgentSkill[]>([])
   const selectedSkillCode = ref<string | null>(null)
+  const documents = ref<ProjectDocument[]>([])
+  const focusedDocuments = ref<Array<{ id: string; filename: string }>>([])
+  const focusedDocumentIds = computed(() => focusedDocuments.value.map(document => document.id))
   const question = ref('')
+  const modelConfigId = ref<string | null>(readModelSelection())
+  const sessionUiStates = new Map<string, AgentSessionUiState>()
+  const sessionKey = computed(() => sessionId.value || DRAFT_SESSION_KEY)
+  let restoringSessionUiState = false
+  const snapshotSessionUiState = (): AgentSessionUiState => ({
+    question: question.value,
+    focusedDocuments: focusedDocuments.value.map(document => ({ ...document })),
+    selectedSkillCode: selectedSkillCode.value,
+    modelConfigId: modelConfigId.value,
+  })
+  sessionUiStates.set(DRAFT_SESSION_KEY, snapshotSessionUiState())
+  function saveSessionUiState(key = sessionKey.value): void {
+    if (!restoringSessionUiState) sessionUiStates.set(key, snapshotSessionUiState())
+  }
+  function restoreSessionUiState(key: string): void {
+    const saved = sessionUiStates.get(key) ?? {
+      question: '',
+      focusedDocuments: [],
+      selectedSkillCode: null,
+      modelConfigId: key === DRAFT_SESSION_KEY ? readModelSelection() : null,
+    }
+    sessionUiStates.set(key, {
+      ...saved,
+      focusedDocuments: saved.focusedDocuments.map(document => ({ ...document })),
+    })
+    restoringSessionUiState = true
+    question.value = saved.question
+    focusedDocuments.value = saved.focusedDocuments.map(document => ({ ...document }))
+    selectedSkillCode.value = saved.selectedSkillCode
+    modelConfigId.value = saved.modelConfigId
+    restoringSessionUiState = false
+  }
+  watch([question, focusedDocuments, selectedSkillCode, modelConfigId], () => saveSessionUiState(), {
+    deep: true,
+    flush: 'sync',
+  })
+  watch(sessionId, (id, previousId) => {
+    saveSessionUiState(previousId || DRAFT_SESSION_KEY)
+    restoreSessionUiState(id || DRAFT_SESSION_KEY)
+  }, { flush: 'sync' })
+  const modelContextWindows = ref<Record<string, number | null>>({})
   const busy = ref(false)
-  const sending = ref(false)
+  const restoringSession = ref(false)
+  const sendingSessionKeys = ref(new Set<string>())
+  const sending = computed(() => sendingSessionKeys.value.has(sessionKey.value))
+  function setSessionSending(key: string, isSending: boolean): void {
+    const next = new Set(sendingSessionKeys.value)
+    if (isSending) next.add(key)
+    else next.delete(key)
+    sendingSessionKeys.value = next
+  }
+  function consumeSessionSubmission(
+    key: string,
+    content: string,
+    skillCode: string | null,
+    submittedDocuments: Array<{ id: string; filename: string }>,
+  ): void {
+    const current = sessionUiStates.get(key) ?? {
+      question: '', focusedDocuments: [], selectedSkillCode: null, modelConfigId: null,
+    }
+    const sameDocuments = current.focusedDocuments.length === submittedDocuments.length
+      && current.focusedDocuments.every((document, index) =>
+        document.id === submittedDocuments[index]?.id && document.filename === submittedDocuments[index]?.filename)
+    const next: AgentSessionUiState = {
+      ...current,
+      question: current.question.trim() === content ? '' : current.question,
+      selectedSkillCode: current.selectedSkillCode === skillCode ? null : current.selectedSkillCode,
+      focusedDocuments: sameDocuments ? [] : current.focusedDocuments.map(document => ({ ...document })),
+    }
+    sessionUiStates.set(key, next)
+    if (sessionKey.value !== key) return
+    question.value = next.question
+    selectedSkillCode.value = next.selectedSkillCode
+    focusedDocuments.value = next.focusedDocuments.map(document => ({ ...document }))
+  }
   const timeline = ref<AgentTimelineState>(emptyAgentTimeline())
   const activeRun = computed(() => timeline.value.run)
+  const activeModelConfigId = computed(() =>
+    runDetail.value?.modelConfigId
+    ?? runDetail.value?.modelConfiguration?.configurationId
+    ?? null,
+  )
+  const autoCompressHint = computed(() => {
+    const targetId = modelConfigId.value
+    if (!targetId) return false
+    const targetWindow = modelContextWindows.value[targetId]
+    const used = activeRun.value?.contextTokensUsed ?? runDetail.value?.run.contextTokensUsed ?? null
+    if (!targetWindow || targetWindow <= 0 || !used || used <= 0) return false
+    const currentId = activeModelConfigId.value
+    if (currentId && currentId === targetId) return false
+    const currentWindow = activeRun.value?.contextWindowTokens ?? runDetail.value?.run.contextWindowTokens ?? null
+    if (currentWindow && targetWindow >= currentWindow) return false
+    return used / targetWindow > 0.8
+  })
+  const modelSelectionLocked = computed(() =>
+    sending.value || isAgentModelSelectionLocked(activeRun.value?.status),
+  )
+  const modelSelectionDisabledReason = computed(() =>
+    modelSelectionLocked.value ? '当前运行进行中，结束后可切换模型' : '',
+  )
+  async function loadModelContextWindows(): Promise<void> {
+    try {
+      const [connections, shared] = await Promise.all([
+        userAiApi.connections(),
+        userAiApi.sharedProviders(),
+      ])
+      const windows: Record<string, number | null> = {}
+      for (const connection of connections.data) {
+        for (const model of connection.models) {
+          windows[model.modelConfigId] = model.contextWindowTokens
+        }
+      }
+      for (const model of shared.data) {
+        windows[model.id] = model.contextWindowTokens ?? null
+      }
+      modelContextWindows.value = windows
+    } catch {
+      // 上下文窗口只用于切换模型前的软提示，读取失败不阻断对话。
+    }
+  }
   function mergeApprovalInbox(items: AgentApproval[]) {
     const merged = new Map(approvals.value.map(item => [item.id, item]))
     for (const item of items) merged.set(item.id, item)
@@ -149,14 +318,37 @@ export function useAgentWorkspace() {
   // 当前请求的临时正文预览：由 MODEL_STARTED(modelCallId) 开启，按累计快照帧幂等替换，
   // 由请求结束事件或最终消息落库收口；不参与时间线/持久事件，切会话/切运行即丢弃
   const contentPreview = ref<ContentPreviewState | null>(null)
+  function hasPersistedAssistant(runId: string, list: AgentMessage[] = messages.value): boolean {
+    return list.some(message => message.role === 'ASSISTANT' && (message.runId ?? null) === runId)
+  }
+  /**
+   * 持久 ASSISTANT 消息已经进入当前消息列表时，原子释放预览。
+   * 返回是否完成释放；未找到持久回答时保留预览，避免「先消失、再闪回」。
+   */
+  function releasePreviewWhenPersisted(runId: string, list: AgentMessage[] = messages.value): boolean {
+    const preview = contentPreview.value
+    if (!preview || preview.runId !== runId || !hasPersistedAssistant(runId, list)) return false
+    contentPreview.value = null
+    return true
+  }
   function applyPreviewEvent(event: AgentRunEvent) {
     const payload = (event.payload ?? {}) as Record<string, unknown>
     if (event.type === 'MODEL_STARTED') {
       const modelCallId = typeof payload.modelCallId === 'string' ? payload.modelCallId : null
-      if (modelCallId && timeline.value.run) {
+      const run = timeline.value.run
+      if (modelCallId && run) {
+        const previous = contentPreview.value
+        const sameRun = previous?.runId === run.id
         contentPreview.value = {
-          runId: timeline.value.run.id, modelCallId,
-          text: '', revision: 0, truncated: false, finalized: false,
+          runId: run.id,
+          modelCallId,
+          // 一个 run 可能跨多轮模型调用执行工具。沿用上一轮可见正文，
+          // 新一轮首个非空快照到来前不卸载预览卡片。
+          text: sameRun ? previous.text : '',
+          revision: 0,
+          truncated: sameRun ? previous.truncated : false,
+          finalized: false,
+          finalAnswerReady: false,
         }
       }
       return
@@ -165,25 +357,33 @@ export function useAgentWorkspace() {
     if (!preview) return
     if (event.type === 'MODEL_COMPLETED') {
       const modelCallId = typeof payload.modelCallId === 'string' ? payload.modelCallId : ''
-      if (modelCallId === preview.modelCallId && payload.toolCallCount === 0) {
-        // 纯文本轮：预览定格，最终 ASSISTANT 消息落库后由消息核对收口——回答只出现一次
-        preview.finalized = true
-      } else {
-        // 带工具的轮次正文提交后成为既有过渡说明，预览立即让位
-        contentPreview.value = null
-      }
+      if (modelCallId !== preview.modelCallId) return
+      // 工具轮和最终文本轮都保留预览；工具轮会由后续 MODEL_STARTED 接续，
+      // 纯文本最终轮则等待持久 ASSISTANT 消息落库后一次性替换。
+      preview.finalized = true
+      preview.finalAnswerReady = toolCallCountOf(payload) === 0
       return
     }
     if (event.type === 'RUN_SUCCEEDED') {
-      if (preview.text) preview.finalized = true
+      if (preview.text) {
+        preview.finalized = true
+        preview.finalAnswerReady = true
+        // 消息可能已先于事件落库：只有确认持久回答存在时才允许释放。
+        releasePreviewWhenPersisted(preview.runId)
+      }
       else contentPreview.value = null
       return
     }
-    if (event.type === 'RUN_FAILED' || event.type === 'RUN_PAUSED' || event.type === 'RUN_CANCELED'
-      || event.type === 'RUN_BUDGET_EXCEEDED' || event.type === 'WAITING_FOR_USER_INPUT'
+    if (event.type === 'RUN_FAILED' || event.type === 'RUN_CANCELED'
+      || event.type === 'RUN_BUDGET_EXCEEDED') {
+      // 终态失败只在没有最终持久回答时清预览；已有持久回答则让消息卡接管。
+      if (!releasePreviewWhenPersisted(preview.runId)) contentPreview.value = null
+      return
+    }
+    if (event.type === 'RUN_PAUSED' || event.type === 'WAITING_FOR_USER_INPUT'
       || event.type === 'RUN_RESUMED' || event.type === 'RUN_RETRY_SCHEDULED') {
-      // 失败/暂停/恢复/等待输入不保留未提交正文，避免旧文本混入新请求或冒充成功答案
-      contentPreview.value = null
+      // 暂停/恢复/等待输入不保留未提交正文，避免旧文本混入新请求或冒充成功答案
+      if (!releasePreviewWhenPersisted(preview.runId)) contentPreview.value = null
     }
   }
   function applyContentFrame(frame: AgentContentFrame, isCurrent: () => boolean) {
@@ -194,6 +394,11 @@ export function useAgentWorkspace() {
     // 只接受同一请求的 final 快照，不再接收迟到的新增正文
     if (preview.finalized && !frame.final) return
     if (frame.revision <= preview.revision) return
+    // 新模型轮的空初始快照不能抹掉上一轮仍供用户阅读的正文。
+    if (!frame.text && preview.text) {
+      preview.revision = frame.revision
+      return
+    }
     if (frame.text.length >= CONTENT_PREVIEW_MAX_CHARS) {
       preview.text = frame.text.slice(0, CONTENT_PREVIEW_MAX_CHARS)
       preview.truncated = true
@@ -204,14 +409,15 @@ export function useAgentWorkspace() {
     preview.revision = frame.revision
     if (frame.final) preview.finalized = true
   }
-  // 最终回答落库后立即收口预览：消息列表出现本运行的 ASSISTANT 消息即丢弃预览
+  // 最终回答落库后立即收口预览：消息列表出现本运行的 ASSISTANT 消息即在同一同步周期释放。
+  // flush:'sync' 保证 loadMessages 赋值消息的同一微任务内完成交接，预览不会先消失再闪回。
   watch(messages, (list) => {
     const preview = contentPreview.value
     if (!preview) return
-    if (list.some(m => m.role === 'ASSISTANT' && (m.runId ?? null) === preview.runId)) {
+    if (hasPersistedAssistant(preview.runId, list)) {
       contentPreview.value = null
     }
-  })
+  }, { flush: 'sync' })
   const activeRunState = computed(() => activeRun.value ? agentRunPresentation(activeRun.value) : null)
   const runTone = computed(() => {
     const severity = activeRunState.value?.severity
@@ -224,6 +430,8 @@ export function useAgentWorkspace() {
   const selectedDocumentName = ref<string | null>(null)
   const selectedPlanTitle = ref<string | null>(null)
   let timer: number | undefined
+  let summariesPollTimer: number | undefined
+  let summariesRefreshSeq = 0
   let streamController: AbortController | undefined
   // 组件卸载后到达的响应不得再触碰任何页面状态或重启事件订阅
   let disposed = false
@@ -241,8 +449,44 @@ export function useAgentWorkspace() {
   function fail(reason: unknown, action: string): void {
     showApiError(reason, action)
   }
+  async function refreshSessionSummaries() {
+    const requestedProjectId = projectId.value
+    const request = ++summariesRefreshSeq
+    if (!requestedProjectId || disposed) return
+    try {
+      const latest = (await agentApi.sessionSummaries(requestedProjectId)).data
+      if (disposed || request !== summariesRefreshSeq || projectId.value !== requestedProjectId) return
+      summaries.value = latest
+    } catch {
+      // 会话摘要只作列表状态投影；失败时保留最后一次权威快照，后续轮询或重新聚焦再更新。
+    }
+  }
+  function syncSummaryPolling() {
+    if (summariesPollTimer !== undefined) window.clearInterval(summariesPollTimer)
+    summariesPollTimer = undefined
+    const hasUnsettledSession = summaries.value.some(summary =>
+      summary.latestRunStatus === 'QUEUED' || summary.latestRunStatus === 'RUNNING')
+    if (!hasUnsettledSession || disposed) return
+    summariesPollTimer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void refreshSessionSummaries()
+    }, 4000)
+  }
+  function refreshSummariesWhenVisible() {
+    if (document.visibilityState === 'visible') void refreshSessionSummaries()
+  }
+  watch(summaries, syncSummaryPolling, { deep: true })
+  onMounted(() => {
+    document.addEventListener('visibilitychange', refreshSummariesWhenVisible)
+    window.addEventListener('focus', refreshSummariesWhenVisible)
+    void loadModelContextWindows()
+  })
   async function load() {
     if (!projectId.value) return
+    const contextKeys = routeContextKeys()
+    if (!sessionId.value && contextKeys.length > 0) {
+      draftMode.value = true
+      consumedContextKeys.value = new Set(contextKeys)
+    }
     busy.value = true
     try {
       const [s, sum, skillList, m] = await Promise.all([
@@ -250,6 +494,10 @@ export function useAgentWorkspace() {
         agentApi.skills(projectId.value), projectApi.listMembers(projectId.value),
       ])
       sessions.value = s.data; summaries.value = sum.data; skills.value = skillList.data; members.value = m.data
+      void documentApi.list(projectId.value)
+        .then(result => { documents.value = result.data.filter(document => document.status === 'READY') })
+        .catch(() => { documents.value = [] })
+      if (draftMode.value) return
       if (sessionId.value && !sessions.value.some((x) => x.id === sessionId.value)) {
         sessionId.value = sessions.value[0]?.id ?? ''
       } else if (!sessionId.value && sessions.value[0]) {
@@ -270,6 +518,11 @@ export function useAgentWorkspace() {
     if (disposed || projectId.value !== requestedProjectId
       || sessionId.value !== requestedSessionId || restoreSeq !== requestedToken) return
     messages.value = loaded
+    // 成功态：消息已在本同步周期写入，若包含该运行的持久 ASSISTANT 回答则立即交接预览。
+    const preview = contentPreview.value
+    if (preview && hasPersistedAssistant(preview.runId, loaded)) {
+      contentPreview.value = null
+    }
   }
   function toPlanView(plan: unknown): AgentPlanView | null {
     if (!plan || typeof plan !== 'object') return null
@@ -288,45 +541,60 @@ export function useAgentWorkspace() {
     }
   }
   let restoreSeq = 0
+  let suppressNextSessionWatch = false
   async function restoreSession(id: string) {
     const token = ++restoreSeq
     const pid = projectId.value
     const fresh = () => token === restoreSeq && projectId.value === pid && sessionId.value === id
-    streamController?.abort()
-    resetSseDiagnostics()
-    runDetail.value = null
-    approvals.value = []
-    timeline.value = emptyAgentTimeline()
-    contentPreview.value = null
-    const [msgs, latest] = await Promise.all([
-      agentApi.messages(pid, id),
-      agentApi.latestRun(pid, id),
-    ])
-    if (!fresh()) return
-    messages.value = msgs.data
-    runDetail.value = latest.data
-    const run = latest.data?.run
-    if (!run) return
-    if (latest.data?.pauseRequestedAt) run.pauseRequestedAt = latest.data.pauseRequestedAt
-    timeline.value = emptyAgentTimeline(run)
-    timeline.value.plan = toPlanView(latest.data?.plan)
+    restoringSession.value = true
     try {
-      const history = (await agentApi.runEvents(pid, run.id, 0)).data
+      streamController?.abort()
+      resetSseDiagnostics()
+      runDetail.value = null
+      approvals.value = []
+      timeline.value = emptyAgentTimeline()
+      historicalRunEvents.value = {}
+      contentPreview.value = null
+      const [msgs, latest] = await Promise.all([
+        agentApi.messages(pid, id),
+        agentApi.latestRun(pid, id),
+      ])
       if (!fresh()) return
-      for (const e of history) applyAgentEvent(timeline.value, e)
-      const planEvent = [...history].reverse().find((e) => e.type === 'PLAN_CREATED' || e.type === 'PLAN_UPDATED')
+      messages.value = msgs.data
+      runDetail.value = latest.data
+      try {
+        const history = (await agentApi.runEvents(pid, id)).data
+        if (!fresh()) return
+        historicalRunEvents.value = normalizeRunEventsById(history, latest.data?.run?.id ?? null)
+      } catch (reason) {
+        if (fresh()) fail(reason, 'Agent 历史恢复')
+      }
+      const lockedModelId = latest.data?.modelConfigId
+        ?? latest.data?.modelConfiguration?.configurationId
+        ?? null
+      if (lockedModelId) modelConfigId.value = lockedModelId
+      const run = latest.data?.run
+      if (!run) return
+      if (latest.data?.pauseRequestedAt) run.pauseRequestedAt = latest.data.pauseRequestedAt
+      timeline.value = emptyAgentTimeline(run)
+      timeline.value.plan = toPlanView(latest.data?.plan)
+      const history = historicalRunEvents.value[run.id] ?? []
+      for (const event of history) applyAgentEvent(timeline.value, event)
+      const planEvent = [...history].reverse().find((event) => event.type === 'PLAN_CREATED' || event.type === 'PLAN_UPDATED')
       const planFromEvents = toPlanView((planEvent?.payload as Record<string, unknown> | undefined)?.plan)
       if (planFromEvents) timeline.value.plan = planFromEvents
-    } catch (reason) { if (fresh()) fail(reason, 'Agent 历史恢复') }
-    if (!fresh()) return
-    timeline.value.lastSequence = Math.max(latest.data?.lastEventSequence ?? 0, timeline.value.lastSequence)
-    if (['SUCCEEDED', 'FAILED', 'FAILED_RETRYABLE', 'CANCELED', 'BUDGET_EXCEEDED'].includes(run.status))
-      reconcileAgentRun(timeline.value, run)
-    if (!fresh()) return
-    await refreshApprovals({ projectId: pid, sessionId: id, runId: run.id, token })
-    if (!fresh()) return
-    if (run.status === 'RUNNING' || run.status === 'QUEUED') {
-      resumeEventStream()
+      if (!fresh()) return
+      timeline.value.lastSequence = Math.max(latest.data?.lastEventSequence ?? 0, timeline.value.lastSequence)
+      if (['SUCCEEDED', 'FAILED', 'FAILED_RETRYABLE', 'CANCELED', 'BUDGET_EXCEEDED'].includes(run.status))
+        reconcileAgentRun(timeline.value, run)
+      if (!fresh()) return
+      await refreshApprovals({ projectId: pid, sessionId: id, runId: run.id, token })
+      if (!fresh()) return
+      if (run.status === 'RUNNING' || run.status === 'QUEUED') {
+        resumeEventStream()
+      }
+    } finally {
+      if (token === restoreSeq) restoringSession.value = false
     }
   }
   function resumeEventStream() {
@@ -336,10 +604,21 @@ export function useAgentWorkspace() {
     void consumeEventStream(activeRun.value.id, streamController, 250)
   }
   async function newSession() {
-    try {
-      const created = (await agentApi.createSession(projectId.value, `项目协作 ${new Date().toLocaleDateString('zh-CN')}`)).data
-      sessions.value.unshift(created); sessionId.value = created.id
-    } catch (reason) { fail(reason, 'Agent 会话创建') }
+    ++restoreSeq
+    restoringSession.value = false
+    streamController?.abort()
+    streamController = undefined
+    resetSseDiagnostics()
+    sessionId.value = ''
+    draftMode.value = true
+    messages.value = []
+    approvals.value = []
+    runDetail.value = null
+    historicalRunEvents.value = {}
+    timeline.value = emptyAgentTimeline()
+    question.value = ''
+    selectedSkillCode.value = null
+    focusedDocuments.value = []
   }
   const AUTO_TITLE_PATTERN = /^项目协作 \d{4}\/\d{1,2}\/\d{1,2}$/
   function autoTitleFromQuestion(content: string): string {
@@ -358,30 +637,19 @@ export function useAgentWorkspace() {
       sessions.value = sessions.value.map((item) => item.id === targetSessionId ? { ...item, ...updated } : item)
     } catch { /* 命名失败不打断对话：保留默认标题，下次发送时可再尝试 */ }
   }
-  async function renameSession(item: AgentSession) {
+  async function renameSession(item: { id: string; title: string }, title: string): Promise<boolean> {
+    if (!title.trim()) return false
     try {
-      const result = await ElMessageBox.prompt('请输入新的会话名称', '重命名会话', {
-        inputValue: item.title,
-        inputValidator: value => {
-          const title = value.trim()
-          if (!title) return '会话名称不能为空'
-          if (Array.from(title).length > 160) return '会话名称不能超过 160 个字符'
-          return true
-        },
-        confirmButtonText: '保存',
-        cancelButtonText: '取消',
-      })
-      const title = result.value.trim()
-      const updated = (await agentApi.renameSession(projectId.value, item.id, title)).data
+      const updated = (await agentApi.renameSession(projectId.value, item.id, title.trim())).data
       sessions.value = sessions.value.map(session =>
         session.id === item.id ? { ...session, ...updated } : session)
-      ElMessage.success('会话已重命名')
+      return true
     } catch (reason) {
-      if (reason === 'cancel' || reason === 'close') return
       fail(reason, 'Agent 会话重命名')
+      return false
     }
   }
-  async function deleteSession(item: AgentSession) {
+  async function deleteSession(item: { id: string; title: string }) {
     try {
       await ElMessageBox.confirm(
         `确认删除会话"${item.title}"及其全部消息吗？`,
@@ -398,6 +666,7 @@ export function useAgentWorkspace() {
         timeline.value = emptyAgentTimeline()
         messages.value = []
         sessionId.value = sessions.value[0]?.id ?? ''
+        if (!sessionId.value) draftMode.value = true
       }
       ElMessage.success('会话已删除')
     } catch (reason) {
@@ -407,9 +676,73 @@ export function useAgentWorkspace() {
   }
   async function send() {
     const content = question.value.trim()
-    if (!content || sending.value) return
-    if (!sessionId.value) await newSession()
-    if (!sessionId.value) return
+    const requestedSessionKey = sessionKey.value
+    if (!content || sendingSessionKeys.value.has(requestedSessionKey)) return
+    const sentModelConfigId = modelConfigId.value
+    const sentSkillCode = selectedSkillCode.value
+    const sentFocusedDocuments = focusedDocuments.value.map(document => ({ ...document }))
+    if (!sentModelConfigId) {
+      ElMessage.warning('请先选择可用模型')
+      return
+    }
+    if (!sessionId.value || draftMode.value) {
+      setSessionSending(requestedSessionKey, true)
+      const requestedProjectId = projectId.value
+      try {
+        const started = (await agentApi.startSession(requestedProjectId, {
+          content,
+          skillCode: sentSkillCode,
+          pageContext: currentPageContext(),
+          focusedDocumentIds: focusedDocumentIds.value,
+          modelConfigId: sentModelConfigId,
+        })).data
+        if (disposed || projectId.value !== requestedProjectId) return
+        if (!sessions.value.some(item => item.id === started.session.id)) sessions.value.unshift(started.session)
+        if (!summaries.value.some(item => item.id === started.session.id)) {
+          summaries.value.unshift({
+            ...started.session,
+            creatorName: null,
+            latestRunId: started.run.id,
+            latestRunStatus: started.run.status,
+            latestActivityAt: new Date().toISOString(),
+          })
+        }
+        const submittedDraft = sessionUiStates.get(requestedSessionKey) ?? snapshotSessionUiState()
+        const sameFocusedDocuments = submittedDraft.focusedDocuments.length === sentFocusedDocuments.length
+          && submittedDraft.focusedDocuments.every((document, index) =>
+            document.id === sentFocusedDocuments[index]?.id && document.filename === sentFocusedDocuments[index]?.filename)
+        const nextDraftState: AgentSessionUiState = {
+          ...submittedDraft,
+          question: submittedDraft.question.trim() === content ? '' : submittedDraft.question,
+          selectedSkillCode: submittedDraft.selectedSkillCode === sentSkillCode ? null : submittedDraft.selectedSkillCode,
+          focusedDocuments: sameFocusedDocuments ? [] : submittedDraft.focusedDocuments.map(document => ({ ...document })),
+        }
+        sessionUiStates.set(requestedSessionKey, nextDraftState)
+        sessionUiStates.set(started.session.id, {
+          ...nextDraftState,
+          focusedDocuments: nextDraftState.focusedDocuments.map(document => ({ ...document })),
+          modelConfigId: sentModelConfigId,
+        })
+        if (sessionKey.value !== requestedSessionKey) return
+        draftMode.value = false
+        question.value = nextDraftState.question
+        selectedSkillCode.value = nextDraftState.selectedSkillCode
+        focusedDocuments.value = nextDraftState.focusedDocuments.map(document => ({ ...document }))
+        suppressNextSessionWatch = true
+        sessionId.value = started.session.id
+        ++restoreSeq
+        restoringSession.value = false
+        runDetail.value = null
+        timeline.value = emptyAgentTimeline(started.run)
+        await loadMessages()
+        if (sessionId.value === started.session.id && !disposed) startEventStream(started.run)
+      } catch (reason) {
+        if (!disposed) fail(reason, 'Agent 消息发送')
+      } finally {
+        setSessionSending(requestedSessionKey, false)
+      }
+      return
+    }
     // 从暂停/正在暂停的界面发出：显式绑定当前 runId，由后端统一入口识别续跑意图
     const scopedRun = activeRun.value
     const pausedRunId = scopedRun && (scopedRun.status === 'PAUSED' || pausePending.value)
@@ -428,15 +761,18 @@ export function useAgentWorkspace() {
       || projectId.value !== requestedProjectId || sessionId.value !== requestedSessionId
       || restoreSeq !== expectedToken
       || (pausedRunId ? activeRun.value?.id !== pausedRunId : false)
-    sending.value = true
+    setSessionSending(requestedSessionKey, true)
     try {
       const run = (await agentApi.submit(projectId.value, sessionId.value, {
         content,
-        skillCode: selectedSkillCode.value,
+        skillCode: sentSkillCode,
         pageContext: currentPageContext(),
         pausedRunId,
+        focusedDocumentIds: sentFocusedDocuments.map(document => document.id),
+        modelConfigId: sentModelConfigId,
       })).data
       void maybeAutoNameSession(requestedProjectId, requestedSessionId, sentContent)
+      consumeSessionSubmission(requestedSessionKey, sentContent, sentSkillCode, sentFocusedDocuments)
       if (stale()) return
       if (pausedRunId && run.id === pausedRunId) {
         // 同一个运行被恢复：不重建时间线、不追加新任务消息。事件流已推进
@@ -447,6 +783,7 @@ export function useAgentWorkspace() {
         if (question.value === sentContent) {
           question.value = ''
           selectedSkillCode.value = null
+          focusedDocuments.value = []
         }
         if (!alreadyAdvanced) {
           if (current && current.id === run.id) {
@@ -464,6 +801,7 @@ export function useAgentWorkspace() {
       if (question.value === sentContent) {
         question.value = ''
         selectedSkillCode.value = null
+        focusedDocuments.value = []
       }
       await loadMessages()
       // 消息加载期间页面可能已切换或被重新恢复（含 A→B→A 后 ID 相同）：
@@ -472,13 +810,50 @@ export function useAgentWorkspace() {
       startEventStream(run)
     } catch (reason) {
       if (!stale()) fail(reason, 'Agent 消息发送')
-    } finally { sending.value = false }
+    } finally { setSessionSending(requestedSessionKey, false) }
   }
   function queryId(key: string): string | null {
     const value = route.query[key]
     const raw = Array.isArray(value) ? value[0] : value
     return typeof raw === 'string' && /^[0-9a-f-]{36}$/i.test(raw) ? raw : null
   }
+  function routeContextKeys(): string[] {
+    const keys: string[] = []
+    for (const key of ['document', 'task', 'plan', 'milestone'] as const) {
+      const value = route.query?.[key]
+      const normalized = Array.isArray(value) ? value[0] : value
+      if (typeof normalized === 'string' && normalized.trim()) keys.push(`${key}:${normalized.trim()}`)
+    }
+    const handoff = route.query?.handoff
+    const normalizedHandoff = Array.isArray(handoff) ? handoff[0] : handoff
+    if (typeof normalizedHandoff === 'string' && normalizedHandoff.trim()) {
+      keys.push(`handoff:${normalizedHandoff.trim()}`)
+    }
+    return keys.sort()
+  }
+  function enterContextDraft(): void {
+    newSession()
+    removedContextKeys.value = new Set()
+    strictDocumentScope.value = false
+    mobileView.value = 'chat'
+  }
+  const consumedContextKeys = ref(new Set(routeContextKeys()))
+  watch(
+    () => routeContextKeys().join('|'),
+    value => {
+      const next = new Set(value ? value.split('|') : [])
+      const previous = consumedContextKeys.value
+      const hasNewContext = [...next].some(key => !previous.has(key))
+      consumedContextKeys.value = next
+      if (!hasNewContext) return
+      if (draftMode.value && !sessionId.value) {
+        removedContextKeys.value = new Set()
+        strictDocumentScope.value = false
+        return
+      }
+      enterContextDraft()
+    },
+  )
   function currentPageContext(): AgentPageContext {
     const paramId = (key: string) => {
       const value = route.params[key]
@@ -496,6 +871,20 @@ export function useAgentWorkspace() {
       strictDocumentScope: Boolean(selectedDocumentId && strictDocumentScope.value),
       filters: {},
     }
+  }
+  function toggleFocusedDocument(document: ProjectDocument): void {
+    const index = focusedDocuments.value.findIndex(item => item.id === document.id)
+    if (index >= 0) {
+      focusedDocuments.value.splice(index, 1)
+    } else if (focusedDocuments.value.length < 20) {
+      focusedDocuments.value.push({
+        id: document.id,
+        filename: document.displayName || document.originalFilename,
+      })
+    }
+  }
+  function removeFocusedDocument(id: string): void {
+    focusedDocuments.value = focusedDocuments.value.filter(item => item.id !== id)
   }
   function dropQueryKey(key: string) {
     const next = { ...route.query }
@@ -657,8 +1046,12 @@ export function useAgentWorkspace() {
           loadMessages(),
           refreshApprovals({ projectId: projectId.value, sessionId: sessionId.value, runId }),
         ])
-        // 终态收口：消息核对未清掉的预览（如无 ASSISTANT 消息的失败轮）不留到页面静止态
-        if (fresh()) contentPreview.value = null
+        if (!fresh()) return
+        // 成功态必须等持久 ASSISTANT 消息进入 messages 后由 sync watch 释放预览；
+        // 失败/取消/暂停仅在确认没有最终持久回答时才清掉未提交正文。
+        if (timeline.value.run?.status !== 'SUCCEEDED') {
+          releasePreviewWhenPersisted(runId)
+        }
         return
       }
       await new Promise(resolve => window.setTimeout(resolve, delayMs))
@@ -737,13 +1130,21 @@ export function useAgentWorkspace() {
     finally { approvalBusy.value = null }
   }
   async function continueRun(content: string) {
-    if (!activeRun.value || activeRun.value.status !== 'WAITING_FOR_USER_INPUT') return
-    sending.value = true
+    const requestedSessionKey = sessionKey.value
+    const runId = activeRun.value?.id
+    if (!runId || activeRun.value?.status !== 'WAITING_FOR_USER_INPUT'
+      || sendingSessionKeys.value.has(requestedSessionKey)) return
+    const sentSkillCode = selectedSkillCode.value
+    const sentDocuments = focusedDocuments.value.map(document => ({ ...document }))
+    setSessionSending(requestedSessionKey, true)
     try {
-      await agentApi.continueRun(projectId.value, activeRun.value.id, content)
-      question.value = ''
+      await agentApi.continueRun(projectId.value, runId, content)
+      consumeSessionSubmission(requestedSessionKey, content, sentSkillCode, sentDocuments)
+      if (sessionKey.value !== requestedSessionKey) return
       await restoreSession(sessionId.value)
-    } catch (reason) { fail(reason, 'Agent 回复') } finally { sending.value = false }
+    } catch (reason) {
+      if (sessionKey.value === requestedSessionKey) fail(reason, 'Agent 回复')
+    } finally { setSessionSending(requestedSessionKey, false) }
   }
   function continueRunHandler() {
     const content = question.value.trim()
@@ -751,14 +1152,15 @@ export function useAgentWorkspace() {
     continueRun(content)
   }
   async function retryActiveRun() {
-    if (!activeRun.value || sending.value) return
+    const requestedSessionKey = sessionKey.value
+    if (!activeRun.value || sendingSessionKeys.value.has(requestedSessionKey)) return
     const sourceRunId = activeRun.value.id
     // 记录请求作用域：响应返回时用户可能已切换项目/会话，或页面已被其他恢复重建；
     // 迟到响应不得覆盖已切换的视图、不得启动不属于当前作用域的事件订阅
     const requestedProjectId = projectId.value
     const requestedSessionId = sessionId.value
     const requestedToken = restoreSeq
-    sending.value = true
+    setSessionSending(requestedSessionKey, true)
     try {
       const run = (await agentApi.retry(requestedProjectId, sourceRunId)).data
       if (projectId.value !== requestedProjectId || sessionId.value !== requestedSessionId
@@ -775,7 +1177,9 @@ export function useAgentWorkspace() {
         // 运行内自动重试路径：原地恢复当前会话状态
         await restoreSession(sessionId.value)
       }
-    } catch (reason) { fail(reason, 'Agent 重试') } finally { sending.value = false }
+    } catch (reason) {
+      if (sessionKey.value === requestedSessionKey) fail(reason, 'Agent 重试')
+    } finally { setSessionSending(requestedSessionKey, false) }
   }
   async function cancelActiveRun() {
     if (!activeRun.value) return
@@ -833,6 +1237,7 @@ export function useAgentWorkspace() {
       await approvalInbox.refreshNow(true)
       if (scope) await refreshApprovals(scope)
       else await refreshApprovals()
+      await restoreSession(sessionId.value)
     }
     catch (reason) {
       fail(reason, 'Agent 提案拒绝')
@@ -844,6 +1249,8 @@ export function useAgentWorkspace() {
   watch(projectId, (next, prev) => {
     if (!next) return
     if (prev !== undefined && next !== prev) {
+      ++restoreSeq
+      restoringSession.value = false
       streamController?.abort()
       resetSseDiagnostics()
       sessionId.value = ''
@@ -851,6 +1258,8 @@ export function useAgentWorkspace() {
       runDetail.value = null
       approvals.value = []
       timeline.value = emptyAgentTimeline()
+      draftMode.value = false
+      focusedDocuments.value = []
       removedContextKeys.value = new Set()
       strictDocumentScope.value = false
       selectedTaskTitle.value = null
@@ -862,20 +1271,30 @@ export function useAgentWorkspace() {
   }, { immediate: true })
   watch(sessionId, (id) => {
     if (!id) return
+    if (suppressNextSessionWatch) {
+      suppressNextSessionWatch = false
+      return
+    }
     restoreSession(id).catch(reason => fail(reason, 'Agent 会话恢复'))
   })
   onUnmounted(() => {
     disposed = true
     window.clearTimeout(timer)
+    if (summariesPollTimer !== undefined) window.clearInterval(summariesPollTimer)
+    ++summariesRefreshSeq
+    document.removeEventListener('visibilitychange', refreshSummariesWhenVisible)
+    window.removeEventListener('focus', refreshSummariesWhenVisible)
     streamController?.abort()
   })
 
   return {
     projectId, currentUserId, mobileView, showInspector, runTone,
-    pendingApprovals, resolvedApprovals, sessions, summaries, sessionId, messages,
+    pendingApprovals, resolvedApprovals, sessions, summaries, sessionId, draftMode, messages,
     approvals, runDetail, activities, conversationBlocks, activeModel,
     summaryOf, isCreator, relativeTime, runStatusLabel, evidenceTitle, evidenceDetail,
-    statusDot, members, skills, selectedSkillCode, question, busy, sending,
+    statusDot, members, skills, selectedSkillCode, question, busy, restoringSession, sending,
+    documents, focusedDocuments, focusedDocumentIds, toggleFocusedDocument, removeFocusedDocument,
+    modelConfigId, modelSelectionLocked, modelSelectionDisabledReason, autoCompressHint,
     activeRun, timeline, activeRunState, pageContext, hasPageContext, contentPreview,
     strictDocumentScope, selectedTaskTitle, selectedMilestoneName, selectedDocumentName, selectedPlanTitle,
     sseDiagnostics, describeAgentSseDisconnect,

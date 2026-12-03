@@ -74,6 +74,7 @@ describe('knowledge feedback', () => {
       'session-1',
       '项目进度如何',
       [],
+      'model-1',
       {
         onToken: vi.fn(),
         onCitations: vi.fn(),

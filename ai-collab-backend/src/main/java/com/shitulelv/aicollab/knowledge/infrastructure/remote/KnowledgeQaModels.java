@@ -37,7 +37,8 @@ public final class KnowledgeQaModels {
             int topK,
             List<HistoryEntry> history,
             String rerank,
-            int deadlineMs) {
+            int deadlineMs,
+            UUID modelConfigId) {
     }
 
     /** 历史消息条目（{@code repository.recentContext} 的快照；裁剪在 worker 执行）。 */

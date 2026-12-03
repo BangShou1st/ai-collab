@@ -43,6 +43,7 @@ class ModelCallContext:
     project_id: uuid.UUID
     run_id: str
     bearer_token: str = field(repr=False)
+    model_config_id: uuid.UUID | None = None
 
     def __repr__(self) -> str:  # 不输出令牌
         return f"ModelCallContext(run_id={self.run_id}, user_id={self.user_id})"
@@ -59,6 +60,7 @@ class ModelCallOutcome:
     input_tokens: int
     output_tokens: int
     latency_ms: int
+    cached_tokens: int = 0
 
 
 class AgentModelCaller(Protocol):
@@ -135,6 +137,7 @@ class KernelModelCaller:
             project_id=ctx.project_id,
             run_id=_as_uuid(ctx.run_id),
             bearer_token=ctx.bearer_token,
+            model_config_id=ctx.model_config_id,
         )
         async with await kernel.lease(scope) as lease:
             built = build_chat_model(lease, self._runtime or kernel.runtime)
@@ -181,6 +184,7 @@ class KernelModelCaller:
                 input_tokens=callback.input_tokens,
                 output_tokens=callback.output_tokens,
                 latency_ms=max(0, int((time.perf_counter() - started) * 1000)),
+                cached_tokens=callback.cached_tokens,
             )
 
 

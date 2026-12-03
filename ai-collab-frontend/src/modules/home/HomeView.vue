@@ -176,7 +176,7 @@ auth.$subscribe(() => {
 
 <template>
   <main class="workspace-page">
-    <PageHeader eyebrow="个人工作台" :title="greet()" description="今天的项目、任务与 AI 状态都在这里">
+    <PageHeader :title="greet()" description="今天的项目、任务与 AI 状态都在这里">
       <template #actions>
         <el-button
           v-if="home && !showOnboardingGuide"
@@ -428,13 +428,13 @@ auth.$subscribe(() => {
                       type="button"
                       class="shortcut-tag"
                       :aria-label="`打开项目「${project.name}」任务看板`"
-                      @click="goProjectShortcut(project.id, 'board')"
+                      @click.stop.prevent="goProjectShortcut(project.id, 'board')"
                     >看板</button>
                     <button
                       type="button"
                       class="shortcut-tag"
                       :aria-label="`打开项目「${project.name}」项目文档`"
-                      @click="goProjectShortcut(project.id, 'documents')"
+                      @click.stop.prevent="goProjectShortcut(project.id, 'documents')"
                     >知识库</button>
                   </div>
                 </div>
@@ -496,8 +496,8 @@ auth.$subscribe(() => {
   display: flex;
   align-items: center;
   gap: 12px;
-  background: var(--color-surface, #ffffff);
-  border: 1px solid var(--color-border, #e5e8ef);
+  background: var(--color-surface, var(--color-surface-raised));
+  border: 1px solid var(--color-border);
   border-radius: var(--radius-card, 10px);
   padding: 12px 14px;
   transition: all 0.2s ease;
@@ -506,8 +506,8 @@ auth.$subscribe(() => {
 }
 
 .metric-link:hover {
-  border-color: rgba(88, 101, 216, 0.4);
-  box-shadow: 0 4px 12px rgba(88, 101, 216, 0.06);
+  border-color: color-mix(in srgb, var(--color-primary) 40%, transparent);
+  box-shadow: 0 4px 12px color-mix(in srgb, var(--color-primary) 8%, transparent);
   transform: translateY(-1px);
 }
 
@@ -523,23 +523,23 @@ auth.$subscribe(() => {
 }
 
 .task-icon {
-  background: #eef2ff;
-  color: #5865d8;
+  background: var(--color-primary-soft);
+  color: var(--color-primary);
 }
 
 .approval-icon {
-  background: #fef3c7;
-  color: #d97706;
+  background: var(--color-warning-soft);
+  color: var(--color-warning);
 }
 
 .notice-icon {
-  background: #e0f2fe;
-  color: #0284c7;
+  background: var(--color-info-soft);
+  color: var(--color-info);
 }
 
 .project-icon {
-  background: #ecfdf5;
-  color: #059669;
+  background: var(--color-success-soft);
+  color: var(--color-success);
 }
 
 .metric-info {
@@ -551,7 +551,7 @@ auth.$subscribe(() => {
 
 .metric-label {
   font-size: 12px;
-  color: var(--color-text-secondary, #596279);
+  color: var(--color-text-secondary);
   font-weight: 500;
 }
 
@@ -564,7 +564,7 @@ auth.$subscribe(() => {
 .metric-number {
   font-size: 18px;
   font-weight: 800;
-  color: var(--color-text-primary, #182033);
+  color: var(--color-text-primary, var(--color-text));
   line-height: 1;
 }
 
@@ -577,28 +577,28 @@ auth.$subscribe(() => {
 }
 
 .metric-badge.overdue {
-  background: #fee2e2;
-  color: #dc2626;
+  background: var(--color-danger-soft);
+  color: var(--color-danger);
 }
 
 .metric-badge.warning {
-  background: #fef3c7;
-  color: #b45309;
+  background: var(--color-warning-soft);
+  color: var(--color-warning);
 }
 
 .metric-badge.active {
-  background: #eef2ff;
-  color: #4f46e5;
+  background: var(--color-primary-soft);
+  color: var(--color-primary);
 }
 
 .metric-badge.info {
-  background: #e0f2fe;
-  color: #0369a1;
+  background: var(--color-info-soft);
+  color: var(--color-info);
 }
 
 .metric-badge.quiet {
-  background: #f3f4f6;
-  color: #6b7280;
+  background: var(--color-surface-raised);
+  color: var(--color-text-secondary);
 }
 
 /* 主内容双栏 */
@@ -633,13 +633,13 @@ auth.$subscribe(() => {
 .section-title {
   font-size: 14px;
   font-weight: 700;
-  color: var(--color-text-primary, #182033);
+  color: var(--color-text-primary, var(--color-text));
   margin: 0;
 }
 
 .all-link {
   font-size: 12px;
-  color: #5865d8;
+  color: var(--color-primary);
   text-decoration: none;
 }
 
@@ -663,7 +663,7 @@ auth.$subscribe(() => {
 .quick-link {
   font-size: 12px;
   font-weight: 600;
-  color: #5865d8;
+  color: var(--color-primary);
   text-decoration: none;
 }
 
@@ -680,11 +680,11 @@ auth.$subscribe(() => {
 }
 
 .home-task-link:hover {
-  background: var(--color-primary-soft, #f0f3ff);
+  background: var(--color-primary-soft);
 }
 
 .home-task-link:focus-visible {
-  outline: 2px solid var(--color-primary, #5865d8);
+  outline: 2px solid var(--color-primary);
   outline-offset: 2px;
 }
 
@@ -705,7 +705,7 @@ auth.$subscribe(() => {
 .task-title-line strong {
   font-size: 13.5px;
   font-weight: 700;
-  color: var(--color-text-primary, #182033);
+  color: var(--color-text-primary, var(--color-text));
 }
 
 .tag-overdue-chip {
@@ -714,8 +714,8 @@ auth.$subscribe(() => {
   gap: 2px;
   font-size: 10px;
   font-weight: 700;
-  color: #dc2626;
-  background: #fee2e2;
+  color: var(--color-danger);
+  background: var(--color-danger-soft);
   border-radius: 4px;
   padding: 1px 4px;
 }
@@ -723,15 +723,15 @@ auth.$subscribe(() => {
 .tag-priority-chip {
   font-size: 10px;
   font-weight: 600;
-  color: #4b5563;
-  background: #f3f4f6;
+  color: var(--color-text-secondary);
+  background: var(--color-surface-raised);
   border-radius: 4px;
   padding: 1px 5px;
 }
 
 .task-project-name {
   font-size: 12px;
-  color: var(--color-text-secondary, #596279);
+  color: var(--color-text-secondary);
 }
 
 .task-due-line {
@@ -739,11 +739,11 @@ auth.$subscribe(() => {
   align-items: center;
   gap: 4px;
   font-size: 12px;
-  color: var(--color-text-secondary, #596279);
+  color: var(--color-text-secondary);
 }
 
 .due-icon {
-  color: var(--color-text-muted, #7c8ba1);
+  color: var(--color-text-muted);
 }
 
 .summary-action-row {
@@ -760,13 +760,13 @@ auth.$subscribe(() => {
 
 .count-text {
   font-weight: 600;
-  color: var(--color-text-primary, #182033);
+  color: var(--color-text-primary, var(--color-text));
 }
 
 .action-highlight-link {
   font-size: 12px;
   font-weight: 600;
-  color: #5865d8;
+  color: var(--color-primary);
   text-decoration: none;
 }
 
@@ -776,7 +776,7 @@ auth.$subscribe(() => {
 
 .text-muted-quiet {
   font-size: 12px;
-  color: var(--color-text-muted, #7c8ba1);
+  color: var(--color-text-muted);
 }
 
 /* 项目卡片堆栈 */
@@ -789,8 +789,8 @@ auth.$subscribe(() => {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  background: var(--color-surface, #ffffff);
-  border: 1px solid var(--color-border, #e5e8ef);
+  background: var(--color-surface, var(--color-surface-raised));
+  border: 1px solid var(--color-border);
   border-radius: var(--radius-surface, 8px);
   padding: 12px 14px;
   color: inherit;
@@ -799,8 +799,8 @@ auth.$subscribe(() => {
 }
 
 .enhanced-project-card:hover {
-  border-color: rgba(88, 101, 216, 0.4);
-  box-shadow: 0 3px 10px rgba(88, 101, 216, 0.05);
+  border-color: color-mix(in srgb, var(--color-primary) 40%, transparent);
+  box-shadow: 0 3px 10px color-mix(in srgb, var(--color-primary) 7%, transparent);
 }
 
 .project-card-top {
@@ -813,7 +813,7 @@ auth.$subscribe(() => {
 .project-title {
   font-size: 14px;
   font-weight: 700;
-  color: var(--color-text-primary, #182033);
+  color: var(--color-text-primary, var(--color-text));
 }
 
 .project-card-meta {
@@ -825,8 +825,8 @@ auth.$subscribe(() => {
 
 .role-badge {
   font-size: 11px;
-  color: var(--color-text-secondary, #596279);
-  background: #f1f3f9;
+  color: var(--color-text-secondary);
+  background: var(--color-page);
   border-radius: 4px;
   padding: 1px 6px;
 }
@@ -840,9 +840,9 @@ auth.$subscribe(() => {
 .shortcut-tag {
   font-size: 11px;
   font-family: inherit;
-  color: #5865d8;
-  background: #f5f6ff;
-  border: 1px solid rgba(88, 101, 216, 0.15);
+  color: var(--color-primary);
+  background: var(--color-primary-soft);
+  border: 1px solid color-mix(in srgb, var(--color-primary) 18%, transparent);
   border-radius: 4px;
   padding: 1px 6px;
   text-decoration: none;
@@ -851,8 +851,8 @@ auth.$subscribe(() => {
 }
 
 .shortcut-tag:hover {
-  background: #eef0ff;
-  color: #3b82f6;
+  background: var(--color-primary-soft);
+  color: var(--color-primary);
 }
 
 /* 最近活动列表 */
@@ -873,13 +873,13 @@ auth.$subscribe(() => {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: #5865d8;
+  background: var(--color-primary);
   flex-shrink: 0;
 }
 
 .next-task-title {
   font-size: 13px;
-  color: var(--color-text-primary, #182033);
+  color: var(--color-text-primary, var(--color-text));
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -887,7 +887,7 @@ auth.$subscribe(() => {
 
 .next-task-due {
   font-size: 12px;
-  color: var(--color-text-muted, #7c8ba1);
+  color: var(--color-text-muted);
   white-space: nowrap;
   flex-shrink: 0;
 }

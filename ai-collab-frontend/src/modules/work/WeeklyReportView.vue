@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { showApiError } from '../../api/api-result'
+import EmptyState from '../../shared/EmptyState.vue'
 import PageHeader from '../../shared/PageHeader.vue'
 import { projectApi } from '../project/project-api'
 import type { Project } from '../project/types'
@@ -91,10 +92,8 @@ onMounted(() => { void load() })
 <template>
   <main class="workspace-page">
     <PageHeader
-      eyebrow="项目报告"
       title="项目周报"
       description="本周任务与里程碑统计；AI 撰写周报请使用协作 Agent"
-      :context="project?.name"
     >
       <template #actions>
         <div class="period-controls">
@@ -115,7 +114,12 @@ onMounted(() => { void load() })
           <el-button type="primary" @click="load">重试</el-button>
         </template>
       </el-result>
-      <el-empty v-else-if="!loading && !report" description="暂无报告数据" :image-size="64" />
+      <EmptyState
+        v-else-if="!loading && !report"
+        compact
+        title="暂无报告数据"
+        description="当前周期还没有可汇总的任务与里程碑记录。"
+      />
       <template v-else-if="report">
         <div v-if="report.startDate || report.endDate" class="period-banner" role="status">
           报告周期：{{ formatDateRange(report.startDate, report.endDate) }}
@@ -218,7 +222,7 @@ onMounted(() => { void load() })
 
         <el-card v-if="report.highlights.length > 0" class="stats-card">
           <template #header>
-            <h3>✅ 亮点</h3>
+            <h3>亮点</h3>
           </template>
           <ul class="list-items">
             <li v-for="(highlight, index) in report.highlights" :key="index" class="highlight-item">
@@ -229,7 +233,7 @@ onMounted(() => { void load() })
 
         <el-card v-if="report.risks.length > 0" class="stats-card">
           <template #header>
-            <h3>⚠️ 风险</h3>
+            <h3>风险</h3>
           </template>
           <ul class="list-items">
             <li v-for="(risk, index) in report.risks" :key="index" class="risk-item">
@@ -255,12 +259,15 @@ onMounted(() => { void load() })
 
 <style scoped>
 .report-container {
-  padding: 0 24px;
+  display: grid;
+  gap: 16px;
+  min-width: 0;
 }
 
 .period-controls {
   display: flex;
   gap: 8px;
+  flex-wrap: wrap;
 }
 
 .period-banner {
@@ -278,40 +285,68 @@ onMounted(() => { void load() })
 }
 
 .period-note {
-  margin: 12px 0 0;
+  margin: 14px 0 0;
+  padding-top: 12px;
+  border-top: 1px solid var(--color-border);
   font-size: 12px;
   color: var(--color-text-muted);
+  line-height: 1.6;
 }
 
 .notes-card .notes-list .note-item {
   color: var(--color-text-secondary);
-  margin-bottom: 6px;
+  overflow-wrap: anywhere;
 }
 
 .stats-card {
-  margin-bottom: 16px;
+  min-width: 0;
+  margin-bottom: 0;
+}
+
+.stats-card.el-card :deep(.el-card__header) {
+  padding: 14px 20px 8px;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.stats-card.el-card :deep(.el-card__body) {
+  padding: 14px 20px 18px;
 }
 
 .stats-card h3 {
   margin: 0;
+  font-size: 15px;
+  font-weight: 650;
+  line-height: 1.4;
 }
 
-.stats-grid {
+.stats-card .stats-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
-  gap: 16px;
+  grid-template-columns: repeat(auto-fit, minmax(132px, 1fr));
+  gap: 16px 20px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  overflow: visible;
 }
 
-.stat-item {
+.stats-card .stat-item {
   display: flex;
   flex-direction: column;
   align-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 4px 8px;
+}
+
+.stats-card .stat-item + .stat-item {
+  border-left: 0;
 }
 
 .stat-value {
   font-size: 24px;
   font-weight: 600;
   color: var(--color-text);
+  line-height: 1.2;
 }
 
 .stat-value.success { color: var(--color-success); }
@@ -321,20 +356,30 @@ onMounted(() => { void load() })
 .stat-label {
   font-size: 14px;
   color: var(--color-text-muted);
-  margin-top: 4px;
+  max-width: 20ch;
+  margin-top: 0;
+  text-align: center;
+  line-height: 1.45;
 }
 
 .contributors-list {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 0;
 }
 
 .contributor-item {
   display: flex;
   justify-content: space-between;
-  padding: 8px 0;
-  border-bottom: 1px solid var(--color-surface-raised);
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.contributor-item:last-child {
+  border-bottom: 0;
 }
 
 .contributor-name {
@@ -346,17 +391,56 @@ onMounted(() => { void load() })
 }
 
 .list-items {
+  display: grid;
+  gap: 10px;
   margin: 0;
-  padding-left: 20px;
+  padding-left: 22px;
+  line-height: 1.6;
+}
+
+.list-items li {
+  padding-left: 3px;
+  overflow-wrap: anywhere;
 }
 
 .highlight-item {
   color: var(--color-success);
-  margin-bottom: 8px;
 }
 
 .risk-item {
   color: var(--color-warning);
-  margin-bottom: 8px;
+}
+
+@media (max-width: 760px) {
+  .report-container {
+    gap: 12px;
+  }
+
+  .period-controls {
+    justify-content: flex-start;
+  }
+
+  .stats-card.el-card :deep(.el-card__header) {
+    padding: 12px 14px 8px;
+  }
+
+  .stats-card.el-card :deep(.el-card__body) {
+    padding: 12px 14px 14px;
+  }
+
+  .stats-card .stats-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px 12px;
+  }
+
+  .stats-card .stat-item {
+    align-items: flex-start;
+    padding: 2px 0;
+  }
+
+  .stat-label {
+    max-width: none;
+    text-align: left;
+  }
 }
 </style>

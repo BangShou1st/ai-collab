@@ -39,8 +39,8 @@ const detail = computed(() =>
   gap: 12px;
   flex-wrap: wrap;
   padding: 10px 18px;
-  background: #dc2626;
-  color: #ffffff;
+  background: var(--color-danger);
+  color: var(--color-surface-raised);
   font-size: 13px;
   border-radius: 10px;
   margin-bottom: 16px;
@@ -52,7 +52,7 @@ const detail = computed(() =>
   flex-wrap: wrap;
 }
 .banner-link {
-  color: #ffffff;
+  color: var(--color-surface-raised);
   font-weight: 600;
   text-decoration: underline;
   white-space: nowrap;
