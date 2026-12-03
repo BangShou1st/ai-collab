@@ -115,4 +115,4 @@
 - [x] T8 Worker 日志 9 个文件中 `lease_forbidden` / `TypeError` 命中数均为 0；模型配置保持不变，V1–V113 历史迁移无修改。
 - [ ] 清理收尾：已移除 142 个 `target/**/*.log`、`PRODUCT.md`、Worker 临时启动器及 `.impeccable` 下文件；5 个历史非 UTF-8 日志和空目录壳的直接删除被自动审查按策略拒绝，均未暂存。凭据扫描命中 0、验收目录二进制文件 0、V1–V113 改动 0。
 - [x] 本地实现提交 `29e2ce87` 已创建在 `dev`；它包含当时已暂存的 381 个路径。为遵守不改写历史要求，未拆分该提交。
-- [ ] 创建文档收尾提交并推送 `origin/dev`；不合并 `main`、不 force push。
+- [x] 文档收尾提交 `3251c823` 已推送到 `origin/dev`；本轮没有合并 `main` 或 force push。
