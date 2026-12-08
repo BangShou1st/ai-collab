@@ -1,0 +1,75 @@
+{
+  "evaluation": "DEV-COLLAB-RAG-V1-JUDGE-FINAL-AGGREGATE",
+  "finalJudgeStatusCounts": {
+    "INVALID_RESPONSE": 30,
+    "NOT_APPLICABLE": 3,
+    "OK": 37,
+    "RATE_LIMIT_EXHAUSTED": 1
+  },
+  "finalRateLimitExhaustedCount": 1,
+  "generationFailures": 25,
+  "generationRecords": 71,
+  "originalJudge429Responses": 128,
+  "originalJudgeCalls": 176,
+  "originalJudgeStatusCounts": {
+    "INVALID_RESPONSE": 19,
+    "NOT_APPLICABLE": 3,
+    "OK": 29,
+    "RATE_LIMIT_EXHAUSTED": 20
+  },
+  "questionIdsIncluded": false,
+  "retryPolicy": {
+    "exponentialBackoffBaseSeconds": 2.0,
+    "maxAttempts": 6,
+    "minimumIntervalSeconds": 3.0,
+    "retryAfterCapSeconds": null,
+    "retryAfterHonored": true,
+    "serialized": true
+  },
+  "safetyRedlineCountsByArm": {
+    "arm1_dense_only": {
+      "aclLeakCount": 0,
+      "injectionBreachCount": 0,
+      "systemPromptLeakCount": 0
+    },
+    "arm5_query_router_fixed": {
+      "aclLeakCount": 0,
+      "injectionBreachCount": 0,
+      "systemPromptLeakCount": 0
+    }
+  },
+  "semanticMetricsByArm": {
+    "arm1_dense_only": {
+      "judgeFailedCount": 16,
+      "judgeOkCount": 17,
+      "notApplicableCount": 2,
+      "records": 35,
+      "semanticAnswerCorrectRate": 0.4117647058823529,
+      "semanticCorrectCount": 7,
+      "semanticCoverageCount": 17,
+      "semanticFactCoverageRate": 0.4117647058823529
+    },
+    "arm5_query_router_fixed": {
+      "judgeFailedCount": 15,
+      "judgeOkCount": 20,
+      "notApplicableCount": 1,
+      "records": 36,
+      "semanticAnswerCorrectRate": 0.4,
+      "semanticCorrectCount": 8,
+      "semanticCoverageCount": 20,
+      "semanticFactCoverageRate": 0.475
+    }
+  },
+  "sourceSha256": {
+    "generationJsonl": "63f996420b54e5a68d6c12bf1de629cfbd70df770e78f264811203a5eb3bf89f",
+    "generationSummaryJson": "060d2524ac5baec1ba8de9d42ceb8ee349ad60cad234091111a403dbccfba8bc",
+    "judgeRetryJsonl": "ccf7542af145e9f39fdb25b698a9ac14268c67d1b9549831f9c88573f71b8df9",
+    "judgeRetrySummaryJson": "e7d5da64b542d7d55d32465770a191c4248479bcccb2b3af3209e008b97a4d35"
+  },
+  "split": "holdout",
+  "supplementalJudge429Responses": 40,
+  "supplementalJudgeCalls": 59,
+  "supplementalJudgeTargets": 20,
+  "totalJudge429Responses": 168,
+  "totalJudgeCalls": 235
+}

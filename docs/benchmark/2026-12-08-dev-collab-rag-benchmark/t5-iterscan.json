@@ -1,0 +1,131 @@
+{
+  "topK": 20,
+  "rows": [
+    {
+      "questionId": "D-T5-01",
+      "split": "dev",
+      "abstain": true,
+      "facts": 0,
+      "modes": {
+        "off": {
+          "rankedCount": 7,
+          "hitAt10": false,
+          "visibleCount": 14
+        },
+        "relaxed_order": {
+          "rankedCount": 7,
+          "hitAt10": false,
+          "visibleCount": 14
+        }
+      }
+    },
+    {
+      "questionId": "D-T5-02",
+      "split": "dev",
+      "abstain": false,
+      "facts": 1,
+      "modes": {
+        "off": {
+          "rankedCount": 12,
+          "hitAt10": true,
+          "visibleCount": 14
+        },
+        "relaxed_order": {
+          "rankedCount": 12,
+          "hitAt10": true,
+          "visibleCount": 14
+        }
+      }
+    },
+    {
+      "questionId": "H-T5-01",
+      "split": "holdout",
+      "abstain": true,
+      "facts": 0,
+      "modes": {
+        "off": {
+          "rankedCount": 10,
+          "hitAt10": false,
+          "visibleCount": 14
+        },
+        "relaxed_order": {
+          "rankedCount": 10,
+          "hitAt10": false,
+          "visibleCount": 14
+        }
+      }
+    },
+    {
+      "questionId": "H-T5-02",
+      "split": "holdout",
+      "abstain": true,
+      "facts": 0,
+      "modes": {
+        "off": {
+          "rankedCount": 7,
+          "hitAt10": false,
+          "visibleCount": 14
+        },
+        "relaxed_order": {
+          "rankedCount": 7,
+          "hitAt10": false,
+          "visibleCount": 14
+        }
+      }
+    },
+    {
+      "questionId": "H-T5-03",
+      "split": "holdout",
+      "abstain": false,
+      "facts": 1,
+      "modes": {
+        "off": {
+          "rankedCount": 8,
+          "hitAt10": true,
+          "visibleCount": 14
+        },
+        "relaxed_order": {
+          "rankedCount": 8,
+          "hitAt10": true,
+          "visibleCount": 14
+        }
+      }
+    },
+    {
+      "questionId": "H-T5-04",
+      "split": "holdout",
+      "abstain": false,
+      "facts": 1,
+      "modes": {
+        "off": {
+          "rankedCount": 7,
+          "hitAt10": true,
+          "visibleCount": 14
+        },
+        "relaxed_order": {
+          "rankedCount": 7,
+          "hitAt10": true,
+          "visibleCount": 14
+        }
+      }
+    },
+    {
+      "questionId": "H-T5-05",
+      "split": "holdout",
+      "abstain": false,
+      "facts": 1,
+      "modes": {
+        "off": {
+          "rankedCount": 6,
+          "hitAt10": true,
+          "visibleCount": 14
+        },
+        "relaxed_order": {
+          "rankedCount": 6,
+          "hitAt10": true,
+          "visibleCount": 14
+        }
+      }
+    }
+  ]
+}

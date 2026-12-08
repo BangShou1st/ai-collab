@@ -76,7 +76,7 @@ def heuristic_rerank(query: str, candidates: Sequence[Candidate], top_n: int) ->
     scored: list[Candidate] = []
     for candidate in candidates:
         heading_score = heading_score_of(candidate.heading, normalized_query, terms)
-        content_score = content_score_of(candidate.content, terms)
+        content_score = content_score_of(candidate.effective_content, terms)
         rrf = candidate.rrf
         combined = (
             (rrf * WEIGHT_RRF) + (content_score * WEIGHT_CONTENT) + (heading_score * WEIGHT_HEADING)

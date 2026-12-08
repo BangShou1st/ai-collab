@@ -1,0 +1,31 @@
+{
+  "evaluation": "DEV-COLLAB-RAG-V1-JUDGE-FINAL-RETRY",
+  "finalInvalidResponseCount": 0,
+  "finalOkCount": 1,
+  "finalRateLimitExhaustedCount": 0,
+  "finalRetry429ResponsesForTarget": 1,
+  "finalRetryCallsForTarget": 2,
+  "finalStatusCounts": {
+    "OK": 1
+  },
+  "finalSupplementJsonlPath": "E:\\project\\ai-collab\\ai-collab-ai-worker\\target\\rag-dev-eval\\runs\\stage3-holdout-final\\judge-retry-final-holdout.jsonl",
+  "finalSupplementJsonlSha256": "856a934f6d8689d26c484ab631ca810fbbe0208d553b20eece7071cb1e4af757",
+  "firstContinuation429ResponsesForTarget": 6,
+  "firstContinuationCallsForTarget": 6,
+  "firstSupplementJsonlSha256After": "ccf7542af145e9f39fdb25b698a9ac14268c67d1b9549831f9c88573f71b8df9",
+  "firstSupplementJsonlSha256Before": "ccf7542af145e9f39fdb25b698a9ac14268c67d1b9549831f9c88573f71b8df9",
+  "judgeModel": "glm-5.3",
+  "originalJudgeCallsForTarget": 4,
+  "policy": {
+    "exponentialBackoffBaseSeconds": 10.0,
+    "maxAttempts": 3,
+    "minimumIntervalSeconds": 10.0,
+    "retryAfterCapped": false,
+    "retryAfterHonored": true,
+    "serialized": true
+  },
+  "sourceGenerationJsonlSha256After": "63f996420b54e5a68d6c12bf1de629cfbd70df770e78f264811203a5eb3bf89f",
+  "sourceGenerationJsonlSha256Before": "63f996420b54e5a68d6c12bf1de629cfbd70df770e78f264811203a5eb3bf89f",
+  "split": "holdout",
+  "targetCount": 1
+}

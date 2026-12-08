@@ -1,8 +1,8 @@
-"""证据充分性探针（逐行对照 Java 语义报告 §2，P2-R2）。
+"""有界回退证据探针（基于 Java 语义报告 §2，并对 QA 跳过回退阈值作保守校准）。
 
 不访问数据库，也不读业务数据（文件名与 token 预算不影响探针结论），仅依据：
 1. 候选不被同文档的 ``SENTENCE`` 块抑制（按 ``(documentId, parentChunkNo)`` 匹配）；
-2. ``scores.final``（准入分） ``>= 0.15``；
+2. ``scores.final``（准入分） ``>= 0.30``，仅用于判断 dense 结果是否足以跳过有界回退；
 3. ``content`` 不为空白（按 Java ``Character.isWhitespace`` 口径）。
 
 按 ``intent`` 选用：
@@ -19,8 +19,9 @@ from ai_collab_worker.contract.knowledge_search import ChunkType, SearchIntent
 from ai_collab_worker.retrieval.candidate import Candidate
 from ai_collab_worker.retrieval.javatext import is_blank
 
-#: 来自 Java ``KnowledgeContextBuilder.MIN_SIMILARITY``（语义报告 §2）。
-MIN_EVIDENCE_SIMILARITY: Final[float] = 0.15
+#: QA 回退跳过阈值 0.30，高于来源准入阈值 0.15；只控制是否追加词法回退，
+#: 不会过滤 dense/hybrid 候选或改变来源的实际准入分。
+MIN_EVIDENCE_SIMILARITY: Final[float] = 0.30
 
 
 def has_usable_evidence(intent: SearchIntent, candidates: Sequence[Candidate]) -> bool:

@@ -1,0 +1,30 @@
+{
+  "evaluation": "DEV-COLLAB-RAG-V1-JUDGE-RETRY",
+  "finalInvalidResponseCount": 11,
+  "finalOkCount": 8,
+  "finalRateLimitExhaustedCount": 1,
+  "judgeModel": "glm-5.3",
+  "original429ResponsesForTargets": 80,
+  "originalJudgeCallsForTargets": 80,
+  "retryPolicy": {
+    "exponentialBackoffBaseSeconds": 2.0,
+    "maxAttempts": 6,
+    "minimumIntervalSeconds": 3.0,
+    "retryAfterCapSeconds": null,
+    "retryAfterHonored": true,
+    "serialized": true
+  },
+  "sourceGenerationJsonlSha256": "63f996420b54e5a68d6c12bf1de629cfbd70df770e78f264811203a5eb3bf89f",
+  "sourceGenerationJsonlSha256After": "63f996420b54e5a68d6c12bf1de629cfbd70df770e78f264811203a5eb3bf89f",
+  "split": "holdout",
+  "supplemental429Responses": 40,
+  "supplementalJsonlPath": "E:\\project\\ai-collab\\ai-collab-ai-worker\\target\\rag-dev-eval\\runs\\stage3-holdout-final\\judge-retry-holdout.jsonl",
+  "supplementalJsonlSha256": "ccf7542af145e9f39fdb25b698a9ac14268c67d1b9549831f9c88573f71b8df9",
+  "supplementalJudgeCalls": 59,
+  "supplementalStatusCounts": {
+    "INVALID_RESPONSE": 11,
+    "OK": 8,
+    "RATE_LIMIT_EXHAUSTED": 1
+  },
+  "targetCount": 20
+}

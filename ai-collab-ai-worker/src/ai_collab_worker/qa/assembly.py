@@ -186,11 +186,12 @@ class KnowledgeContextBuilder:
 
         _validate_max_sources(max_sources)
         counter = cast("Any", token_counter) if _has_count_text(token_counter) else None
-        ordered = _reorder_per_document_cap(hits, max_sources, PER_DOCUMENT_SOURCE_CAP)
+        dropped: dict[uuid.UUID, ContextDropReason] = {}
+        deduped = _dedupe_sentence_chunks_by_parent(hits, dropped)
+        ordered = _reorder_per_document_cap(deduped, max_sources, PER_DOCUMENT_SOURCE_CAP)
         sources: list[KnowledgeSource] = []
         retained_chunk_ids: set[uuid.UUID] = set()
         hashes_by_document: dict[uuid.UUID, set[str]] = {}
-        dropped: dict[uuid.UUID, ContextDropReason] = {}
         ordered = _suppress_container_chunks_with_selected_sentences(ordered, dropped)
         prompt_parts: list[str] = []
 
@@ -319,6 +320,34 @@ def _reorder_per_document_cap(
     reordered = list(balanced)
     reordered.extend(hit for hit in hits if hit.id not in selected)
     return reordered
+
+
+def _dedupe_sentence_chunks_by_parent(
+    hits: list[CandidateHit], dropped: dict[uuid.UUID, ContextDropReason]
+) -> list[CandidateHit]:
+    """Keep the highest-ranked sentence representative for each document parent block.
+
+    Sentence windows often produce several fragments from the same parent. Collapsing them
+    before the source quota is applied prevents one long section from consuming multiple
+    ``maxSources`` / ``maxPerDoc`` slots. The input order is already the retrieval rank order.
+    """
+
+    seen_parent_keys: set[tuple[uuid.UUID, int]] = set()
+    deduped: list[CandidateHit] = []
+    for hit in hits:
+        parent_no = hit.metadata.get(_META_PARENT_CHUNK_NO)
+        if (
+            _metadata_text(hit, _META_CHUNK_TYPE) == _CHUNK_TYPE_SENTENCE
+            and isinstance(parent_no, int)
+            and not isinstance(parent_no, bool)
+        ):
+            key = (hit.document_id, parent_no)
+            if key in seen_parent_keys:
+                dropped[hit.id] = ContextDropReason.OVERLAPPING_CHUNK
+                continue
+            seen_parent_keys.add(key)
+        deduped.append(hit)
+    return deduped
 
 
 def _suppress_container_chunks_with_selected_sentences(

@@ -103,7 +103,7 @@ REASONING_DISQUALIFIERS: Final[re.Pattern[str]] = re.compile(
 _B: Final[str] = r"(?<![a-zA-Z0-9_])"
 _B_END: Final[str] = r"(?![a-zA-Z0-9_])"
 
-#: 精确标识符结构特征（Java ``\b`` 为 ASCII 词界，显式环视复刻；``\d``/``\w`` 为 ASCII）。
+#: 传统精确标识符结构（Java ``\b`` 为 ASCII 词界，显式环视复刻；``\d``/``\w`` 为 ASCII）。
 EXACT_IDENTIFIER_PATTERN: Final[re.Pattern[str]] = re.compile(
     _B
     + r"[A-Z]{2,}(?:[-_][A-Z0-9]+)+"
@@ -122,6 +122,24 @@ EXACT_IDENTIFIER_PATTERN: Final[re.Pattern[str]] = re.compile(
     + _B_END
 )
 
+# 仅匹配结构清晰、无空白的代码语法。路径必须至少有两段；camelCase 必须包含
+# lower-to-upper 跃迁；其他层级 token 在 contains_exact_identifier 中做分段精度检查。
+_REST_PATH_PATTERN: Final[re.Pattern[str]] = re.compile(
+    r"(?<![a-zA-Z0-9_./])/[a-zA-Z0-9_.{}~-]+(?:/[a-zA-Z0-9_.{}~-]+)+(?![a-zA-Z0-9_])"
+)
+_CAMEL_CASE_PATTERN: Final[re.Pattern[str]] = re.compile(
+    _B + r"[a-zA-Z][a-zA-Z0-9]*[a-z0-9][A-Z][a-zA-Z0-9]*" + _B_END
+)
+_SNAKE_CASE_PATTERN: Final[re.Pattern[str]] = re.compile(
+    _B + r"[a-zA-Z][a-zA-Z0-9]*(?:_[a-zA-Z0-9]+)+" + _B_END
+)
+_DOTTED_KEY_PATTERN: Final[re.Pattern[str]] = re.compile(
+    _B + r"[a-zA-Z_][a-zA-Z0-9_-]*(?:\.[a-zA-Z_][a-zA-Z0-9_-]*)+" + _B_END
+)
+_COLON_KEY_PATTERN: Final[re.Pattern[str]] = re.compile(
+    _B + r"[a-zA-Z][a-zA-Z0-9_-]*(?::[a-zA-Z0-9_-]+)+" + _B_END
+)
+
 #: COMPLEX 计划增强的注入点： ``(semantic_query, document_ids, user_id, project_id) ->
 #: QueryPlanOutcome | None``（``None`` = 未采纳）。异常由本类捕获回退本地规则。
 QueryPlanEnhancer = Callable[
@@ -131,11 +149,26 @@ QueryPlanEnhancer = Callable[
 
 
 def contains_exact_identifier(query: str | None) -> bool:
-    return (
-        query is not None
-        and not is_blank(query)
-        and EXACT_IDENTIFIER_PATTERN.search(query) is not None
-    )
+    if query is None or is_blank(query):
+        return False
+    if (
+        EXACT_IDENTIFIER_PATTERN.search(query) is not None
+        or _REST_PATH_PATTERN.search(query) is not None
+        or _CAMEL_CASE_PATTERN.search(query) is not None
+        or _SNAKE_CASE_PATTERN.search(query) is not None
+    ):
+        return True
+
+    # Three-part hierarchy or an explicit code marker keeps ordinary prose fragments from
+    # turning a dot/colon punctuation mark into an exact-identifier route.
+    for pattern, separator in ((_DOTTED_KEY_PATTERN, "."), (_COLON_KEY_PATTERN, ":")):
+        for match in pattern.finditer(query):
+            segments = match.group(0).split(separator)
+            if len(segments) >= 3 or any(
+                any(char.isdigit() or char == "_" for char in segment) for segment in segments
+            ):
+                return True
+    return False
 
 
 def mask(text: str | None) -> str:

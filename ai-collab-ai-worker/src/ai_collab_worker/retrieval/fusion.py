@@ -152,11 +152,22 @@ def merge_multi_query(per_query: Sequence[Sequence[Candidate]], top_k: int) -> l
 
     consolidated: list[Candidate] = []
     seen: set[_Key] = set()
+    seen_sentence_parents: set[tuple[uuid.UUID, int]] = set()
+
+    def append_representative(candidate: Candidate) -> None:
+        if candidate.key in seen:
+            return
+        if candidate.chunk_type.upper() == "SENTENCE" and candidate.parent_chunk_no is not None:
+            parent_key = (candidate.document_id, candidate.parent_chunk_no)
+            if parent_key in seen_sentence_parents:
+                return
+            seen_sentence_parents.add(parent_key)
+        seen.add(candidate.key)
+        consolidated.append(candidate)
+
     primary = per_query[0] if per_query else ()
     for candidate in primary:
-        if candidate.key not in seen:
-            seen.add(candidate.key)
-            consolidated.append(candidate)
+        append_representative(candidate)
     extras = [candidate for key, candidate in best.items() if key not in seen]
 
     def _extra_order(left: Candidate, right: Candidate) -> int:
@@ -166,7 +177,8 @@ def merge_multi_query(per_query: Sequence[Sequence[Candidate]], top_k: int) -> l
         return by_score if by_score != 0 else compare_keys(left, right)
 
     extras.sort(key=cmp_to_key(_extra_order))
-    consolidated.extend(extras)
+    for candidate in extras:
+        append_representative(candidate)
     return truncate(consolidated, multi_query_limit(top_k, len(per_query)))
 
 

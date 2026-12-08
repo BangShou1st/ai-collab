@@ -72,10 +72,18 @@ class Candidate:
 
     @property
     def effective_content(self) -> str:
-        """Java ``effectiveContent()``：有非空白扩展文本时用扩展文本，否则用原文。"""
+        """Content used by rerankers; choose the same parent/window context returned to callers."""
 
-        if self.expanded is not None and self.expanded.strip() != "":
-            return self.expanded
+        parent_context = self.parent_context
+        expanded = self.expanded
+        if (
+            parent_context is not None
+            and parent_context.strip()
+            and (expanded is None or not expanded.strip() or len(parent_context) > len(expanded))
+        ):
+            return parent_context
+        if expanded is not None and expanded.strip():
+            return expanded
         return self.content
 
     def with_rerank(self, score: float, reranker: str) -> Candidate:
