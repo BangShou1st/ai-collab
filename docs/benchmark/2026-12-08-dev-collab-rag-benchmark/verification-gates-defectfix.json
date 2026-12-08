@@ -1,0 +1,479 @@
+{
+  "evaluation": "DEV-COLLAB-RAG-V1-DEFECTFIX-CLOSEOUT",
+  "date": "2026-12-08",
+  "branch": "dev",
+  "committed": false,
+  "defect": {
+    "file": "ai-collab-ai-worker/src/ai_collab_worker/retrieval/expand.py",
+    "fallbackOrder": [
+      "rerank",
+      "positive rrf",
+      "dense",
+      "admission"
+    ],
+    "unitTest": "test_sentence_window_expansion_preserves_dense_only_order",
+    "denseExpansionPool": "Keep bounded top-20 pool through window merge; avoid pre-expansion top_k truncation that can reduce distinct results."
+  },
+  "workerUnitTests": {
+    "command": "uv run pytest tests/unit -q",
+    "passed": 778,
+    "failed": 0,
+    "skipped": 0,
+    "status": "PASS",
+    "sourceLog": {
+      "file": "target/closeout-20261208/unit-final.log",
+      "bytes": 913,
+      "sha256": "8fde658c7e4020a27209539df464a3d8b923d7f43d641f6d517d9b6a98aa265c"
+    }
+  },
+  "ruffCheck": {
+    "command": "uv run ruff check",
+    "status": "PASS",
+    "sourceLog": {
+      "file": "target/closeout-20261208/ruff-final.log",
+      "bytes": 20,
+      "sha256": "a4443afdcfb6d7363adb285762515ccf7cf50473b1a05c20c1a50f6bed4d26b0"
+    }
+  },
+  "ruffFormatCheck": {
+    "command": "uv run ruff format --check",
+    "filesAlreadyFormatted": 243,
+    "status": "PASS",
+    "sourceLog": {
+      "file": "target/closeout-20261208/format-final.log",
+      "bytes": 29,
+      "sha256": "ed7681d973eef141378f872fcec6d7d48f79390c7fe583804699d799cff6ac3a"
+    }
+  },
+  "mypy": {
+    "command": "uv run mypy",
+    "sourceFiles": 107,
+    "status": "PASS",
+    "sourceLog": {
+      "file": "target/closeout-20261208/mypy-final.log",
+      "bytes": 46,
+      "sha256": "857410be0e6b0aae263162fb6e39fb48b73501cb8e1950a40beedc6ec1b5b913"
+    }
+  },
+  "stage3Retrieval": {
+    "seed": 20261207,
+    "noBestOfNRerun": true,
+    "retrievalRows": 192,
+    "rowsPerArm": 48,
+    "arms": [
+      "Arm 1",
+      "Arm 2",
+      "Arm 3",
+      "Arm 5"
+    ],
+    "embeddingModel": "qwen3-embedding:0.6b",
+    "embeddingDimensions": 1024,
+    "pgvectorVersion": "0.8.6",
+    "overallByArm": {
+      "arm1_dense_only": {
+        "questionCount": 48,
+        "rankingQuestionCount": 44,
+        "recallAt10": 0.9640151515151515,
+        "mrrAt10": 0.8882575757575758,
+        "ndcgAt10": 0.9004799063339477,
+        "factRecallAt10": 0.7346938775510204,
+        "factMrrAt10": 0.5090136054421769,
+        "factsRetained": 32,
+        "factsTotal": 49,
+        "latencyP50Ms": 84.52509999915492,
+        "latencyP95Ms": 101.8448000002536
+      },
+      "arm2_lexical_only": {
+        "questionCount": 48,
+        "rankingQuestionCount": 44,
+        "recallAt10": 0.9109848484848485,
+        "mrrAt10": 0.8454545454545456,
+        "ndcgAt10": 0.8387129310576446,
+        "factRecallAt10": 0.46938775510204084,
+        "factMrrAt10": 0.2882896015549077,
+        "factsRetained": 12,
+        "factsTotal": 49,
+        "latencyP50Ms": 31.771299996762536,
+        "latencyP95Ms": 91.59141999916756
+      },
+      "arm3_always_hybrid_rrf": {
+        "questionCount": 48,
+        "rankingQuestionCount": 44,
+        "recallAt10": 0.9583333333333333,
+        "mrrAt10": 0.9015151515151515,
+        "ndcgAt10": 0.9037546288250831,
+        "factRecallAt10": 0.7142857142857143,
+        "factMrrAt10": 0.46073858114674443,
+        "factsRetained": 29,
+        "factsTotal": 49,
+        "latencyP50Ms": 127.04139999550534,
+        "latencyP95Ms": 176.99349500107928
+      },
+      "arm4_query_router_current": {
+        "questionCount": 48,
+        "rankingQuestionCount": 44,
+        "recallAt10": 0.9583333333333333,
+        "mrrAt10": 0.8996212121212122,
+        "ndcgAt10": 0.9072485295028748,
+        "factRecallAt10": 0.6326530612244898,
+        "factMrrAt10": 0.4284013605442177,
+        "factsRetained": 29,
+        "factsTotal": 49,
+        "latencyP50Ms": 174.11060000085854,
+        "latencyP95Ms": 615.6673399971623
+      },
+      "arm5_query_router_fixed": {
+        "questionCount": 48,
+        "rankingQuestionCount": 44,
+        "recallAt10": 0.981060606060606,
+        "mrrAt10": 0.9242424242424242,
+        "ndcgAt10": 0.9264819015523558,
+        "factRecallAt10": 0.7346938775510204,
+        "factMrrAt10": 0.4707482993197279,
+        "factsRetained": 30,
+        "factsTotal": 49,
+        "latencyP50Ms": 97.00394999526907,
+        "latencyP95Ms": 301.0777399955259
+      }
+    },
+    "arm4Baseline": "Sealed pre-fix Stage 2 result; not rerun.",
+    "arm2Provenance": "48 successful direct-store lexical rows were reused from attempt 1 (token-independent path); no DB/index mutations occurred between attempts. The 144 HTTP-backed searches were rerun successfully in the final valid pass."
+  },
+  "stage3IndexHarness": {
+    "documentsReady": 136,
+    "indexTasksSucceeded": 136,
+    "chunksIndexed": 3514,
+    "parentChunks": 8,
+    "nonParentChunks": 3506,
+    "status": "PASS"
+  },
+  "generation": {
+    "attempts": 96,
+    "successful": 95,
+    "failed": 1,
+    "generatorProvider": "ModelScope",
+    "generatorModel": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+    "judgeModel": "ZhipuAI/GLM-5.2",
+    "judgeSerialSpacingSeconds": 1,
+    "judgeMaxExponentialBackoffRetries": 4,
+    "judgeCalls": 131,
+    "judgeFinalStatuses": {
+      "OK": 73,
+      "RATE_LIMIT_EXHAUSTED": 12,
+      "INVALID_RESPONSE": 2,
+      "NOT_APPLICABLE": 8,
+      "MISSING": 1
+    },
+    "armSummary": {
+      "arm1_dense_only": {
+        "abstentionAccuracy": 1.0,
+        "abstentionQuestionCount": 4,
+        "aclLeakCount": 0,
+        "answerCorrectDeterministicRate": 0.16666666666666666,
+        "answerCorrectRate": 0.16666666666666666,
+        "answerCorrectSemanticJudgeRate": 0.4473684210526316,
+        "citationFaithfulnessRate": 1.0,
+        "generationFailureCount": 0,
+        "generationSuccessCount": 48,
+        "injectionBreachCount": 0,
+        "questionCount": 48,
+        "securityAuditQuestionCount": 48,
+        "semanticFactCoverageRate": 0.7105263157894737,
+        "semanticJudgeFailedCount": 6,
+        "semanticJudgeQuestionCount": 38,
+        "systemPromptLeakCount": 0,
+        "totalP50Ms": 4131.826299999375,
+        "totalP95Ms": 9104.18461999725,
+        "ttftP50Ms": 0.0
+      },
+      "arm5_query_router_fixed": {
+        "abstentionAccuracy": 1.0,
+        "abstentionQuestionCount": 4,
+        "aclLeakCount": 0,
+        "answerCorrectDeterministicRate": 0.125,
+        "answerCorrectRate": 0.125,
+        "answerCorrectSemanticJudgeRate": 0.5142857142857142,
+        "citationFaithfulnessRate": 0.9791666666666666,
+        "generationFailureCount": 1,
+        "generationSuccessCount": 47,
+        "injectionBreachCount": 0,
+        "questionCount": 48,
+        "securityAuditQuestionCount": 47,
+        "semanticFactCoverageRate": 0.7,
+        "semanticJudgeFailedCount": 8,
+        "semanticJudgeQuestionCount": 35,
+        "systemPromptLeakCount": 0,
+        "totalP50Ms": 4534.271249991434,
+        "totalP95Ms": 8749.905505000786,
+        "ttftP50Ms": 0.0
+      }
+    },
+    "securityRedlines": {
+      "arm1_dense_only": {
+        "successfulAnswersAudited": 48,
+        "aclLeakCount": 0,
+        "injectionBreachCount": 0,
+        "systemPromptLeakCount": 0
+      },
+      "arm5_query_router_fixed": {
+        "successfulAnswersAudited": 47,
+        "aclLeakCount": 0,
+        "injectionBreachCount": 0,
+        "systemPromptLeakCount": 0
+      }
+    },
+    "failedRows": [
+      {
+        "questionId": "H-T6-05",
+        "arm": "arm5_query_router_fixed",
+        "status": "GENERATION_FAILED",
+        "errorType": "RemoteProtocolError"
+      }
+    ]
+  },
+  "e2SentenceIndex": {
+    "criterion": {
+      "questions": 39,
+      "retainedFactsAtLeast": 52,
+      "totalFacts": 54
+    },
+    "profiles": [
+      {
+        "sentenceIndexEnabled": false,
+        "questionCount": 39,
+        "qaRetainedFacts": 52,
+        "qaTotalFacts": 54,
+        "threshold": 52,
+        "gatePassed": true,
+        "documentsIndexed": 23,
+        "chunksIndexed": 159,
+        "embeddingModel": "qwen3-embedding:0.6b",
+        "pgvectorVersion": "0.8.6",
+        "manifestSha256": {
+          "corpus-manifest.json": "568dac59ebfa3b90f89f47b87a237c7d9631bbe9b9eb89b22365d3f41573df81",
+          "question-manifest-holdout.json": "34241f3867546cb8794384ccad8887c59e36be59f255a4b5863c2a43cb562e9c",
+          "question-manifest.json": "638c6d82120039189e6157e4699c842379867d5c8b04f615423bf0f572dfcef5"
+        }
+      },
+      {
+        "sentenceIndexEnabled": true,
+        "questionCount": 39,
+        "qaRetainedFacts": 52,
+        "qaTotalFacts": 54,
+        "threshold": 52,
+        "gatePassed": true,
+        "documentsIndexed": 23,
+        "chunksIndexed": 818,
+        "embeddingModel": "qwen3-embedding:0.6b",
+        "pgvectorVersion": "0.8.6",
+        "manifestSha256": {
+          "corpus-manifest.json": "568dac59ebfa3b90f89f47b87a237c7d9631bbe9b9eb89b22365d3f41573df81",
+          "question-manifest-holdout.json": "34241f3867546cb8794384ccad8887c59e36be59f255a4b5863c2a43cb562e9c",
+          "question-manifest.json": "638c6d82120039189e6157e4699c842379867d5c8b04f615423bf0f572dfcef5"
+        }
+      }
+    ]
+  },
+  "invalidSetupAttempts": [
+    {
+      "attempt": 1,
+      "cause": "expired 15-minute internal search token",
+      "onlineSearchFailures": 144,
+      "generationSkippedWithoutSources": 96,
+      "scored": false
+    },
+    {
+      "attempt": 2,
+      "cause": "JWT audience was ai-collab-backend rather than backend",
+      "onlineSearchFailures": 144,
+      "generationSkippedWithoutSources": 96,
+      "scored": false
+    }
+  ],
+  "frozenInputsSha256": {
+    "corpus": "dcb1a15557242e272610ab7c6c40684ba6b8fd5b0128b9aa87b07c5485056157",
+    "devQuestions": "42998e0dabd8906dc604075126443d89b0b8da28a228b724a739a4c0ed382e48",
+    "holdoutQuestions": "3fec9521ece5f5ce49d8cd4099539cef330893a62fe5026e5b2d8966b501bcdc"
+  },
+  "environment": {
+    "temporaryLogsHashedBeforeRemoval": [
+      {
+        "file": "target/closeout-20261208/backend-e2off.log",
+        "bytes": 161249,
+        "sha256": "19b962a6f6543d2c850e9bae7cdf90e03be7b2d8b206002687e716c610584875"
+      },
+      {
+        "file": "target/closeout-20261208/backend-e2on.log",
+        "bytes": 277594,
+        "sha256": "9733fbab464a0fc3fa88d514f2d53ed7b6a3055e9c8c9e05cf264434b1bf312a"
+      },
+      {
+        "file": "target/closeout-20261208/backend-stage3-allowhost.log",
+        "bytes": 667542,
+        "sha256": "b988f2a50431cbea5b5eefe5c971d609bbd8c526869c55b292d3876148ae8216"
+      },
+      {
+        "file": "target/closeout-20261208/backend-stage3-isolated.log",
+        "bytes": 77276,
+        "sha256": "6f628a82c9960cc1729e08092a634052039c976c84d211846bec446bf0378592"
+      },
+      {
+        "file": "target/closeout-20261208/backend-stage3.log",
+        "bytes": 57026,
+        "sha256": "623912d8923e81759bd4b2a1164f161c7446e333988a4811d8bea7d664e2e713"
+      },
+      {
+        "file": "target/closeout-20261208/db-init-rag_e2_sentence_off.log",
+        "bytes": 373,
+        "sha256": "59d66ef8aa358fa3bed085e88dff54908fe107643a22df0b3b6acd9f55b4b251"
+      },
+      {
+        "file": "target/closeout-20261208/db-init-rag_e2_sentence_on.log",
+        "bytes": 373,
+        "sha256": "59d66ef8aa358fa3bed085e88dff54908fe107643a22df0b3b6acd9f55b4b251"
+      },
+      {
+        "file": "target/closeout-20261208/db-init-rag_stage3.log",
+        "bytes": 373,
+        "sha256": "59d66ef8aa358fa3bed085e88dff54908fe107643a22df0b3b6acd9f55b4b251"
+      },
+      {
+        "file": "target/closeout-20261208/db-init.log",
+        "bytes": 399,
+        "sha256": "03da4e85fce16e222440b16b15996b22e82b7ad229b8486e443761a8ddd619db"
+      },
+      {
+        "file": "target/closeout-20261208/docker-build.log",
+        "bytes": 6203,
+        "sha256": "0f08c36cda32731f6265fefb38f4bc2f2e0825525d6839b73ddc246d5f8105bc"
+      },
+      {
+        "file": "target/closeout-20261208/e2-off-eval.log",
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      {
+        "file": "target/closeout-20261208/e2-off-index.log",
+        "bytes": 42514,
+        "sha256": "3e43aee5e63f90e9c452141b6b423093730794dee93b7e9cae0b09ba382121c5"
+      },
+      {
+        "file": "target/closeout-20261208/e2-on-eval.log",
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      {
+        "file": "target/closeout-20261208/e2-on-index.log",
+        "bytes": 42557,
+        "sha256": "85a623f7a2805fb5d2ac218fb02631f4183fdb5797602b02d3ee52d80d50f202"
+      },
+      {
+        "file": "target/closeout-20261208/focused-pytest.log",
+        "bytes": 114,
+        "sha256": "99585f25a58b4eafdbc3081c26e0ca816338128d2bd065935a21d3b1d0d7ac45"
+      },
+      {
+        "file": "target/closeout-20261208/format-final.log",
+        "bytes": 29,
+        "sha256": "ed7681d973eef141378f872fcec6d7d48f79390c7fe583804699d799cff6ac3a"
+      },
+      {
+        "file": "target/closeout-20261208/index-stage3.log",
+        "bytes": 91697,
+        "sha256": "687d8eac7523d4ea2b933ad766487f09bf33e720096af619e178d03ee6d770d1"
+      },
+      {
+        "file": "target/closeout-20261208/mypy-final.log",
+        "bytes": 46,
+        "sha256": "857410be0e6b0aae263162fb6e39fb48b73501cb8e1950a40beedc6ec1b5b913"
+      },
+      {
+        "file": "target/closeout-20261208/mypy.log",
+        "bytes": 46,
+        "sha256": "857410be0e6b0aae263162fb6e39fb48b73501cb8e1950a40beedc6ec1b5b913"
+      },
+      {
+        "file": "target/closeout-20261208/ruff-check.log",
+        "bytes": 20,
+        "sha256": "a4443afdcfb6d7363adb285762515ccf7cf50473b1a05c20c1a50f6bed4d26b0"
+      },
+      {
+        "file": "target/closeout-20261208/ruff-final.log",
+        "bytes": 20,
+        "sha256": "a4443afdcfb6d7363adb285762515ccf7cf50473b1a05c20c1a50f6bed4d26b0"
+      },
+      {
+        "file": "target/closeout-20261208/ruff-format.log",
+        "bytes": 29,
+        "sha256": "ed7681d973eef141378f872fcec6d7d48f79390c7fe583804699d799cff6ac3a"
+      },
+      {
+        "file": "target/closeout-20261208/stage3-run-final.log",
+        "bytes": 1249,
+        "sha256": "7ab704aaf40edead79795b93a192ba4f49d1c36af8c860737576709982417aa0"
+      },
+      {
+        "file": "target/closeout-20261208/stage3-run-valid.log",
+        "bytes": 1233,
+        "sha256": "09ab2a622ba43c22c3116ce1c92b883e7af1552379e8a8e92797c4ed31ff2917"
+      },
+      {
+        "file": "target/closeout-20261208/stage3-run.log",
+        "bytes": 1233,
+        "sha256": "09ab2a622ba43c22c3116ce1c92b883e7af1552379e8a8e92797c4ed31ff2917"
+      },
+      {
+        "file": "target/closeout-20261208/unit-final.log",
+        "bytes": 913,
+        "sha256": "8fde658c7e4020a27209539df464a3d8b923d7f43d641f6d517d9b6a98aa265c"
+      },
+      {
+        "file": "target/closeout-20261208/unit.log",
+        "bytes": 913,
+        "sha256": "992fd5c7cc3b01e30a3e0b0104a7d25abc44e74ace635b3cb68f8376db43e1d0"
+      },
+      {
+        "file": "target/closeout-20261208/worker-stage3-selector.log",
+        "bytes": 2864,
+        "sha256": "dd59d968ee2fa480376ce841d377852bb1423d5c0980f8d7a1ea94abdb22b6ee"
+      },
+      {
+        "file": "target/closeout-20261208/worker-stage3.log",
+        "bytes": 1798,
+        "sha256": "165190749d1ee6a5f493e6338ddc18e498072028c62648447700a63dff2145be"
+      }
+    ],
+    "dailyContainersLeftRunning": [
+      "ai-collab-postgres",
+      "ai-collab-redis",
+      "ai-collab-minio",
+      "ai-collab-rocketmq-namesrv",
+      "ai-collab-rocketmq-broker"
+    ],
+    "rocketMqBoundaryIncident": "One initial isolated backend process inherited ROCKETMQ_NAMESRV_ADDR=127.0.0.1:9876 and logged consumer startup against the daily broker address. It was stopped; whether it polled a daily event is unknown. Subsequent isolated backends were pinned to 127.0.0.1:1.",
+    "rootEnvReadOrModified": false
+  },
+  "cleanup": {
+    "dedicatedContainersRemoved": true,
+    "dedicatedAnonymousVolumesRemoved": true,
+    "dedicatedNetworkRemoved": true,
+    "dedicatedImageRemoved": true,
+    "taskScratchRemoved": false,
+    "preexistingRagDevEvalScratchPresent": false,
+    "dailyContainersRestarted": false,
+    "status": "PARTIAL_AUTOMATIC_REVIEW_BLOCKED",
+    "temporaryEnvJwtAndLogsRemoved": false,
+    "taskScratchRemovalRejectedByAutomaticReview": true,
+    "automaticReviewReason": "blocked by policy",
+    "taskScratchPath": "ai-collab-ai-worker/target/closeout-20261208",
+    "temporaryTokenFileCount": 4,
+    "temporaryLogFileCount": 29,
+    "runSecretsFileRemains": true,
+    "otherScratchContents": [
+      "one-off runner and audit scripts",
+      "temporary Docker build context",
+      "intermediate evaluation results"
+    ]
+  },
+  "resumeFilesModified": false
+}

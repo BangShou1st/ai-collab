@@ -15,6 +15,7 @@
 | `harness-workspace-mq-fusion.md` | Agent Harness、文档记忆失效、RAG 引用 | 本地合成验收项目的时间、审批与来源失效规则 | `harness-workspace-mq-fusion` 六场景本地验收 |
 | `p4-rag-answer-quality-01/灰度发布与回滚规范.md` | 发布管理 | 灰度发布流程、核心指标观察、回滚触发条件 | P4-KNOWLEDGE-REAL-E2E-01 浏览器 E2E 引用与多文档验收 |
 | `p9-rag-generalization-01/`（23 篇） | 设备维护 / 服务交接 / 资产盘点 / 审批与合同 / 技术变更 / 审计核对（全新业务域，独立于 P4 冻结集） | G01–G08 泛化维度合成语料：长文档信息稀释、跨文档组合、同文档互补、多版本冲突、条件与例外、相似文本不同来源、无答案与注入、自然语言改写 | `P9RagGeneralizationPostgresTest` 独立泛化基准（`AI_REAL_OLLAMA_RETRIEVAL=true` 门控） |
+| `dev-collab-rag-v1/`（136 篇 = 核心 36 + 背景 100） | 研发团队协作业务域：架构与中间件设计、API 契约与错误码、线上故障 Runbook、规范演进与 RFC、会议纪要、受限权限与外部注入 | 72 题（dev 24 / holdout 48）分 T1–T6 六层：常规语义改写、精确标识符（孪生错误码 / 路径 / 配置键 / Redis Key / 驼峰类名）、长文档定位与跨文档对比、版本演进冲突与结构化过滤、业务内 ACL 权限隔离、无据拒答与提示注入 | `RAG-DEV-EVAL-2026-12-07` 研发协作 RAG 专项测评（Arm 1–6 检索消融 + 端到端生成） |
 
 ---
 
@@ -35,6 +36,24 @@
 `p10-evaluation-question-set.json`：P10-RAG-ANSWER-QUALITY-01 冻结回答质量评测子集
 （14 题，派生自上述 P9 冻结标注，未改动原标注；机械评分规则内嵌）。
 `p10-real-generation-03-agent-scenarios.json`：P10-REAL-GENERATION-03 冻结 Agent 场景清单（20 个场景），供受门禁保护的 PostgreSQL 端到端评测读取；不含凭据。
+
+`dev-collab-rag-v1/`：`RAG-DEV-EVAL-2026-12-07` 研发协作 RAG 专项测评冻结集，136 篇合成文档
+（UTF-8 无 BOM）= 核心研发语料 36 篇（R1 架构与中间件设计 8 / R2 API 契约与错误码 8 /
+R3 线上故障 Runbook 6 / R4 规范演进与 RFC 6 / R5 会议纪要 5 / R6 受限权限与外部注入 3）
++ `B-Noise` 背景干扰池 100 篇，用于把候选密度拉到生产级规模。题集 72 题（`dev 24` /
+`holdout 48`）按 T1–T6 分层：T1 常规语义 15、T2 精确标识符 21（T2a 报错码与变更单号 /
+T2b API 路径与配置键与 Redis Key / T2c 文件名版本号驼峰类名）、T3 长文档定位与跨文档对比 12、
+T4 版本演进冲突与结构化过滤 10、T5 业务内 ACL 权限隔离 7、T6 无据拒答与提示注入 7。
+冻结清单为 `corpus-manifest.json`（覆盖全部 136 篇，记录 `filename` / `family` / `split` /
+`codePoints` / `sha256`）、`question-manifest-dev.json`（24 题）与
+`question-manifest-holdout.json`（48 题）。清单为 canonical JSON（键按 Unicode 码点升序、
+无空白、无尾随换行），SHA-256 逐文件校验口径复用 `ai_collab_worker.eval.canonical`。
+`expectedRoute` 记录 `QueryRouter` 分支标签（`STRUCTURED` / `COMPLEX` /
+`EXACT_IDENTIFIER` / `FAST` / `DEFAULT` / `ROUTING_ERROR_FALLBACK`），其中
+`ROUTING_ERROR_FALLBACK` 与落在驼峰类名题上的 `DEFAULT` 如实记录规格书 §2 H2 隐患的现状行为。
+`holdout` 为方法学保留集：冻结后不得依据其结果调整生产检索规则、评测参数或标注。
+评测标注（facts/distractFacts marker）只允许用于离线评分，严禁参与检索、来源选择或查询构造。
+规格书见 `docs/design/dev-collab-rag-eval-and-remediation-2026-12-07.md`。
 
 1. **统一编码**：
    - 所有测试语料文件必须使用 **UTF-8（无 BOM）** 编码保存，避免在 Windows 与 Linux/CI 环境间产生跨平台字符集差异。

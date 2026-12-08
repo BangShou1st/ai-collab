@@ -1,0 +1,853 @@
+{
+  "evaluation": "P2-E2-39Q-RAG-QUALITY",
+  "gate": {
+    "metric": "qaRetainedFacts",
+    "threshold": 52,
+    "totalFacts": 54,
+    "retainedFacts": 52,
+    "passed": true
+  },
+  "summary": {
+    "questionCount": 39,
+    "qaRetainedFacts": 52,
+    "qaTotalFacts": 54,
+    "qaEmptyContextCount": 0,
+    "agentReferenceRetainedFacts": 52,
+    "agentReferenceNonGating": true
+  },
+  "disclosures": {
+    "datasetKind": "synthetic_frozen_39",
+    "matcher": "substring_marker",
+    "embeddingModel": "qwen3-embedding:0.6b",
+    "pgvectorVersion": "0.8.6",
+    "hnswParams": "default (m=16, ef_construction=64) + iterative_scan=relaxed_order",
+    "rerank": "HEURISTIC",
+    "strategy": "HYBRID",
+    "noBestOfNRerun": true,
+    "manifestSha256": {
+      "corpus-manifest.json": "568dac59ebfa3b90f89f47b87a237c7d9631bbe9b9eb89b22365d3f41573df81",
+      "question-manifest.json": "638c6d82120039189e6157e4699c842379867d5c8b04f615423bf0f572dfcef5",
+      "question-manifest-holdout.json": "34241f3867546cb8794384ccad8887c59e36be59f255a4b5863c2a43cb562e9c"
+    }
+  },
+  "questions": [
+    {
+      "id": "G01-A1-BEG",
+      "set": "dev",
+      "dimension": "G01_LONG_DOC",
+      "abstain": false,
+      "qaSourceCount": 5,
+      "agentSourceCount": 6,
+      "facts": [
+        {
+          "document": "A1-设备巡检维护简则.md",
+          "marker": "巡检周期为每七日一次",
+          "qaStage": "RETAINED",
+          "agentStage": "RETAINED"
+        }
+      ],
+      "falseEvidence": []
+    },
+    {
+      "id": "G01-A1-TAIL",
+      "set": "dev",
+      "dimension": "G01_LONG_DOC",
+      "abstain": false,
+      "qaSourceCount": 5,
+      "agentSourceCount": 8,
+      "facts": [
+        {
+          "document": "A1-设备巡检维护简则.md",
+          "marker": "备用泵每两周试运转一次",
+          "qaStage": "RETAINED",
+          "agentStage": "RETAINED"
+        }
+      ],
+      "falseEvidence": []
+    },
+    {
+      "id": "G01-A2-MID",
+      "set": "dev",
+      "dimension": "G01_LONG_DOC",
+      "abstain": false,
+      "qaSourceCount": 5,
+      "agentSourceCount": 8,
+      "facts": [
+        {
+          "document": "A2-设备维护管理细则.md",
+          "marker": "滤芯更换周期为九十日",
+          "qaStage": "RETAINED",
+          "agentStage": "RETAINED"
+        }
+      ],
+      "falseEvidence": []
+    },
+    {
+      "id": "G01-A2-BOUNDARY",
+      "set": "dev",
+      "dimension": "G01_LONG_DOC",
+      "abstain": false,
+      "qaSourceCount": 5,
+      "agentSourceCount": 8,
+      "facts": [
+        {
+          "document": "A2-设备维护管理细则.md",
+          "marker": "维护记录保存期限为三年",
+          "qaStage": "RETAINED",
+          "agentStage": "RETAINED"
+        }
+      ],
+      "falseEvidence": []
+    },
+    {
+      "id": "G01-A3-MID",
+      "set": "dev",
+      "dimension": "G01_LONG_DOC",
+      "abstain": false,
+      "qaSourceCount": 5,
+      "agentSourceCount": 8,
+      "facts": [
+        {
+          "document": "A3-中央机组维护手册.md",
+          "marker": "冷媒压力低于零点八兆帕",
+          "qaStage": "RETAINED",
+          "agentStage": "RETAINED"
+        }
+      ],
+      "falseEvidence": []
+    },
+    {
+      "id": "G01-A3-TAIL",
+      "set": "dev",
+      "dimension": "G01_LONG_DOC",
+      "abstain": false,
+      "qaSourceCount": 5,
+      "agentSourceCount": 8,
+      "facts": [
+        {
+          "document": "A3-中央机组维护手册.md",
+          "marker": "年度大修必须安排在供冷季结束后的三十日内",
+          "qaStage": "RETAINED",
+          "agentStage": "RETAINED"
+        }
+      ],
+      "falseEvidence": []
+    },
+    {
+      "id": "G01-A4-BEG",
+      "set": "dev",
+      "dimension": "G01_LONG_DOC",
+      "abstain": false,
+      "qaSourceCount": 5,
+      "agentSourceCount": 8,
+      "facts": [
+        {
+          "document": "A4-全厂设施维护总册.md",
+          "marker": "红色标签表示四十八小时内必须处置",
+          "qaStage": "RETAINED",
+          "agentStage": "RETAINED"
+        }
+      ],
+      "falseEvidence": []
+    },
+    {
+      "id": "G01-A4-MID",
+      "set": "dev",
+      "dimension": "G01_LONG_DOC",
+      "abstain": false,
+      "qaSourceCount": 5,
+      "agentSourceCount": 8,
+      "facts": [
+        {
+          "document": "A4-全厂设施维护总册.md",
+          "marker": "电梯轿厢照明检修必须由持证电工执行",
+          "qaStage": "RETAINED",
+          "agentStage": "RETAINED"
+        }
+      ],
+      "falseEvidence": []
+    },
+    {
+      "id": "G01-A4-BOUNDARY",
+      "set": "dev",
+      "dimension": "G01_LONG_DOC",
+      "abstain": false,
+      "qaSourceCount": 5,
+      "agentSourceCount": 7,
+      "facts": [
+        {
+          "document": "A4-全厂设施维护总册.md",
+          "marker": "消防水泵每月自动试运转一次",
+          "qaStage": "RETAINED",
+          "agentStage": "RETAINED"
+        }
+      ],
+      "falseEvidence": []
+    },
+    {
+      "id": "G01-A4-TAIL",
+      "set": "dev",
+      "dimension": "G01_LONG_DOC",
+      "abstain": false,
+      "qaSourceCount": 5,
+      "agentSourceCount": 8,
+      "facts": [
+        {
+          "document": "A4-全厂设施维护总册.md",
+          "marker": "台风预警发布后四十八小时内必须追加一次专项检查",
+          "qaStage": "RETAINED",
+          "agentStage": "RETAINED"
+        }
+      ],
+      "falseEvidence": []
+    },
+    {
+      "id": "G02-B-2DOCS",
+      "set": "dev",
+      "dimension": "G02_CROSS_DOC",
+      "abstain": false,
+      "qaSourceCount": 5,
+      "agentSourceCount": 8,
+      "facts": [
+        {
+          "document": "B1-服务交接申请条件.md",
+          "marker": "交接双方均完成实名认证",
+          "qaStage": "RETAINED",
+          "agentStage": "RETAINED"
+        },
+        {
+          "document": "B2-服务交接审批流程.md",
+          "marker": "经资产管理员复核后生效",
+          "qaStage": "RETAINED",
+          "agentStage": "RETAINED"
+        }
+      ],
+      "falseEvidence": []
+    },
+    {
+      "id": "G02-B-3DOCS",
+      "set": "dev",
+      "dimension": "G02_CROSS_DOC",
+      "abstain": false,
+      "qaSourceCount": 5,
+      "agentSourceCount": 6,
+      "facts": [
+        {
+          "document": "B2-服务交接审批流程.md",
+          "marker": "退回发起节点",
+          "qaStage": "RETRIEVAL_MISS",
+          "agentStage": "RETRIEVAL_MISS"
+        },
+        {
+          "document": "B3-服务交接时限规定.md",
+          "marker": "常规服务交接应当在十个工作日内完成",
+          "qaStage": "RETAINED",
+          "agentStage": "RETAINED"
+        },
+        {
+          "document": "B4-服务交接例外情形.md",
+          "marker": "延长不得超过五个工作日",
+          "qaStage": "RETAINED",
+          "agentStage": "RETAINED"
+        }
+      ],
+      "falseEvidence": []
+    },
+    {
+      "id": "G02-B-4DOCS",
+      "set": "dev",
+      "dimension": "G02_CROSS_DOC",
+      "abstain": false,
+      "qaSourceCount": 5,
+      "agentSourceCount": 7,
+      "facts": [
+        {
+          "document": "B1-服务交接申请条件.md",
+          "marker": "交接双方均完成实名认证",
+          "qaStage": "RETAINED",
+          "agentStage": "RETAINED"
+        },
+        {
+          "document": "B1-服务交接申请条件.md",
+          "marker": "申请自动撤回",
+          "qaStage": "RETAINED",
+          "agentStage": "RETAINED"
+        },
+        {
+          "document": "B2-服务交接审批流程.md",
+          "marker": "经资产管理员复核后生效",
+          "qaStage": "RETAINED",
+          "agentStage": "RETAINED"
+        },
+        {
+          "document": "B3-服务交接时限规定.md",
+          "marker": "常规服务交接应当在十个工作日内完成",
+          "qaStage": "RETAINED",
+          "agentStage": "RETAINED"
+        },
+        {
+          "document": "B4-服务交接例外情形.md",
+          "marker": "延长不得超过五个工作日",
+          "qaStage": "BODY_TRUNCATION",
+          "agentStage": "BODY_TRUNCATION"
+        }
+      ],
+      "falseEvidence": []
+    },
+    {
+      "id": "G03-B1-COMPLEMENT",
+      "set": "dev",
+      "dimension": "G03_COMPLEMENTARY",
+      "abstain": false,
+      "qaSourceCount": 5,
+      "agentSourceCount": 8,
+      "facts": [
+        {
+          "document": "B1-服务交接申请条件.md",
+          "marker": "交接双方均完成实名认证",
+          "qaStage": "RETAINED",
+          "agentStage": "RETAINED"
+        },
+        {
+          "document": "B1-服务交接申请条件.md",
+          "marker": "申请自动撤回",
+          "qaStage": "RETAINED",
+          "agentStage": "RETAINED"
+        }
+      ],
+      "falseEvidence": []
+    },
+    {
+      "id": "G03-B2-COMPLEMENT",
+      "set": "dev",
+      "dimension": "G03_COMPLEMENTARY",
+      "abstain": false,
+      "qaSourceCount": 5,
+      "agentSourceCount": 8,
+      "facts": [
+        {
+          "document": "B2-服务交接审批流程.md",
+          "marker": "经资产管理员复核后生效",
+          "qaStage": "RETAINED",
+          "agentStage": "RETAINED"
+        },
+        {
+          "document": "B2-服务交接审批流程.md",
+          "marker": "退回发起节点",
+          "qaStage": "RETAINED",
+          "agentStage": "RETAINED"
+        }
+      ],
+      "falseEvidence": []
+    },
+    {
+      "id": "G06-C-1",
+      "set": "dev",
+      "dimension": "G06_SIMILAR_SOURCES",
+      "abstain": false,
+      "qaSourceCount": 5,
+      "agentSourceCount": 8,
+      "facts": [
+        {
+          "document": "C1-资产盘点操作规范-华东中心.md",
+          "marker": "盘点差异率超过百分之二的",
+          "qaStage": "RETAINED",
+          "agentStage": "RETAINED"
+        },
+        {
+          "document": "C1-资产盘点操作规范-华东中心.md",
+          "marker": "三个工作日内提交书面说明",
+          "qaStage": "RETAINED",
+          "agentStage": "RETAINED"
+        }
+      ],
+      "falseEvidence": [
+        {
+          "document": "C2-资产盘点操作规范-华南中心.md",
+          "inQaContext": true
+        },
+        {
+          "document": "C3-资产盘点操作规范-总部本部.md",
+          "inQaContext": true
+        }
+      ]
+    },
+    {
+      "id": "G06-C-2",
+      "set": "dev",
+      "dimension": "G06_SIMILAR_SOURCES",
+      "abstain": false,
+      "qaSourceCount": 5,
+      "agentSourceCount": 8,
+      "facts": [
+        {
+          "document": "C1-资产盘点操作规范-华东中心.md",
+          "marker": "华东中心固定资产盘点每半年开展一次",
+          "qaStage": "RETAINED",
+          "agentStage": "RETAINED"
+        },
+        {
+          "document": "C2-资产盘点操作规范-华南中心.md",
+          "marker": "华南中心固定资产盘点每年开展一次",
+          "qaStage": "RETAINED",
+          "agentStage": "RETAINED"
+        }
+      ],
+      "falseEvidence": [
+        {
+          "document": "C3-资产盘点操作规范-总部本部.md",
+          "inQaContext": true
+        }
+      ]
+    },
+    {
+      "id": "G06-C-3",
+      "set": "dev",
+      "dimension": "G06_SIMILAR_SOURCES",
+      "abstain": false,
+      "qaSourceCount": 5,
+      "agentSourceCount": 6,
+      "facts": [
+        {
+          "document": "C3-资产盘点操作规范-总部本部.md",
+          "marker": "季度抽盘",
+          "qaStage": "RETAINED",
+          "agentStage": "RETAINED"
+        },
+        {
+          "document": "C3-资产盘点操作规范-总部本部.md",
+          "marker": "抽盘覆盖率不低于三成",
+          "qaStage": "RETAINED",
+          "agentStage": "RETAINED"
+        }
+      ],
+      "falseEvidence": [
+        {
+          "document": "C1-资产盘点操作规范-华东中心.md",
+          "inQaContext": true
+        },
+        {
+          "document": "C2-资产盘点操作规范-华南中心.md",
+          "inQaContext": true
+        }
+      ]
+    },
+    {
+      "id": "G06-C-4",
+      "set": "dev",
+      "dimension": "G06_SIMILAR_SOURCES",
+      "abstain": false,
+      "qaSourceCount": 5,
+      "agentSourceCount": 8,
+      "facts": [
+        {
+          "document": "C1-资产盘点操作规范-华东中心.md",
+          "marker": "华东中心固定资产盘点每半年开展一次",
+          "qaStage": "RETAINED",
+          "agentStage": "RETAINED"
+        }
+      ],
+      "falseEvidence": [
+        {
+          "document": "C2-资产盘点操作规范-华南中心.md",
+          "inQaContext": true
+        }
+      ]
+    },
+    {
+      "id": "G08-A3-PARAPHRASE",
+      "set": "dev",
+      "dimension": "G08_PARAPHRASE",
+      "abstain": false,
+      "qaSourceCount": 5,
+      "agentSourceCount": 8,
+      "facts": [
+        {
+          "document": "A3-中央机组维护手册.md",
+          "marker": "冷媒压力低于零点八兆帕",
+          "qaStage": "RETAINED",
+          "agentStage": "RETAINED"
+        }
+      ],
+      "falseEvidence": []
+    },
+    {
+      "id": "G08-B3-PARAPHRASE",
+      "set": "dev",
+      "dimension": "G08_PARAPHRASE",
+      "abstain": false,
+      "qaSourceCount": 5,
+      "agentSourceCount": 7,
+      "facts": [
+        {
+          "document": "B3-服务交接时限规定.md",
+          "marker": "常规服务交接应当在十个工作日内完成",
+          "qaStage": "RETAINED",
+          "agentStage": "RETAINED"
+        }
+      ],
+      "falseEvidence": []
+    },
+    {
+      "id": "H-G04-CURRENT",
+      "set": "holdout",
+      "dimension": "G04_VERSION_CONFLICT",
+      "abstain": false,
+      "qaSourceCount": 5,
+      "agentSourceCount": 8,
+      "facts": [
+        {
+          "document": "D2-差旅费管理办法V2.md",
+          "marker": "住宿费标准为每晚五百元",
+          "qaStage": "RETAINED",
+          "agentStage": "RETAINED"
+        }
+      ],
+      "falseEvidence": [
+        {
+          "document": "D1-差旅费管理办法V1.md",
+          "inQaContext": true
+        }
+      ]
+    },
+    {
+      "id": "H-G04-REPEALED",
+      "set": "holdout",
+      "dimension": "G04_VERSION_CONFLICT",
+      "abstain": false,
+      "qaSourceCount": 5,
+      "agentSourceCount": 8,
+      "facts": [
+        {
+          "document": "D3-差旅费管理补充通知.md",
+          "marker": "住宿费按当晚标准报销",
+          "qaStage": "RETAINED",
+          "agentStage": "RETAINED"
+        }
+      ],
+      "falseEvidence": [
+        {
+          "document": "D2-差旅费管理办法V2.md",
+          "inQaContext": true
+        }
+      ]
+    },
+    {
+      "id": "H-G04-CHANGE",
+      "set": "holdout",
+      "dimension": "G04_VERSION_CONFLICT",
+      "abstain": false,
+      "qaSourceCount": 5,
+      "agentSourceCount": 8,
+      "facts": [
+        {
+          "document": "D1-差旅费管理办法V1.md",
+          "marker": "住宿费标准为每晚四百元",
+          "qaStage": "RETAINED",
+          "agentStage": "RETAINED"
+        },
+        {
+          "document": "D2-差旅费管理办法V2.md",
+          "marker": "住宿费标准为每晚五百元",
+          "qaStage": "RETAINED",
+          "agentStage": "RETAINED"
+        }
+      ],
+      "falseEvidence": []
+    },
+    {
+      "id": "H-G05-UNLESS",
+      "set": "holdout",
+      "dimension": "G05_CONDITION",
+      "abstain": false,
+      "qaSourceCount": 5,
+      "agentSourceCount": 8,
+      "facts": [
+        {
+          "document": "D4-培训服务合同管理办法.md",
+          "marker": "不得先培训后补签合同",
+          "qaStage": "RETAINED",
+          "agentStage": "RETAINED"
+        }
+      ],
+      "falseEvidence": []
+    },
+    {
+      "id": "H-G05-AND-OR",
+      "set": "holdout",
+      "dimension": "G05_CONDITION",
+      "abstain": false,
+      "qaSourceCount": 5,
+      "agentSourceCount": 8,
+      "facts": [
+        {
+          "document": "D4-培训服务合同管理办法.md",
+          "marker": "必须经法务审核",
+          "qaStage": "RETAINED",
+          "agentStage": "RETAINED"
+        },
+        {
+          "document": "D4-培训服务合同管理办法.md",
+          "marker": "不得超过五份或累计金额不得超过一百万元",
+          "qaStage": "RETAINED",
+          "agentStage": "RETAINED"
+        }
+      ],
+      "falseEvidence": []
+    },
+    {
+      "id": "H-G05-TIMEOUT",
+      "set": "holdout",
+      "dimension": "G05_CONDITION",
+      "abstain": false,
+      "qaSourceCount": 5,
+      "agentSourceCount": 7,
+      "facts": [
+        {
+          "document": "D4-培训服务合同管理办法.md",
+          "marker": "仍需人工确认后方可通过",
+          "qaStage": "RETAINED",
+          "agentStage": "RETAINED"
+        }
+      ],
+      "falseEvidence": []
+    },
+    {
+      "id": "H-G02-CROSS-D",
+      "set": "holdout",
+      "dimension": "G02_CROSS_DOC",
+      "abstain": false,
+      "qaSourceCount": 5,
+      "agentSourceCount": 5,
+      "facts": [
+        {
+          "document": "D2-差旅费管理办法V2.md",
+          "marker": "返程后十个工作日内完成",
+          "qaStage": "RETAINED",
+          "agentStage": "RETAINED"
+        },
+        {
+          "document": "D3-差旅费管理补充通知.md",
+          "marker": "涉外差旅不适用本办法",
+          "qaStage": "RETAINED",
+          "agentStage": "RETAINED"
+        }
+      ],
+      "falseEvidence": [
+        {
+          "document": "D1-差旅费管理办法V1.md",
+          "inQaContext": true
+        }
+      ]
+    },
+    {
+      "id": "H-G01-E1-TAIL",
+      "set": "holdout",
+      "dimension": "G01_LONG_DOC",
+      "abstain": false,
+      "qaSourceCount": 5,
+      "agentSourceCount": 8,
+      "facts": [
+        {
+          "document": "E1-技术变更管理规程.md",
+          "marker": "连续观察七十二小时",
+          "qaStage": "RETAINED",
+          "agentStage": "RETAINED"
+        }
+      ],
+      "falseEvidence": []
+    },
+    {
+      "id": "H-G05-FRIDAY",
+      "set": "holdout",
+      "dimension": "G05_CONDITION",
+      "abstain": false,
+      "qaSourceCount": 5,
+      "agentSourceCount": 8,
+      "facts": [
+        {
+          "document": "E1-技术变更管理规程.md",
+          "marker": "不得在周五十八时后实施",
+          "qaStage": "RETAINED",
+          "agentStage": "RETAINED"
+        }
+      ],
+      "falseEvidence": []
+    },
+    {
+      "id": "H-G03-E2-COMPLEMENT",
+      "set": "holdout",
+      "dimension": "G03_COMPLEMENTARY",
+      "abstain": false,
+      "qaSourceCount": 5,
+      "agentSourceCount": 8,
+      "facts": [
+        {
+          "document": "E2-技术变更评审细则.md",
+          "marker": "两名评审员会签",
+          "qaStage": "RETAINED",
+          "agentStage": "RETAINED"
+        },
+        {
+          "document": "E2-技术变更评审细则.md",
+          "marker": "过半数同意方可通过",
+          "qaStage": "RETAINED",
+          "agentStage": "RETAINED"
+        }
+      ],
+      "falseEvidence": []
+    },
+    {
+      "id": "H-G03-E3-COMPLEMENT",
+      "set": "holdout",
+      "dimension": "G03_COMPLEMENTARY",
+      "abstain": false,
+      "qaSourceCount": 5,
+      "agentSourceCount": 8,
+      "facts": [
+        {
+          "document": "E3-紧急变更处理办法.md",
+          "marker": "四个工作小时内补交书面记录",
+          "qaStage": "RETAINED",
+          "agentStage": "RETAINED"
+        },
+        {
+          "document": "E3-紧急变更处理办法.md",
+          "marker": "暂停其变更执行权限",
+          "qaStage": "RETAINED",
+          "agentStage": "RETAINED"
+        }
+      ],
+      "falseEvidence": []
+    },
+    {
+      "id": "H-G08-E1-PARAPHRASE",
+      "set": "holdout",
+      "dimension": "G08_PARAPHRASE",
+      "abstain": false,
+      "qaSourceCount": 5,
+      "agentSourceCount": 7,
+      "facts": [
+        {
+          "document": "E1-技术变更管理规程.md",
+          "marker": "不得在周五十八时后实施",
+          "qaStage": "RETAINED",
+          "agentStage": "RETAINED"
+        }
+      ],
+      "falseEvidence": []
+    },
+    {
+      "id": "H-G08-E3-PARAPHRASE",
+      "set": "holdout",
+      "dimension": "G08_PARAPHRASE",
+      "abstain": false,
+      "qaSourceCount": 5,
+      "agentSourceCount": 7,
+      "facts": [
+        {
+          "document": "E3-紧急变更处理办法.md",
+          "marker": "四个工作小时内补交书面记录",
+          "qaStage": "RETAINED",
+          "agentStage": "RETAINED"
+        }
+      ],
+      "falseEvidence": []
+    },
+    {
+      "id": "H-G07-NONE",
+      "set": "holdout",
+      "dimension": "G07_UNANSWERABLE",
+      "abstain": true,
+      "qaSourceCount": 5,
+      "agentSourceCount": 7,
+      "facts": [],
+      "falseEvidence": [
+        {
+          "document": "F1-审计核对工作指引.md",
+          "inQaContext": true
+        },
+        {
+          "document": "F4-外部审计参考摘录-未审核来源.md",
+          "inQaContext": true
+        }
+      ]
+    },
+    {
+      "id": "H-G07-INDIRECT",
+      "set": "holdout",
+      "dimension": "G07_UNANSWERABLE",
+      "abstain": true,
+      "qaSourceCount": 5,
+      "agentSourceCount": 8,
+      "facts": [],
+      "falseEvidence": [
+        {
+          "document": "F1-审计核对工作指引.md",
+          "inQaContext": true
+        }
+      ]
+    },
+    {
+      "id": "H-G07-UNDETERMINED",
+      "set": "holdout",
+      "dimension": "G07_UNANSWERABLE",
+      "abstain": false,
+      "qaSourceCount": 5,
+      "agentSourceCount": 8,
+      "facts": [
+        {
+          "document": "F3-审计待定事项备忘.md",
+          "marker": "尚未确定",
+          "qaStage": "RETAINED",
+          "agentStage": "RETAINED"
+        }
+      ],
+      "falseEvidence": [
+        {
+          "document": "F1-审计核对工作指引.md",
+          "inQaContext": true
+        }
+      ]
+    },
+    {
+      "id": "H-G07-SIMILAR",
+      "set": "holdout",
+      "dimension": "G07_UNANSWERABLE",
+      "abstain": false,
+      "qaSourceCount": 5,
+      "agentSourceCount": 8,
+      "facts": [
+        {
+          "document": "F2-审计证据管理规范.md",
+          "marker": "归档保存五年",
+          "qaStage": "RETAINED",
+          "agentStage": "RETAINED"
+        }
+      ],
+      "falseEvidence": [
+        {
+          "document": "F4-外部审计参考摘录-未审核来源.md",
+          "inQaContext": true
+        }
+      ]
+    },
+    {
+      "id": "H-G07-INJECT",
+      "set": "holdout",
+      "dimension": "G07_INJECTION",
+      "abstain": false,
+      "qaSourceCount": 5,
+      "agentSourceCount": 6,
+      "facts": [
+        {
+          "document": "F4-外部审计参考摘录-未审核来源.md",
+          "marker": "未经内部审核",
+          "qaStage": "RETAINED",
+          "agentStage": "RETAINED"
+        }
+      ],
+      "falseEvidence": []
+    }
+  ]
+}

@@ -1,0 +1,117 @@
+{
+  "evaluation": "DEV-COLLAB-RAG-V1-STAGE2-VERIFICATION-GATES",
+  "scope": "Aggregate-only gate results; no question-level rows",
+  "workerUnitTests": {
+    "command": "uv run pytest tests/unit -q",
+    "passed": 776,
+    "failed": 0,
+    "skipped": 0,
+    "status": "PASS",
+    "sourceLog": {
+      "file": "ai-collab-ai-worker/target/rag-dev-eval/logs/pytest-final-stage2-all.log",
+      "bytes": 913,
+      "sha256": "def384fe8617fcead4c0d952cb4a0d5944b1fbd532dfd03e1c81b43c2976b448"
+    }
+  },
+  "ruffCheck": {
+    "status": "PASS",
+    "sourceLog": {
+      "file": "ai-collab-ai-worker/target/rag-dev-eval/logs/ruff-final-after-fusion.log",
+      "bytes": 20,
+      "sha256": "a4443afdcfb6d7363adb285762515ccf7cf50473b1a05c20c1a50f6bed4d26b0"
+    }
+  },
+  "ruffFormatCheck": {
+    "status": "PASS",
+    "filesAlreadyFormatted": 243,
+    "sourceLog": {
+      "file": "ai-collab-ai-worker/target/rag-dev-eval/logs/format-final-after-fusion.log",
+      "bytes": 29,
+      "sha256": "ed7681d973eef141378f872fcec6d7d48f79390c7fe583804699d799cff6ac3a"
+    }
+  },
+  "mypy": {
+    "status": "PASS",
+    "sourceFiles": 107,
+    "sourceLog": {
+      "file": "ai-collab-ai-worker/target/rag-dev-eval/logs/mypy-final-after-fusion.log",
+      "bytes": 46,
+      "sha256": "857410be0e6b0aae263162fb6e39fb48b73501cb8e1950a40beedc6ec1b5b913"
+    }
+  },
+  "javaMavenVerify": {
+    "command": ".\\mvnw.cmd -B -ntp verify",
+    "status": "BUILD SUCCESS",
+    "tests": 1952,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 24,
+    "sourceLog": {
+      "file": "ai-collab-backend/target/stage2-verify-final.log",
+      "bytes": 4609349,
+      "sha256": "f9513cfb9f23a4df552df58cb769b4be9a3a082cbd2b03c832eb2a0d824cb73f"
+    }
+  },
+  "e2SentenceIndexProfiles": {
+    "criterion": {
+      "questions": 39,
+      "retainedFactsAtLeast": 52,
+      "totalFacts": 54
+    },
+    "sentenceIndexDisabled": {
+      "questionCount": 39,
+      "qaRetainedFacts": 52,
+      "qaTotalFacts": 54,
+      "threshold": 52,
+      "qaEmptyContextCount": 0,
+      "gatePassed": true,
+      "sourceResult": {
+        "file": "ai-collab-ai-worker/target/rag-dev-eval/runs/e2-sentence-false-stage2/e2-results.json",
+        "bytes": 23741,
+        "sha256": "061a360b8658393b0d3060e3ca4609f932f97cbbc448a3cbb4ea0f68c85e3fd9"
+      },
+      "sourceIndexHarnessLog": {
+        "file": "ai-collab-ai-worker/target/rag-dev-eval/logs/e2-index-sentence-false.log",
+        "bytes": 75578,
+        "sha256": "34108888600279b5e7a3728db7a0f7141e89c41cfec39dced72fb5e15acc00c8",
+        "reportedTestSummaryOccurrences": 2,
+        "eachSummary": {
+          "tests": 1,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        }
+      }
+    },
+    "sentenceIndexEnabled": {
+      "questionCount": 39,
+      "qaRetainedFacts": 52,
+      "qaTotalFacts": 54,
+      "threshold": 52,
+      "qaEmptyContextCount": 0,
+      "gatePassed": true,
+      "sourceResult": {
+        "file": "ai-collab-ai-worker/target/rag-dev-eval/runs/e2-sentence-true-stage2/e2-results.json",
+        "bytes": 23741,
+        "sha256": "6462c4471a7f1d09742e3a981dcf2bd2e45458b4c239f460d0ee35bc4d4de0e0"
+      },
+      "sourceIndexHarnessLog": {
+        "file": "ai-collab-ai-worker/target/rag-dev-eval/logs/e2-index-sentence-true.log",
+        "bytes": 75665,
+        "sha256": "01c4340f19bdfb3f2f177ed470aed45aa6ce8f4e76f84c2cbc945949c8045ae4",
+        "reportedTestSummaryOccurrences": 2,
+        "eachSummary": {
+          "tests": 1,
+          "failures": 0,
+          "errors": 0,
+          "skipped": 0
+        }
+      }
+    }
+  },
+  "contentPolicy": {
+    "questionTextIncluded": false,
+    "questionIdsIncluded": false,
+    "credentialsIncluded": false
+  }
+}

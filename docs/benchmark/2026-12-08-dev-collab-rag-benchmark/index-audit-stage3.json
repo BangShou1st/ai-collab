@@ -1,0 +1,48 @@
+{
+  "evaluation": "DEV-COLLAB-RAG-V1-STAGE3-INDEX-AUDIT",
+  "scope": "Aggregate-only parsing of saved non-secret ingest/test logs",
+  "savedLogEvidence": {
+    "reconciliationRows": 136,
+    "documentStatusCounts": {
+      "READY": 136
+    },
+    "indexTaskTerminalCounts": {
+      "total": 136,
+      "succeeded": 136,
+      "failed": 0
+    },
+    "documentBodyChunkRows": 3514,
+    "parentRows": 8,
+    "nonParentRows": 3506,
+    "mavenTestSummaryOccurrences": 2,
+    "eachMavenTestSummary": {
+      "tests": 1,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "sourceLog": {
+      "file": "ai-collab-ai-worker/target/rag-dev-eval/logs/stage3-clean-ingest.log",
+      "bytes": 84058,
+      "sha256": "99b2556c83daf716c82a7d75e899989d6a8e58fee0d8f7f8883cc1810455c293"
+    }
+  },
+  "crossTableIndexReconciliation": {
+    "persistedSafeLogEvidenceFound": false,
+    "aiIndexIndexedDocumentRows": null,
+    "aiIndexChunkRows": null,
+    "mismatchCount": null,
+    "previouslyReportedLiveObservation": {
+      "aiIndexIndexedDocumentRows": 136,
+      "aiIndexChunkRows": 3514,
+      "mismatchCount": 0,
+      "evidenceClass": "Live observation only; no corresponding saved safe log was found"
+    }
+  },
+  "contentPolicy": {
+    "questionTextIncluded": false,
+    "questionIdsIncluded": false,
+    "documentRowsIncluded": false,
+    "credentialsIncluded": false
+  }
+}

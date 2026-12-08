@@ -47,18 +47,25 @@ def _cand(
     dense: float | None = None,
     lexical: float | None = None,
     rrf: float = 0.0,
+    chunk_type: str = "CHILD",
+    parent_chunk_no: int | None = None,
+    expanded: str | None = None,
+    parent_context: str | None = None,
 ) -> Candidate:
     return Candidate(
         document_id=doc,
         chunk_no=chunk_no,
         content_hash=f"h{chunk_no}",
-        chunk_type="CHILD",
+        chunk_type=chunk_type,
         heading=heading,
         content=content,
         body_snapshot_id=SNAPSHOT,
+        parent_chunk_no=parent_chunk_no,
         dense=dense,
         lexical=lexical,
         rrf=rrf,
+        expanded=expanded,
+        parent_context=parent_context,
     )
 
 
@@ -146,6 +153,37 @@ def test_merge_multi_query_primary_first_then_fused_extras() -> None:
     assert merged[2].rrf == 0.02
 
 
+def test_merge_multi_query_dedupes_sentence_siblings_before_pool_limit() -> None:
+    primary_rep = _cand(
+        DOC_A, 2, content="first sibling", chunk_type="SENTENCE", parent_chunk_no=1, rrf=0.01
+    )
+    other_document = _cand(
+        DOC_B, 2, content="other doc", chunk_type="SENTENCE", parent_chunk_no=1, rrf=0.01
+    )
+    primary_independent = _cand(DOC_A, 8, content="primary independent")
+    subquery_sibling = _cand(
+        DOC_A, 3, content="second sibling", chunk_type="SENTENCE", parent_chunk_no=1, rrf=0.05
+    )
+    unique_one = _cand(DOC_A, 9, content="first refill", chunk_type="STANDARD", rrf=0.04)
+    unique_two = _cand(DOC_B, 9, content="second refill", chunk_type="STANDARD", rrf=0.03)
+
+    merged = merge_multi_query(
+        [
+            [primary_rep, other_document, primary_independent],
+            [subquery_sibling, unique_one, unique_two],
+        ],
+        top_k=2,
+    )
+
+    assert [candidate.key for candidate in merged] == [
+        primary_rep.key,
+        other_document.key,
+        primary_independent.key,
+        unique_one.key,
+        unique_two.key,
+    ]
+
+
 # ---------------------------------------------------------------- heuristic
 
 
@@ -183,6 +221,37 @@ def test_heuristic_rerank_orders_and_marks() -> None:
     assert ranked[0].key == (DOC_B, 0)
     assert all(c.reranker == RERANKER_HEURISTIC for c in ranked)
     assert ranked[1].rerank == pytest.approx(0.03 * 0.35)
+
+
+def test_heuristic_rerank_uses_the_context_that_is_returned_to_callers() -> None:
+    expanded_parent = _cand(
+        DOC_A,
+        0,
+        content="short sentence fragment",
+        parent_context="RAG query evidence from the expanded parent block",
+        rrf=0.01,
+    )
+    unrelated = _cand(DOC_B, 0, content="unrelated text", rrf=0.03)
+    ranked = heuristic_rerank("RAG query evidence", [unrelated, expanded_parent], top_n=2)
+
+    assert expanded_parent.effective_content == "RAG query evidence from the expanded parent block"
+    assert ranked[0].key == expanded_parent.key
+
+
+def test_effective_content_prefers_longer_parent_or_sentence_window() -> None:
+    parent_context = "expanded parent context with more complete evidence"
+    expanded_window = "short window"
+    parent_first = _cand(
+        DOC_A, 0, content="original", parent_context=parent_context, expanded=expanded_window
+    )
+    window_first = _cand(
+        DOC_A, 1, content="original", parent_context=expanded_window, expanded=parent_context
+    )
+    no_context = _cand(DOC_A, 2, content="original")
+
+    assert parent_first.effective_content == parent_context
+    assert window_first.effective_content == parent_context
+    assert no_context.effective_content == "original"
 
 
 def test_headerless_pitr_steps_survive_hybrid_fusion_and_rank_ahead_of_section_overlap() -> None:

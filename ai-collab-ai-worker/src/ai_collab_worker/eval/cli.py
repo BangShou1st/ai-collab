@@ -24,11 +24,13 @@ from __future__ import annotations
 import argparse
 import io
 import json
+import os
 import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, Final
 
+from ai_collab_worker.eval import dev_collab_rag as dev_collab_eval
 from ai_collab_worker.eval import e1_duretrieval as e1_eval
 from ai_collab_worker.eval import e2_rag as e2_eval
 from ai_collab_worker.eval import memory as memory_eval
@@ -79,6 +81,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _run_e2_rag(args)
         if command == "e1-duretrieval":
             return _run_e1_duretrieval(args)
+        if command == "dev-collab-rag":
+            return _run_dev_collab_rag(args)
         print(f"ai-eval: 未知子命令 {command!r}", file=sys.stderr)
         return EXIT_INVALID_INPUT
     except DatasetError as exc:
@@ -220,6 +224,119 @@ def _build_parser() -> argparse.ArgumentParser:
     e1_du.add_argument("--corpus-jsonl", type=Path, default=None, dest="corpus_jsonl")
     e1_du.add_argument("--limit", type=int, default=None)
     e1_du.add_argument("-o", "--output", metavar="FILE", type=Path, default=None)
+
+    dev_collab = subparsers.add_parser(
+        "dev-collab-rag",
+        help=(
+            "RAG-DEV-EVAL-2026-12-07：dev-collab-rag-v1 72 题专项评测"
+            "（清单校验 / Arm 1-6 检索消融 / 端砚端到端生成）"
+        ),
+    )
+    dev_collab.add_argument(
+        "--fixtures",
+        type=Path,
+        required=True,
+        help="dev-collab-rag-v1 冻结语料与清单所在目录",
+    )
+    dev_collab.add_argument(
+        "--verify-only",
+        action="store_true",
+        dest="verify_only",
+        help="只校验三份冻结清单（canonical JSON / SHA-256 / Schema / 题数分布）",
+    )
+    dev_collab.add_argument(
+        "--split",
+        choices=("dev", "holdout", "all"),
+        default="dev",
+        help="评测 split；holdout 只输出聚合摘要（信息隔离），默认 dev",
+    )
+    dev_collab.add_argument(
+        "--arms",
+        default=",".join(dev_collab_eval.DEFAULT_ARMS),
+        help=(
+            "逗号分隔的消融臂；可选 "
+            + ", ".join(dev_collab_eval.ALL_ARMS)
+            + "（Stage 1 用 Arm 1-4，Stage 3 用 Arm 1-5）"
+        ),
+    )
+    dev_collab.add_argument(
+        "--search-url",
+        default=None,
+        dest="search_url",
+        help="真实 /v1/knowledge/search 端点；缺省则只做清单校验",
+    )
+    dev_collab.add_argument(
+        "--token-file",
+        type=Path,
+        default=None,
+        dest="token_file",
+        help="检索端点 Bearer 令牌文件（内容只读入内存，不回显）",
+    )
+    dev_collab.add_argument(
+        "--project-id",
+        default="22222222-2222-4222-8222-222222222222",
+        dest="project_id",
+    )
+    dev_collab.add_argument(
+        "--user-id",
+        default="11111111-1111-4111-8111-111111111111",
+        dest="user_id",
+    )
+    dev_collab.add_argument(
+        "--seed",
+        type=int,
+        default=dev_collab_eval.DEFAULT_SEED,
+        help=f"固定随机种子，默认 {dev_collab_eval.DEFAULT_SEED}",
+    )
+    dev_collab.add_argument(
+        "--no-best-of-n-rerun",
+        action="store_true",
+        dest="no_best_of_n_rerun",
+        help="单轮评测，禁止重跑挑高分（Stage 3 盲测强制）",
+    )
+    dev_collab.add_argument(
+        "--iterative-scan",
+        choices=dev_collab_eval.ITERATIVE_SCAN_MODES,
+        default=None,
+        dest="iterative_scan",
+        help="T5-ACL-IterScan 子实验：固定 hnsw.iterative_scan 取值",
+    )
+    dev_collab.add_argument(
+        "--generate",
+        action="store_true",
+        dest="generate",
+        help="对核心对比臂跑书生端砚端到端生成（凭据只从环境变量读取）",
+    )
+    dev_collab.add_argument(
+        "--generator-model",
+        default=dev_collab_eval.GENERATOR_MODEL,
+        dest="generator_model",
+    )
+    dev_collab.add_argument(
+        "--embedding-model",
+        default="qwen3-embedding:0.6b",
+        dest="embedding_model",
+    )
+    dev_collab.add_argument(
+        "--pgvector-version",
+        default="0.8.6",
+        dest="pgvector_version",
+    )
+    dev_collab.add_argument(
+        "--output-dir",
+        type=Path,
+        default=None,
+        dest="output_dir",
+        help="结果目录（默认 docs/benchmark/<日期>-dev-collab-rag-benchmark/）",
+    )
+    dev_collab.add_argument(
+        "-o",
+        "--output",
+        metavar="FILE",
+        type=Path,
+        default=None,
+        help="verify-only 时的报告文件（精确 canonical 字节）",
+    )
     return parser
 
 
@@ -486,6 +603,203 @@ def _run_e1_duretrieval(args: argparse.Namespace) -> int:
     if corpus_count is not None:
         summary["corpusPassages"] = corpus_count
     _emit_output(canonicalize_document(summary), args.output)
+    return EXIT_OK
+
+
+def _default_output_dir() -> Path:
+    """``docs/benchmark/<执行日>-dev-collab-rag-benchmark/``（规格书 §8 交付物 4）。"""
+
+    import datetime as dt
+
+    repo_root = Path(__file__).resolve().parents[4]
+    stamp = dt.datetime.now(dt.UTC).date().isoformat()
+    return repo_root / "docs" / "benchmark" / f"{stamp}-dev-collab-rag-benchmark"
+
+
+def _parse_arms(raw: object) -> tuple[str, ...]:
+    if not isinstance(raw, str) or not raw.strip():
+        raise DatasetError("--arms 必须是非空逗号分隔字符串")
+    arms = tuple(item.strip() for item in raw.split(",") if item.strip())
+    unknown = [arm for arm in arms if arm not in dev_collab_eval.ALL_ARMS]
+    if unknown:
+        raise DatasetError(
+            f"--arms 含未知消融臂: {', '.join(unknown)}；可选 {', '.join(dev_collab_eval.ALL_ARMS)}"
+        )
+    return arms
+
+
+def _run_dev_collab_rag(args: argparse.Namespace) -> int:
+    import asyncio
+    import uuid
+
+    import httpx
+
+    from ai_collab_worker.contract.knowledge_search import (
+        KnowledgeSearchRequest,
+        KnowledgeSearchResponse,
+    )
+
+    dataset = dev_collab_eval.load_and_verify_dataset(args.fixtures)
+    if args.verify_only or not args.search_url:
+        payload = canonicalize_document(dev_collab_eval.verify_dataset(args.fixtures))
+        _emit_output(payload, args.output)
+        return EXIT_OK
+
+    arms = _parse_arms(args.arms)
+    specs = dev_collab_eval.build_arm_specs(arms)
+    splits = ("dev", "holdout") if args.split == "all" else (str(args.split),)
+    token = (
+        args.token_file.read_text(encoding="utf-8").strip() if args.token_file is not None else ""
+    )
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    search_url = str(args.search_url).rstrip("/")
+    project_id = uuid.UUID(str(args.project_id))
+    user_id = uuid.UUID(str(args.user_id))
+    output_dir = args.output_dir if args.output_dir is not None else _default_output_dir()
+
+    generator_config = dev_collab_eval.build_generator_config(model=str(args.generator_model))
+    generator_key = ""
+    if args.generate:
+        try:
+            generator_key = dev_collab_eval.secret_from_env(dev_collab_eval.ENV_GENERATOR_API_KEY)
+        except dev_collab_eval.GenerationCredentialError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return EXIT_INVALID_INPUT
+
+    async def _run() -> dict[str, Any]:
+        results: list[Any] = []
+        generations: list[Any] = []
+        async with httpx.AsyncClient(timeout=120.0) as client:
+
+            async def _search(req: KnowledgeSearchRequest) -> KnowledgeSearchResponse:
+                resp = await client.post(
+                    search_url,
+                    headers=headers,
+                    json=req.model_dump(by_alias=True, mode="json"),
+                )
+                resp.raise_for_status()
+                return KnowledgeSearchResponse.model_validate(resp.json())
+
+            for split in splits:
+                for question in dataset.questions_of(split):
+                    for spec in specs:
+                        if spec.arm == dev_collab_eval.ARM2_LEXICAL_ONLY:
+                            # 词法臂需要 store 直连；HTTP 端点无法只走词法路，如实标记跳过。
+                            continue
+                        row = await dev_collab_eval.evaluate_question_arm(
+                            question,
+                            spec,
+                            dataset,
+                            search_runner=_search,
+                            project_id=project_id,
+                            user_id=user_id,
+                        )
+                        results.append(row)
+
+        if args.generate and generator_key:
+            async with httpx.AsyncClient(timeout=300.0) as gen_client:
+                by_question: dict[str, dict[str, Any]] = {}
+                for row in results:
+                    by_question.setdefault(row.question_id, {})[row.arm] = row
+                for question in dataset.questions:
+                    if question.dataset_split not in splits:
+                        continue
+                    for arm in (
+                        dev_collab_eval.ARM1_DENSE_ONLY,
+                        dev_collab_eval.ARM5_ROUTER_FIXED,
+                    ):
+                        arm_row = by_question.get(question.id, {}).get(arm)
+                        sources = list(arm_row.sources) if arm_row is not None else []
+                        visible = frozenset(
+                            doc.filename
+                            for doc in dataset.documents
+                            if doc.document_id in {source.document_id for source in sources}
+                        )
+                        if arm_row is None:
+                            payload = {
+                                "answer": "",
+                                "status": "RETRIEVAL_RESULT_MISSING",
+                                "errorReason": "retrieval_result_missing",
+                                "model": str(args.generator_model),
+                            }
+                        elif not sources:
+                            payload = {
+                                "answer": "",
+                                "status": "SKIPPED_NO_SOURCES",
+                                "errorReason": "no_retrieved_sources",
+                                "model": str(args.generator_model),
+                            }
+                        else:
+                            try:
+                                payload = await dev_collab_eval.call_generator(
+                                    question,
+                                    sources,
+                                    config=generator_config,
+                                    api_key=generator_key,
+                                    client=gen_client,
+                                    project_id=project_id,
+                                )
+                            except Exception as exc:
+                                status_code = getattr(
+                                    getattr(exc, "response", None), "status_code", None
+                                )
+                                error_reason = type(exc).__name__
+                                if isinstance(status_code, int):
+                                    error_reason += f"_HTTP_{status_code}"
+                                payload = {
+                                    "answer": "",
+                                    "status": "GENERATION_FAILED",
+                                    "errorReason": error_reason,
+                                    "model": str(args.generator_model),
+                                }
+                        generations.append(
+                            dev_collab_eval.build_generation_record(
+                                question,
+                                arm,
+                                payload,
+                                visible_filenames=visible,
+                                system_prompt=str(payload.get("systemPrompt") or ""),
+                            )
+                        )
+
+        arm6_status: str | None = None
+        if dev_collab_eval.ARM6_ARM5_RERANK in arms:
+            arm6_status = dev_collab_eval.ARM6_SKIPPED
+
+        disclosures = dev_collab_eval.build_disclosures(
+            seed=int(args.seed),
+            no_best_of_n_rerun=bool(args.no_best_of_n_rerun),
+            arms=list(arms),
+            embedding_model=str(args.embedding_model),
+            generator_model=str(args.generator_model),
+            generator_provider=(
+                os.environ.get(dev_collab_eval.ENV_GENERATOR_PROVIDER, "").strip()
+                or dev_collab_eval.GENERATOR_PROVIDER_ID
+            ),
+            pgvector_version=str(args.pgvector_version),
+            arm6_status=arm6_status,
+        )
+
+        written: dict[str, Path] = {}
+        for split in splits:
+            split_rows = [row for row in results if row.dataset_split == split]
+            split_generations = [row for row in generations if row.dataset_split == split]
+            written.update(
+                dev_collab_eval.write_outputs(
+                    output_dir,
+                    split=split,
+                    results=split_rows,
+                    generation=split_generations,
+                    disclosures=disclosures,
+                )
+            )
+        return {"written": {key: str(value) for key, value in written.items()}}
+
+    outcome = asyncio.run(_run())
+    print(
+        canonicalize_document(outcome).decode("utf-8"),
+        file=sys.stderr,
+    )
     return EXIT_OK
 
 

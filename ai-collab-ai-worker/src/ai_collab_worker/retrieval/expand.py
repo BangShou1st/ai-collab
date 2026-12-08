@@ -233,7 +233,11 @@ def _find_sentence_range(content: str, sentences: Sequence[SentenceSpan]) -> tup
 
 
 def _candidate_score(candidate: Candidate) -> float:
-    return candidate.rerank if candidate.rerank is not None else candidate.rrf
+    if candidate.rerank is not None:
+        return candidate.rerank
+    if candidate.rrf > 0.0:
+        return candidate.rrf
+    return candidate.dense if candidate.dense is not None else candidate.admission
 
 
 def _score_order(left: Candidate, right: Candidate) -> int:

@@ -127,6 +127,7 @@ class E2CorpusIndexHarnessPostgresTest {
     private static final String UUID5_SELF_CHECK = "7af94e2b-4dd9-50f0-9c9a-8a48519bdef0";
     /** e2_rag.py 的 name 前缀。 */
     private static final String DOCUMENT_NAME_PREFIX = "ai-collab:e2:";
+    private static final int INDEX_DISPATCH_BATCH_SIZE = 4;
 
     /** worker-mock 模式写进 result payload 的 generationId（仅 mock 链路使用，非真实 ai_index generation）。 */
     private static final UUID MOCK_GENERATION_ID = UUID.fromString("33333333-3333-4333-8333-333333333333");
@@ -222,19 +223,31 @@ class E2CorpusIndexHarnessPostgresTest {
 
         // ---- 入库 + 派发（每篇独立事务，派发语义与生产 DocumentIndexSubmission.submit 完全一致）----
         Map<String, List<UUID>> jobIdsByFile = new LinkedHashMap<>();
+        Map<UUID, AiJobStatus> finalStatuses = new LinkedHashMap<>();
+        List<UUID> currentBatch = new ArrayList<>();
+        int documentsInBatch = 0;
+        boolean workerMock = workerMockEnabled();
+        long timeoutSeconds = waitTimeoutSeconds();
         for (CorpusDoc doc : corpus) {
-            jobIdsByFile.put(doc.filename(), ingestOrRedispatch(doc));
+            List<UUID> docJobIds = ingestOrRedispatch(doc);
+            jobIdsByFile.put(doc.filename(), docJobIds);
+            currentBatch.addAll(docJobIds);
+            documentsInBatch++;
+            if (documentsInBatch == INDEX_DISPATCH_BATCH_SIZE) {
+                awaitSuccessfulBatch(currentBatch, workerMock, timeoutSeconds, finalStatuses);
+                currentBatch.clear();
+                documentsInBatch = 0;
+            }
+        }
+        if (!currentBatch.isEmpty()) {
+            awaitSuccessfulBatch(currentBatch, workerMock, timeoutSeconds, finalStatuses);
         }
         List<UUID> allJobIds = jobIdsByFile.values().stream().flatMap(List::stream).toList();
         assertThat(allJobIds).as("每篇语料都必须派发出 INDEX_DOCUMENT 任务").hasSize(corpus.size());
 
         // ---- 派发验证：任务必须真的进了 Redis Stream（XADD 失败只记日志不回滚，这里显式把失败暴露出来）----
-        assertTasksPublishedToStream(allJobIds);
 
         // ---- 等待对账：轮询 ai_job 至终态（mock 模式由进程内假消费者按真实 result 契约推进）----
-        boolean workerMock = workerMockEnabled();
-        long timeoutSeconds = waitTimeoutSeconds();
-        Map<UUID, AiJobStatus> finalStatuses = waitForTerminal(allJobIds, workerMock, timeoutSeconds);
 
         List<ReconcileRow> rows = reconcile(corpus, jobIdsByFile, finalStatuses);
         printReconciliation(rows);
@@ -446,6 +459,16 @@ class E2CorpusIndexHarnessPostgresTest {
             }
             Thread.sleep(2000L);
         }
+    }
+
+    private void awaitSuccessfulBatch(List<UUID> batchIds, boolean workerMock, long timeoutSeconds,
+            Map<UUID, AiJobStatus> finalStatuses) throws InterruptedException {
+        assertTasksPublishedToStream(batchIds);
+        Map<UUID, AiJobStatus> batchStatuses = waitForTerminal(batchIds, workerMock, timeoutSeconds);
+        finalStatuses.putAll(batchStatuses);
+        assertThat(batchStatuses.values())
+                .as("all tasks in a batch must succeed before the next batch")
+                .allMatch(status -> status == AiJobStatus.SUCCEEDED);
     }
 
     private AiJobStatus queryJobStatus(UUID jobId) {

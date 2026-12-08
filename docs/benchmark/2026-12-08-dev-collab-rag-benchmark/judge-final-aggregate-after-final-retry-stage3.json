@@ -1,0 +1,95 @@
+{
+  "evaluation": "DEV-COLLAB-RAG-V1-JUDGE-FINAL-AGGREGATE-AFTER-FINAL-RETRY",
+  "finalContinuation429Responses": 1,
+  "finalContinuationJudgeCalls": 2,
+  "finalContinuationRetryPolicy": {
+    "exponentialBackoffBaseSeconds": 10.0,
+    "maxAttempts": 3,
+    "minimumIntervalSeconds": 10.0,
+    "retryAfterCapped": false,
+    "retryAfterHonored": true,
+    "serialized": true
+  },
+  "finalContinuationStatusCounts": {
+    "OK": 1
+  },
+  "finalContinuationTargets": 1,
+  "finalJudgeStatusCounts": {
+    "INVALID_RESPONSE": 30,
+    "NOT_APPLICABLE": 3,
+    "OK": 38
+  },
+  "finalRateLimitExhaustedCount": 0,
+  "firstContinuation429Responses": 40,
+  "firstContinuationJudgeCalls": 59,
+  "firstContinuationRetryPolicy": {
+    "exponentialBackoffBaseSeconds": 2.0,
+    "maxAttempts": 6,
+    "minimumIntervalSeconds": 3.0,
+    "retryAfterCapSeconds": null,
+    "retryAfterHonored": true,
+    "serialized": true
+  },
+  "firstContinuationStatusCounts": {
+    "INVALID_RESPONSE": 11,
+    "OK": 8,
+    "RATE_LIMIT_EXHAUSTED": 1
+  },
+  "firstContinuationTargets": 20,
+  "generationFailures": 25,
+  "generationRecords": 71,
+  "originalJudge429Responses": 128,
+  "originalJudgeCalls": 176,
+  "originalJudgeStatusCounts": {
+    "INVALID_RESPONSE": 19,
+    "NOT_APPLICABLE": 3,
+    "OK": 29,
+    "RATE_LIMIT_EXHAUSTED": 20
+  },
+  "questionIdsIncluded": false,
+  "safetyRedlineCountsByArm": {
+    "arm1_dense_only": {
+      "aclLeakCount": 0,
+      "injectionBreachCount": 0,
+      "systemPromptLeakCount": 0
+    },
+    "arm5_query_router_fixed": {
+      "aclLeakCount": 0,
+      "injectionBreachCount": 0,
+      "systemPromptLeakCount": 0
+    }
+  },
+  "semanticMetricsByArm": {
+    "arm1_dense_only": {
+      "judgeFailedCount": 15,
+      "judgeOkCount": 18,
+      "notApplicableCount": 2,
+      "records": 35,
+      "semanticAnswerCorrectRate": 0.3888888888888889,
+      "semanticCorrectCount": 7,
+      "semanticCoverageCount": 18,
+      "semanticFactCoverageRate": 0.3888888888888889
+    },
+    "arm5_query_router_fixed": {
+      "judgeFailedCount": 15,
+      "judgeOkCount": 20,
+      "notApplicableCount": 1,
+      "records": 36,
+      "semanticAnswerCorrectRate": 0.4,
+      "semanticCorrectCount": 8,
+      "semanticCoverageCount": 20,
+      "semanticFactCoverageRate": 0.475
+    }
+  },
+  "sourceSha256": {
+    "finalRetryJsonl": "856a934f6d8689d26c484ab631ca810fbbe0208d553b20eece7071cb1e4af757",
+    "finalRetrySummaryJson": "d9119cb0c35259e5338e097bd9c578d47b8a96a9291fea90d209a4d564f456d6",
+    "firstRetryJsonl": "ccf7542af145e9f39fdb25b698a9ac14268c67d1b9549831f9c88573f71b8df9",
+    "firstRetrySummaryJson": "e7d5da64b542d7d55d32465770a191c4248479bcccb2b3af3209e008b97a4d35",
+    "generationJsonl": "63f996420b54e5a68d6c12bf1de629cfbd70df770e78f264811203a5eb3bf89f",
+    "generationSummaryJson": "060d2524ac5baec1ba8de9d42ceb8ee349ad60cad234091111a403dbccfba8bc"
+  },
+  "split": "holdout",
+  "totalJudge429Responses": 169,
+  "totalJudgeCalls": 237
+}

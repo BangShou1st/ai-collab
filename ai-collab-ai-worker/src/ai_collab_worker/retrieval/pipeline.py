@@ -82,6 +82,21 @@ class _PipelineRunResult:
     include_rrf: bool
 
 
+def _dedupe_sentence_candidates_by_parent(candidates: Sequence[Candidate]) -> list[Candidate]:
+    """Keep the highest-ranked sentence representative for each document parent block."""
+
+    seen_parent_keys: set[tuple[uuid.UUID, int]] = set()
+    deduped: list[Candidate] = []
+    for candidate in candidates:
+        if candidate.chunk_type.upper() == "SENTENCE" and candidate.parent_chunk_no is not None:
+            key = (candidate.document_id, candidate.parent_chunk_no)
+            if key in seen_parent_keys:
+                continue
+            seen_parent_keys.add(key)
+        deduped.append(candidate)
+    return deduped
+
+
 class KnowledgeSearchPipeline:
     """``POST /v1/knowledge/search`` 的核心异步检索执行器。"""
 
@@ -412,9 +427,18 @@ class KnowledgeSearchPipeline:
             active_gen=active_gen,
             top_k=DENSE_ONLY_TOP_K,
         )
+        dense_candidate_count = len(dense)
+        dense = _dedupe_sentence_candidates_by_parent(dense)
+        # Keep the bounded dense pool through expansion: overlapping windows can merge and
+        # reduce the output count, so pre-truncating to top_k may return fewer distinct hits.
+        expanded = await self._expand_candidates(
+            candidates=dense,
+            request=request,
+            active_gen=active_gen,
+        )
         return _PipelineRunResult(
-            candidates=pass_through(dense, request.top_k),
-            dense_candidates=len(dense),
+            candidates=pass_through(expanded, request.top_k),
+            dense_candidates=dense_candidate_count,
             lexical_candidates=0,
             include_rrf=False,
         )
@@ -455,7 +479,7 @@ class KnowledgeSearchPipeline:
             active_gen=active_gen,
             top_k=pool,
         )
-        fused = rrf_fuse(dense, lexical, pool)
+        fused = _dedupe_sentence_candidates_by_parent(rrf_fuse(dense, lexical, pool))
         expanded = await self._expand_candidates(
             candidates=fused,
             request=request,
@@ -516,7 +540,7 @@ class KnowledgeSearchPipeline:
             dense_total += sub_run.dense_candidates
             lexical_total += sub_run.lexical_candidates
 
-        merged = merge_multi_query(per_query, request.top_k)
+        merged = _dedupe_sentence_candidates_by_parent(merge_multi_query(per_query, request.top_k))
         return _PipelineRunResult(
             candidates=merged,
             dense_candidates=dense_total,

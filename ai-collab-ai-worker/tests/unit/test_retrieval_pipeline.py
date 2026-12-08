@@ -40,6 +40,7 @@ from ai_collab_worker.retrieval.pipeline import (
     CODE_RETRIEVAL_LEXICAL_UNAVAILABLE,
     DENSE_ONLY_TOP_K,
     KnowledgeSearchPipeline,
+    _dedupe_sentence_candidates_by_parent,
 )
 from ai_collab_worker.retrieval.probe import has_usable_evidence
 from ai_collab_worker.retrieval.store import (
@@ -91,6 +92,44 @@ def _cand(
         dense_rank=dense_rank,
         lexical_rank=lexical_rank,
     )
+
+
+def test_sentence_parent_dedup_keeps_first_ranked_rep_only() -> None:
+    first = _cand(DOC_A, 4, chunk_type="SENTENCE", parent_chunk_no=2)
+    sibling = _cand(DOC_A, 5, chunk_type="SENTENCE", parent_chunk_no=2)
+    other_document = _cand(DOC_B, 5, chunk_type="SENTENCE", parent_chunk_no=2)
+    standard = _cand(DOC_A, 2, chunk_type="STANDARD")
+
+    assert _dedupe_sentence_candidates_by_parent([first, sibling, other_document, standard]) == [
+        first,
+        other_document,
+        standard,
+    ]
+
+
+def test_sentence_window_expansion_preserves_dense_only_order() -> None:
+    store = FakeStore()
+    candidates = [
+        _cand(
+            uuid.UUID(int=document_id),
+            1,
+            content=f"Dense score {score}. Additional context.",
+            dense=score,
+        )
+        for document_id, score in ((3, 0.9), (2, 0.7), (1, 0.4))
+    ]
+
+    expanded = asyncio.run(
+        expand_sentence_windows(
+            store=store,
+            generation_id=GEN_ID,
+            project_id=PROJECT_ID,
+            candidates=candidates,
+        )
+    )
+
+    assert [candidate.dense for candidate in expanded] == [0.9, 0.7, 0.4]
+    assert [candidate.document_id.int for candidate in expanded] == [3, 2, 1]
 
 
 def _search_req(**overrides: Any) -> KnowledgeSearchRequest:
@@ -278,7 +317,7 @@ def _kernel(
     return kernel, lease_requests, usage_items
 
 
-def test_evidence_sufficiency_probe_matches_java_semantics() -> None:
+def test_evidence_sufficiency_probe_uses_conservative_qa_threshold() -> None:
     container = _cand(DOC_A, 1, chunk_type="STANDARD", content="容器块文本", dense=0.8)
     sentence_low = _cand(
         DOC_A, 2, chunk_type="SENTENCE", parent_chunk_no=1, content="句子块", dense=0.10
@@ -288,10 +327,17 @@ def test_evidence_sufficiency_probe_matches_java_semantics() -> None:
     # 非 KNOWLEDGE_QA 只看候选非空 -> True
     assert has_usable_evidence(SearchIntent.AGENT_RESEARCH, [container, sentence_low])
     assert has_usable_evidence(SearchIntent.PLANNING_SOURCE, [sentence_low])
-    # 阈值边界 0.15 放行，空白内容拒绝
+    # 回退探针比检索准入更保守：0.29 不足以跳过回退，0.30 达到边界。
+    assert (
+        has_usable_evidence(
+            SearchIntent.KNOWLEDGE_QA,
+            [_cand(DOC_A, 3, dense=0.29, content="有效文本")],
+        )
+        is False
+    )
     assert has_usable_evidence(
         SearchIntent.KNOWLEDGE_QA,
-        [_cand(DOC_A, 3, dense=0.15, content="有效文本")],
+        [_cand(DOC_A, 3, dense=0.30, content="有效文本")],
     )
     assert not has_usable_evidence(
         SearchIntent.KNOWLEDGE_QA,
@@ -374,7 +420,7 @@ def test_strategies_dense_hybrid_multiquery_and_bounded_fallback() -> None:
     kernel, lease_reqs, _ = _kernel()
     pipeline = KnowledgeSearchPipeline(store=store, kernel=kernel)
 
-    # 1. DENSE：fixed denseTopK=20，不查词法、不扩展、不走 RERANK
+    # 1. DENSE：fixed denseTopK=20，按请求扩展上下文，不查词法、不走 RERANK
     dense_resp = asyncio.run(
         pipeline.execute(
             _search_req(strategy="DENSE", rerank="CONFIGURED", candidatePool=40),
@@ -390,8 +436,8 @@ def test_strategies_dense_hybrid_multiquery_and_bounded_fallback() -> None:
     # 2. DENSE_WITH_BOUNDED_FALLBACK：Dense 证据不足时补跑一次 HYBRID
     store2 = FakeStore()
     store2.dense_by_call = [
-        [_cand(DOC_A, 1, content="弱相关", dense=0.10, dense_rank=1)],  # step1 < 0.15 -> 触发回退
-        [_cand(DOC_A, 1, content="弱相关", dense=0.10, dense_rank=1)],  # step2 HYBRID
+        [_cand(DOC_A, 1, content="弱相关", dense=0.20, dense_rank=1)],  # 低于证据阈值 -> 触发回退
+        [_cand(DOC_A, 1, content="弱相关", dense=0.20, dense_rank=1)],  # step2 HYBRID
     ]
     store2.lexical_by_call = [[_cand(DOC_B, 3, content="分布式 锁", lexical=0.80, lexical_rank=1)]]
     k2, _, _ = _kernel()
@@ -435,6 +481,40 @@ def test_strategies_dense_hybrid_multiquery_and_bounded_fallback() -> None:
         )
     )
     assert len(mq_resp.hits) == 7  # min(4 + 3*(2-1), 24) > topK=4
+
+
+def test_dense_with_bounded_fallback_expands_child_before_evidence_probe() -> None:
+    store = FakeStore()
+    parent_content = "前置说明。命中的关键内容。后续说明。"
+    parent = SectionChunk(DOC_A, SNAP_ID, 0, "PARENT", "架构", parent_content, _sha(parent_content))
+    store.section_chunks[(DOC_A, "架构")] = [parent]
+    store.parent_chunks[(DOC_A, 0)] = parent
+    store.dense_by_call = [
+        [
+            _cand(
+                DOC_A,
+                1,
+                chunk_type="CHILD",
+                parent_chunk_no=0,
+                heading="架构",
+                content="命中的关键内容。",
+                dense=0.40,
+                dense_rank=1,
+            )
+        ]
+    ]
+    kernel, _, _ = _kernel()
+    pipeline = KnowledgeSearchPipeline(store=store, kernel=kernel)
+
+    response = asyncio.run(
+        pipeline.execute(_search_req(strategy="DENSE_WITH_BOUNDED_FALLBACK"), bearer_token=BEARER)
+    )
+
+    assert len(store.dense_calls) == 1
+    assert store.lexical_calls == []
+    assert response.hits[0].context is not None
+    assert "前置说明。" in response.hits[0].context.text
+    assert "命中的关键内容。" in response.hits[0].context.text
 
 
 def test_configured_rerank_slices_max_candidates_and_never_falls_back() -> None:

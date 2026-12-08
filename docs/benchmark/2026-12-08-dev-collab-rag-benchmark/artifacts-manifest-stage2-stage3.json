@@ -1,0 +1,267 @@
+{
+  "archive": "docs/benchmark/2026-12-08-dev-collab-rag-benchmark",
+  "artifactCount": 36,
+  "artifacts": [
+    {
+      "bytes": 115901,
+      "copiedAs": "retrieval-results-dev-stage2.json",
+      "sha256": "66f01f046dcf99366f07efbd2ce2101e305092884f467ff5ee18eb0df9dbee76",
+      "source": "ai-collab-ai-worker/target/rag-dev-eval/runs/stage2-calibrated-dev/retrieval-results-dev.json"
+    },
+    {
+      "bytes": 19436,
+      "copiedAs": "retrieval-summary-dev-stage2.csv",
+      "sha256": "660a5b706468303ec17cf229ae9d2e6e7015ac2a94725c1117c9ff7206d74184",
+      "source": "ai-collab-ai-worker/target/rag-dev-eval/runs/stage2-calibrated-dev/retrieval-summary-dev.csv"
+    },
+    {
+      "bytes": 201127,
+      "copiedAs": "retrieval-results-holdout-stage2.json",
+      "sha256": "e6195b5d792fbd99fa4283abd2003fef30e4a77a1a0ff4882a1fc54bf4dc8a51",
+      "source": "ai-collab-ai-worker/target/rag-dev-eval/runs/stage2-calibrated-holdout/retrieval-results-holdout.json"
+    },
+    {
+      "bytes": 39959,
+      "copiedAs": "retrieval-summary-holdout-stage2.csv",
+      "sha256": "c9c170a05ae0a089067337d206ac31e52ef1b356048f05bde3f27cad5c5cac85",
+      "source": "ai-collab-ai-worker/target/rag-dev-eval/runs/stage2-calibrated-holdout/retrieval-summary-holdout.csv"
+    },
+    {
+      "bytes": 25970,
+      "copiedAs": "holdout-aggregate-stage2.json",
+      "sha256": "89d372c7fe2ade794a43b29e4136574430f6d0957919a226168476adc1aa65af",
+      "source": "ai-collab-ai-worker/target/rag-dev-eval/runs/stage2-calibrated-holdout/holdout-aggregate.json"
+    },
+    {
+      "bytes": 206035,
+      "copiedAs": "retrieval-results-holdout-stage3.json",
+      "sha256": "b0b0504cbc1ca1cf5b8993a241e5b4ada5566c3fb92a8af757a0704a70e427ac",
+      "source": "ai-collab-ai-worker/target/rag-dev-eval/runs/stage3-holdout-final/retrieval-results-holdout.json"
+    },
+    {
+      "bytes": 39363,
+      "copiedAs": "retrieval-summary-holdout-stage3.csv",
+      "sha256": "ff32d0bc6fd3312557265981e50acab3af6c962fd6dea085dcb7eb86dcfb43b7",
+      "source": "ai-collab-ai-worker/target/rag-dev-eval/runs/stage3-holdout-final/retrieval-summary-holdout.csv"
+    },
+    {
+      "bytes": 177486,
+      "copiedAs": "generation-results-holdout-stage3.jsonl",
+      "sha256": "63f996420b54e5a68d6c12bf1de629cfbd70df770e78f264811203a5eb3bf89f",
+      "source": "ai-collab-ai-worker/target/rag-dev-eval/runs/stage3-holdout-final/generation-results-holdout.jsonl"
+    },
+    {
+      "bytes": 8004,
+      "copiedAs": "generation-summary-holdout-stage3.json",
+      "sha256": "060d2524ac5baec1ba8de9d42ceb8ee349ad60cad234091111a403dbccfba8bc",
+      "source": "ai-collab-ai-worker/target/rag-dev-eval/runs/stage3-holdout-final/generation-summary-holdout.json"
+    },
+    {
+      "bytes": 26132,
+      "copiedAs": "holdout-aggregate-stage3.json",
+      "sha256": "45e65e4e3eaf12912a6b9ccd7d762b4c6abc46010ad896089b010408fa537ba5",
+      "source": "ai-collab-ai-worker/target/rag-dev-eval/runs/stage3-holdout-final/holdout-aggregate.json"
+    },
+    {
+      "bytes": 2250,
+      "copiedAs": "judge-final-aggregate-after-first-retry-stage3.json",
+      "sha256": "ce937ed8299caa17a4e4b0108b96a961bf4a94a2946e2528399dad3be7b085b7",
+      "source": "ai-collab-ai-worker/target/rag-dev-eval/runs/stage3-holdout-final/judge-final-aggregate-holdout.json"
+    },
+    {
+      "bytes": 9687,
+      "copiedAs": "judge-retry-holdout-stage3.jsonl",
+      "sha256": "ccf7542af145e9f39fdb25b698a9ac14268c67d1b9549831f9c88573f71b8df9",
+      "source": "ai-collab-ai-worker/target/rag-dev-eval/runs/stage3-holdout-final/judge-retry-holdout.jsonl"
+    },
+    {
+      "bytes": 1133,
+      "copiedAs": "judge-retry-summary-holdout-stage3.json",
+      "sha256": "e7d5da64b542d7d55d32465770a191c4248479bcccb2b3af3209e008b97a4d35",
+      "source": "ai-collab-ai-worker/target/rag-dev-eval/runs/stage3-holdout-final/judge-retry-summary-holdout.json"
+    },
+    {
+      "bytes": 602,
+      "copiedAs": "judge-retry-final-holdout-stage3.jsonl",
+      "sha256": "856a934f6d8689d26c484ab631ca810fbbe0208d553b20eece7071cb1e4af757",
+      "source": "ai-collab-ai-worker/target/rag-dev-eval/runs/stage3-holdout-final/judge-retry-final-holdout.jsonl"
+    },
+    {
+      "bytes": 1346,
+      "copiedAs": "judge-retry-final-summary-holdout-stage3.json",
+      "sha256": "d9119cb0c35259e5338e097bd9c578d47b8a96a9291fea90d209a4d564f456d6",
+      "source": "ai-collab-ai-worker/target/rag-dev-eval/runs/stage3-holdout-final/judge-retry-final-summary-holdout.json"
+    },
+    {
+      "bytes": 2948,
+      "copiedAs": "judge-final-aggregate-after-final-retry-stage3.json",
+      "sha256": "f5eb7ee76f0e6481671be126529778d7397ef9441e7eaecf077f7c5f80a45dee",
+      "source": "ai-collab-ai-worker/target/rag-dev-eval/runs/stage3-holdout-final/judge-final-aggregate-after-final-retry-holdout.json"
+    },
+    {
+      "bytes": 23741,
+      "copiedAs": "e2-results-sentence-index-false-stage2.json",
+      "sha256": "061a360b8658393b0d3060e3ca4609f932f97cbbc448a3cbb4ea0f68c85e3fd9",
+      "source": "ai-collab-ai-worker/target/rag-dev-eval/runs/e2-sentence-false-stage2/e2-results.json"
+    },
+    {
+      "bytes": 23741,
+      "copiedAs": "e2-results-sentence-index-true-stage2.json",
+      "sha256": "6462c4471a7f1d09742e3a981dcf2bd2e45458b4c239f460d0ee35bc4d4de0e0",
+      "source": "ai-collab-ai-worker/target/rag-dev-eval/runs/e2-sentence-true-stage2/e2-results.json"
+    },
+    {
+      "bytes": 206725,
+      "copiedAs": "retrieval-results-holdout-stage3-defectfix.json",
+      "sha256": "4a7e6ef1f86093731a12caa2e9fee9d6e5b07559f0513ca3f170a91bdf4e47dc",
+      "source": "target/closeout-20261208/stage3-holdout/retrieval-results-holdout.json"
+    },
+    {
+      "bytes": 39720,
+      "copiedAs": "retrieval-summary-holdout-stage3-defectfix.csv",
+      "sha256": "1947a261f882e49258c18a62a7591d0bb1e043780834aa92d30918ed89fb0f16",
+      "source": "target/closeout-20261208/stage3-holdout/retrieval-summary-holdout.csv"
+    },
+    {
+      "bytes": 229516,
+      "copiedAs": "generation-results-holdout-stage3-defectfix.jsonl",
+      "sha256": "009e13bfcd0f1306ddf2c9eead058d4c8cb603a38b125022e4c0548ff79d56ce",
+      "source": "target/closeout-20261208/stage3-holdout/generation-results-holdout.jsonl"
+    },
+    {
+      "bytes": 9920,
+      "copiedAs": "generation-summary-holdout-stage3-defectfix.json",
+      "sha256": "9813e069590b8129baa522b2d80500d49a456dd2721163de84bbc86ad41d0bfc",
+      "source": "target/closeout-20261208/stage3-holdout/generation-summary-holdout.json"
+    },
+    {
+      "bytes": 25858,
+      "copiedAs": "holdout-aggregate-stage3-defectfix.json",
+      "sha256": "1d4e8570b9b51d746a8793f5e34ed60b203392772c5844bb315b8e571779d371",
+      "source": "target/closeout-20261208/stage3-holdout/holdout-aggregate.json"
+    },
+    {
+      "bytes": 175967,
+      "copiedAs": "retrieval-results-holdout-stage3-attempt1-expired-token.json",
+      "sha256": "31e30b036a1dc2012794f3aeae31d39d507bd452c8adbe8635d3e6b02d87ef27",
+      "source": "target/closeout-20261208/attempt-expired-token/retrieval-results-holdout.json"
+    },
+    {
+      "bytes": 36019,
+      "copiedAs": "retrieval-summary-holdout-stage3-attempt1-expired-token.csv",
+      "sha256": "5401eb8d1b65864b6360d7ef5ef5b1a55d302389e0172f22618cbd5e84d13873",
+      "source": "target/closeout-20261208/attempt-expired-token/retrieval-summary-holdout.csv"
+    },
+    {
+      "bytes": 71218,
+      "copiedAs": "generation-results-holdout-stage3-attempt1-expired-token.jsonl",
+      "sha256": "42ace1c300c39a7e1894c5e2aaccc4db06bb90731efe53911b03f1fb0c152076",
+      "source": "target/closeout-20261208/attempt-expired-token/generation-results-holdout.jsonl"
+    },
+    {
+      "bytes": 9157,
+      "copiedAs": "generation-summary-holdout-stage3-attempt1-expired-token.json",
+      "sha256": "0f03f862b6daa2f7122a8ad8c89c64b9d28c5cafdff0753badf8234a1bd4a6bf",
+      "source": "target/closeout-20261208/attempt-expired-token/generation-summary-holdout.json"
+    },
+    {
+      "bytes": 24658,
+      "copiedAs": "holdout-aggregate-stage3-attempt1-expired-token.json",
+      "sha256": "b3232f144e82bb042af6f8043c9c403450072f5232c62a921f3276dee667d742",
+      "source": "target/closeout-20261208/attempt-expired-token/holdout-aggregate.json"
+    },
+    {
+      "bytes": 175890,
+      "copiedAs": "retrieval-results-holdout-stage3-attempt2-audience.json",
+      "sha256": "027f0e48f38839f9f5867e8a013b213280cf4932f619776eb9229e132f17ad9c",
+      "source": "target/closeout-20261208/attempt-wrong-backend-audience/retrieval-results-holdout.json"
+    },
+    {
+      "bytes": 36026,
+      "copiedAs": "retrieval-summary-holdout-stage3-attempt2-audience.csv",
+      "sha256": "efc2a38b0916050c769828636fefd118c68678e8bd2d4528a55573b7887fa31a",
+      "source": "target/closeout-20261208/attempt-wrong-backend-audience/retrieval-summary-holdout.csv"
+    },
+    {
+      "bytes": 71218,
+      "copiedAs": "generation-results-holdout-stage3-attempt2-audience.jsonl",
+      "sha256": "42ace1c300c39a7e1894c5e2aaccc4db06bb90731efe53911b03f1fb0c152076",
+      "source": "target/closeout-20261208/attempt-wrong-backend-audience/generation-results-holdout.jsonl"
+    },
+    {
+      "bytes": 9157,
+      "copiedAs": "generation-summary-holdout-stage3-attempt2-audience.json",
+      "sha256": "0f03f862b6daa2f7122a8ad8c89c64b9d28c5cafdff0753badf8234a1bd4a6bf",
+      "source": "target/closeout-20261208/attempt-wrong-backend-audience/generation-summary-holdout.json"
+    },
+    {
+      "bytes": 24642,
+      "copiedAs": "holdout-aggregate-stage3-attempt2-audience.json",
+      "sha256": "2ff450ab7e9dbb25fb58e87973d7afede8b2573b626d90ee116689d8e27300f8",
+      "source": "target/closeout-20261208/attempt-wrong-backend-audience/holdout-aggregate.json"
+    },
+    {
+      "bytes": 15331,
+      "copiedAs": "e2-results-sentence-index-false-defectfix.json",
+      "sha256": "6ee6ca559e937a11c1656d680daa21aca3526cb06e162b4d46afadf06c45b5b7",
+      "source": "target/closeout-20261208/e2-results-sentence-index-false.json"
+    },
+    {
+      "bytes": 15331,
+      "copiedAs": "e2-results-sentence-index-true-defectfix.json",
+      "sha256": "c32673c7041fc3d66a7959e0862acb98f6a8ddb7e547c8af6dc0a9875b29a041",
+      "source": "target/closeout-20261208/e2-results-sentence-index-true.json"
+    },
+    {
+      "bytes": 4059,
+      "copiedAs": "retrieval-comparison-holdout-stage3-defectfix.md",
+      "sha256": "4e55ec27b2cdca0715712ea2b556482cfb3a730a14478bcea4723b704865dcbf",
+      "source": "target/closeout-20261208/stage3-bucket-table.md"
+    }
+  ],
+  "copyMode": "byte-for-byte; source files remain unchanged",
+  "supplementalEvidence": [
+    {
+      "file": "index-audit-stage3.json",
+      "bytes": 1386,
+      "sha256": "e5f55d0773913c39ec51337a589b372eb265fe339b4b3826330deb40a8caa9be"
+    },
+    {
+      "file": "verification-gates-stage2.json",
+      "bytes": 3714,
+      "sha256": "f1ff04aaf202f72bda91f3ffb63cfbb37d3049ae8c64b2872ef5ae418ef77167"
+    },
+    {
+      "file": "verification-gates-defectfix.json",
+      "bytes": 17210,
+      "sha256": "824f7d8df17e59728753f87ebcd0594f210a561738df883388861d5a2fbd2d2d"
+    }
+  ],
+  "frozenInputManifestSha256": {
+    "corpus": "dcb1a15557242e272610ab7c6c40684ba6b8fd5b0128b9aa87b07c5485056157",
+    "devQuestions": "42998e0dabd8906dc604075126443d89b0b8da28a228b724a739a4c0ed382e48",
+    "holdoutQuestions": "3fec9521ece5f5ce49d8cd4099539cef330893a62fe5026e5b2d8966b501bcdc"
+  },
+  "defectFixCloseout": {
+    "status": "partial_cleanup_blocked_by_automatic_review",
+    "denseOnlyScoreFallback": "rerank > positive rrf > dense > admission",
+    "stage3Seed": 20261207,
+    "noBestOfNRerun": true,
+    "armsRerun": [
+      "Arm 1",
+      "Arm 2",
+      "Arm 3",
+      "Arm 5"
+    ],
+    "arm4Baseline": "sealed pre-fix Stage 2 artifact",
+    "arm2Reuse": "48 direct-store lexical rows reused from attempt1; bearer-token independent; no DB/index change between attempts",
+    "invalidAttemptsExcluded": [
+      "attempt1-expired-token",
+      "attempt2-audience"
+    ],
+    "generationSuccess": "95/96; one RemoteProtocolError retained without retry",
+    "securityRedlines": "0/95 successful answers; one failed attempt not auditable",
+    "cleanup": "containers/volumes/network/image removed; task scratch directory deletion blocked with reason blocked by policy; 29 logs, 4 token files and run-secrets.json remain; scratch also contains one-off scripts, Docker build context and intermediate outputs",
+    "rocketMqIncident": "initial backend inherited 127.0.0.1:9876 and logged consumer startup; whether it polled is unknown"
+  }
+}

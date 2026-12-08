@@ -58,6 +58,10 @@ FIELD_ALIASES: Final[dict[str, str]] = {
 
 PROTOCOL_PREFIXES: Final[frozenset[str]] = frozenset({"http", "https", "ftp", "urn", "mailto"})
 
+_COLON_KEY_LITERAL_PATTERN: Final[re.Pattern[str]] = re.compile(
+    r"[a-zA-Z_][a-zA-Z0-9_-]*(?::[a-zA-Z0-9_-]+){2,}"
+)
+
 EXPLICIT_KV_PATTERN: Final[re.Pattern[str]] = re.compile(
     r"(?:^|" + _S + r"+)([a-zA-Z_][a-zA-Z0-9_]*)" + _S + r"*[:=]" + _S + r"*"
     r"(?:\"([^\"]+)\"|'([^']+)'|([^" + _S[1:-1] + r"]+))"
@@ -114,8 +118,9 @@ def parse(raw_query: str | None) -> StructuredQuery:
     """解析自然语言查询，抽取受限元数据过滤并返回清洗后的语义查询。
 
     与 Java ``MetadataFilterParser.parse`` 逐行一致：显式键值 → 书名号 → 文件名提及 →
-    章节提及 → MIME → 时间前/后；每段命中后从文本中删除对应 span。未知字段抛
-    :data:`IllegalArgumentException`（路由层捕获后回退 HYBRID）。
+    章节提及 → MIME → 时间前/后；每段命中后从文本中删除对应 span。显式未知过滤字段抛
+    :data:`IllegalArgumentException`（路由层捕获后回退 HYBRID）；多段紧凑冒号键保留为
+    查询文本，避免把 Redis 等命名空间 key 的首段误判为过滤字段。
     """
 
     if raw_query is None or is_blank(raw_query):
@@ -139,6 +144,11 @@ def parse(raw_query: str | None) -> StructuredQuery:
             msg = f"Filter value cannot be empty for field '{key}'"
             raise IllegalArgumentException(msg)
         if key not in FIELD_ALIASES:
+            raw_value = match.group(4)
+            compact_token = f"{match.group(1)}:{raw_value}" if raw_value is not None else ""
+            if _COLON_KEY_LITERAL_PATTERN.fullmatch(compact_token):
+                # 冒号后续仍是无空白 key 段，属于标识符文本而非字段/值过滤。
+                continue
             # 报错文案不进契约面（路由回退 reason 只取异常类名），但异常类型必须同名。
             msg = f"Disallowed metadata filter field: '{key}'"
             raise IllegalArgumentException(msg)

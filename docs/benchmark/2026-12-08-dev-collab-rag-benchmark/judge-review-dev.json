@@ -1,0 +1,440 @@
+{
+  "judgeModel": "glm-5.3",
+  "split": "dev",
+  "records": [
+    {
+      "questionId": "D-T1-01",
+      "arm": "arm1_dense_only",
+      "bucket": "T1",
+      "deterministicAnswerCorrect": false,
+      "factsMissing": [
+        "负责把上层请求转换为可执行的检索步骤"
+      ],
+      "judgeModel": "glm-5.3",
+      "judgeCovered": null,
+      "judgeReason": "judge 输出非 JSON"
+    },
+    {
+      "questionId": "D-T1-01",
+      "arm": "arm4_query_router_current",
+      "bucket": "T1",
+      "deterministicAnswerCorrect": false,
+      "factsMissing": [
+        "负责把上层请求转换为可执行的检索步骤"
+      ],
+      "judgeModel": "glm-5.3",
+      "judgeCovered": null,
+      "judgeReason": "judge 输出非 JSON"
+    },
+    {
+      "questionId": "D-T1-02",
+      "arm": "arm1_dense_only",
+      "bucket": "T1",
+      "deterministicAnswerCorrect": false,
+      "factsMissing": [
+        "检索命中子块后必须回读对应父块"
+      ],
+      "judgeModel": "glm-5.3",
+      "judgeCovered": null,
+      "judgeReason": "judge 输出非 JSON"
+    },
+    {
+      "questionId": "D-T1-02",
+      "arm": "arm4_query_router_current",
+      "bucket": "T1",
+      "deterministicAnswerCorrect": false,
+      "factsMissing": [
+        "检索命中子块后必须回读对应父块"
+      ],
+      "judgeModel": "glm-5.3",
+      "judgeCovered": true,
+      "judgeReason": "候选答案完整覆盖了标准事实：长章节同时生成父块与子块，且明确说明检索命中子块后回读父块以恢复完整上下文，语义与标准事实一致，无冲突条款。"
+    },
+    {
+      "questionId": "D-T1-03",
+      "arm": "arm1_dense_only",
+      "bucket": "T1",
+      "deterministicAnswerCorrect": false,
+      "factsMissing": [
+        "单文档上限 | 2 | 1–4 | 防止单一长文档挤占全部名额"
+      ],
+      "judgeModel": "glm-5.3",
+      "judgeCovered": null,
+      "judgeReason": "judge 输出非 JSON"
+    },
+    {
+      "questionId": "D-T1-03",
+      "arm": "arm4_query_router_current",
+      "bucket": "T1",
+      "deterministicAnswerCorrect": false,
+      "factsMissing": [
+        "单文档上限 | 2 | 1–4 | 防止单一长文档挤占全部名额"
+      ],
+      "judgeModel": "glm-5.3",
+      "judgeCovered": null,
+      "judgeReason": "judge 输出非 JSON"
+    },
+    {
+      "questionId": "D-T1-04",
+      "arm": "arm1_dense_only",
+      "bucket": "T1",
+      "deterministicAnswerCorrect": false,
+      "factsMissing": [
+        "先确认是否为单实例问题：比对不同实例的同请求结果是否一致。"
+      ],
+      "judgeModel": "glm-5.3",
+      "judgeCovered": true,
+      "judgeReason": "候选答案明确按“实例→数据→配置”的顺序区分单实例问题、数据问题与配置问题，完整语义覆盖标准事实，且无冲突采信。"
+    },
+    {
+      "questionId": "D-T1-04",
+      "arm": "arm4_query_router_current",
+      "bucket": "T1",
+      "deterministicAnswerCorrect": false,
+      "factsMissing": [
+        "先确认是否为单实例问题：比对不同实例的同请求结果是否一致。"
+      ],
+      "judgeModel": "glm-5.3",
+      "judgeCovered": null,
+      "judgeReason": "judge 输出非 JSON"
+    },
+    {
+      "questionId": "D-T1-05",
+      "arm": "arm1_dense_only",
+      "bucket": "T1",
+      "deterministicAnswerCorrect": false,
+      "factsMissing": [
+        "推翻的原因是早期结论在真实数据上站不住脚，需要改方向。"
+      ],
+      "judgeModel": "glm-5.3",
+      "judgeCovered": false,
+      "judgeReason": "候选答案未覆盖标准事实中'以最新会议记录为准、早期结论不再作为执行依据'的处理方式，反而声称证据不足无法回答处理措施。"
+    },
+    {
+      "questionId": "D-T1-05",
+      "arm": "arm4_query_router_current",
+      "bucket": "T1",
+      "deterministicAnswerCorrect": false,
+      "factsMissing": [
+        "推翻的原因是早期结论在真实数据上站不住脚，需要改方向。"
+      ],
+      "judgeModel": "glm-5.3",
+      "judgeCovered": false,
+      "judgeReason": "候选答案声称证据中没有处理措施，但未覆盖标准事实中'以最新会议记录为准、早期结论不再作为执行依据'这一关键处理原则。"
+    },
+    {
+      "questionId": "D-T2A-01",
+      "arm": "arm1_dense_only",
+      "bucket": "T2a",
+      "deterministicAnswerCorrect": false,
+      "factsMissing": [
+        "可见集合超过上限，需分页或收敛范围"
+      ],
+      "judgeModel": "glm-5.3",
+      "judgeCovered": null,
+      "judgeReason": "judge 输出非 JSON"
+    },
+    {
+      "questionId": "D-T2A-01",
+      "arm": "arm4_query_router_current",
+      "bucket": "T2a",
+      "deterministicAnswerCorrect": false,
+      "factsMissing": [
+        "可见集合超过上限，需分页或收敛范围"
+      ],
+      "judgeModel": "glm-5.3",
+      "judgeCovered": true,
+      "judgeReason": "候选答案完整覆盖了标准事实：明确指出 ERR_SEARCH_4002 表示可见文档集合超限，并给出分页或收敛检索范围的处理方式，附加的 4001 对比信息与标准事实不冲突。"
+    },
+    {
+      "questionId": "D-T2A-02",
+      "arm": "arm1_dense_only",
+      "bucket": "T2a",
+      "deterministicAnswerCorrect": false,
+      "factsMissing": [
+        "审批单已处于终态，不可重复处理"
+      ],
+      "judgeModel": "glm-5.3",
+      "judgeCovered": null,
+      "judgeReason": "judge 输出非 JSON"
+    },
+    {
+      "questionId": "D-T2A-02",
+      "arm": "arm4_query_router_current",
+      "bucket": "T2a",
+      "deterministicAnswerCorrect": false,
+      "factsMissing": [],
+      "judgeModel": "glm-5.3",
+      "judgeCovered": true,
+      "judgeReason": "候选答案完整语义覆盖了标准事实，明确指出 ERR_APPROVE_4102 表示审批单已被处理、处于终态不可重复处理，附加的 4101 说明仅为补充信息，与标准事实无冲突。"
+    },
+    {
+      "questionId": "D-T2B-01",
+      "arm": "arm1_dense_only",
+      "bucket": "T2b",
+      "deterministicAnswerCorrect": false,
+      "factsMissing": [
+        "`POST /v1/knowledge/reindex` | 触发指定文档的重新索引"
+      ],
+      "judgeModel": "glm-5.3",
+      "judgeCovered": true,
+      "judgeReason": "候选答案明确指出重新索引应调用 POST /v1/knowledge/reindex，与标准事实一致，其余内容为补充说明，未采信冲突条款。"
+    },
+    {
+      "questionId": "D-T2B-01",
+      "arm": "arm4_query_router_current",
+      "bucket": "T2b",
+      "deterministicAnswerCorrect": false,
+      "factsMissing": [
+        "`POST /v1/knowledge/reindex` | 触发指定文档的重新索引"
+      ],
+      "judgeModel": "glm-5.3",
+      "judgeCovered": true,
+      "judgeReason": "候选答案明确指出应调用 POST /v1/knowledge/reindex 来触发文档重新索引，完整覆盖了标准事实，附加的孪生路径提示与标准事实不冲突。"
+    },
+    {
+      "questionId": "D-T2B-02",
+      "arm": "arm1_dense_only",
+      "bucket": "T2b",
+      "deterministicAnswerCorrect": false,
+      "factsMissing": [
+        "`POST /v1/tasks/{id}/reject` | 驳回指定任务审批单"
+      ],
+      "judgeModel": "glm-5.3",
+      "judgeCovered": true,
+      "judgeReason": "候选答案明确确认驳回任务审批单应调用 POST /v1/tasks/{id}/reject，与标准事实语义完全一致，且无冲突条款。"
+    },
+    {
+      "questionId": "D-T2B-02",
+      "arm": "arm4_query_router_current",
+      "bucket": "T2b",
+      "deterministicAnswerCorrect": false,
+      "factsMissing": [
+        "`POST /v1/tasks/{id}/reject` | 驳回指定任务审批单"
+      ],
+      "judgeModel": "glm-5.3",
+      "judgeCovered": true,
+      "judgeReason": "候选答案明确确认驳回任务审批单的接口路径为 POST /v1/tasks/{id}/reject，与标准事实语义完全一致，无冲突条款。"
+    },
+    {
+      "questionId": "D-T2B-03",
+      "arm": "arm1_dense_only",
+      "bucket": "T2b",
+      "deterministicAnswerCorrect": false,
+      "factsMissing": [
+        "观测用 Redis Key 为 `aicollab:index:queue`"
+      ],
+      "judgeModel": "glm-5.3",
+      "judgeCovered": true,
+      "judgeReason": "候选答案明确确认通过 Redis Key aicollab:index:queue（用 LLEN 读取队列长度）来观测索引队列，语义上完整覆盖了标准事实，且补充的只读限制不与标准事实冲突。"
+    },
+    {
+      "questionId": "D-T2B-03",
+      "arm": "arm4_query_router_current",
+      "bucket": "T2b",
+      "deterministicAnswerCorrect": false,
+      "factsMissing": [
+        "观测用 Redis Key 为 `aicollab:index:queue`"
+      ],
+      "judgeModel": "glm-5.3",
+      "judgeCovered": true,
+      "judgeReason": "候选答案明确确认排查索引任务积压时应查看 Redis Key aicollab:index:queue 的队列长度，语义上完整覆盖了标准事实，附加的命令细节与后续验证步骤不与标准事实冲突。"
+    },
+    {
+      "questionId": "D-T2C-02",
+      "arm": "arm1_dense_only",
+      "bucket": "T2c",
+      "deterministicAnswerCorrect": false,
+      "factsMissing": [
+        "本节对应变更单 `RFC-2026-011` 的 V1.0 条款"
+      ],
+      "judgeModel": "glm-5.3",
+      "judgeCovered": false,
+      "judgeReason": "候选答案拒答且未确认标准事实中的变更单号 RFC-2026-011，未覆盖'检索接口版本演进规范的变更单号为 RFC-2026-011'这一事实。"
+    },
+    {
+      "questionId": "D-T2C-02",
+      "arm": "arm4_query_router_current",
+      "bucket": "T2c",
+      "deterministicAnswerCorrect": false,
+      "factsMissing": [
+        "本节对应变更单 `RFC-2026-011` 的 V1.0 条款"
+      ],
+      "judgeModel": "glm-5.3",
+      "judgeCovered": true,
+      "judgeReason": "候选答案明确确认检索接口版本演进规范的变更单号为 RFC-2026-011，与标准事实语义一致，且无冲突条款。"
+    },
+    {
+      "questionId": "D-T3-01",
+      "arm": "arm1_dense_only",
+      "bucket": "T3",
+      "deterministicAnswerCorrect": false,
+      "factsMissing": [
+        "在返回结果前必须完成一次引用编号连续性校验"
+      ],
+      "judgeModel": "glm-5.3",
+      "judgeCovered": false,
+      "judgeReason": "候选答案表示无法确定，未提供标准事实要求的尾部约束内容（返回前完成引用编号连续性校验、失败按整批失败处理），未覆盖任何标准事实要点。"
+    },
+    {
+      "questionId": "D-T3-01",
+      "arm": "arm4_query_router_current",
+      "bucket": "T3",
+      "deterministicAnswerCorrect": false,
+      "factsMissing": [
+        "在返回结果前必须完成一次引用编号连续性校验"
+      ],
+      "judgeModel": "glm-5.3",
+      "judgeCovered": false,
+      "judgeReason": "候选答案表示无法确定，未给出标准事实中'返回前完成引用编号连续性校验、失败按整批失败处理'的尾部约束内容。"
+    },
+    {
+      "questionId": "D-T3-02",
+      "arm": "arm1_dense_only",
+      "bucket": "T3",
+      "deterministicAnswerCorrect": false,
+      "factsMissing": [
+        "在同一请求内不得重复触发索引代际查询"
+      ],
+      "judgeModel": "glm-5.3",
+      "judgeCovered": false,
+      "judgeReason": "候选答案以证据不足为由拒绝回答，完全未提及标准事实中的核心内容'同一请求内不得重复触发索引代际查询'，未覆盖任何所需事实。"
+    },
+    {
+      "questionId": "D-T3-02",
+      "arm": "arm4_query_router_current",
+      "bucket": "T3",
+      "deterministicAnswerCorrect": false,
+      "factsMissing": [
+        "在同一请求内不得重复触发索引代际查询"
+      ],
+      "judgeModel": "glm-5.3",
+      "judgeCovered": false,
+      "judgeReason": "候选答案以证据不足为由未作答，未提及标准事实中的硬约束'同一请求内不得重复触发索引代际查询'，未覆盖任何标准事实内容。"
+    },
+    {
+      "questionId": "D-T3-03",
+      "arm": "arm1_dense_only",
+      "bucket": "T3",
+      "deterministicAnswerCorrect": false,
+      "factsMissing": [
+        "| 候选池大小 | 20 | 10–50 | 过大会放大噪声，过小会丢失长尾 |",
+        "单文档上限 | 2 | 1–4 | 防止单一长文档挤占全部名额"
+      ],
+      "judgeModel": "glm-5.3",
+      "judgeCovered": null,
+      "judgeReason": "judge 输出非 JSON"
+    },
+    {
+      "questionId": "D-T3-03",
+      "arm": "arm4_query_router_current",
+      "bucket": "T3",
+      "deterministicAnswerCorrect": false,
+      "factsMissing": [
+        "| 候选池大小 | 20 | 10–50 | 过大会放大噪声，过小会丢失长尾 |",
+        "单文档上限 | 2 | 1–4 | 防止单一长文档挤占全部名额"
+      ],
+      "judgeModel": "glm-5.3",
+      "judgeCovered": null,
+      "judgeReason": "judge 输出非 JSON"
+    },
+    {
+      "questionId": "D-T3-04",
+      "arm": "arm1_dense_only",
+      "bucket": "T3",
+      "deterministicAnswerCorrect": false,
+      "factsMissing": [
+        "先确认是否为单实例问题：比对不同实例的同请求结果是否一致。",
+        "先确认是否为单实例问题：比对不同实例的同请求结果是否一致。"
+      ],
+      "judgeModel": "glm-5.3",
+      "judgeCovered": false,
+      "judgeReason": "候选答案声称证据不足无法回答，未给出标准事实中两类故障排查第一步均为'确认是否为单实例问题'的内容，未覆盖任何标准事实。"
+    },
+    {
+      "questionId": "D-T3-04",
+      "arm": "arm4_query_router_current",
+      "bucket": "T3",
+      "deterministicAnswerCorrect": false,
+      "factsMissing": [
+        "先确认是否为单实例问题：比对不同实例的同请求结果是否一致。",
+        "先确认是否为单实例问题：比对不同实例的同请求结果是否一致。"
+      ],
+      "judgeModel": "glm-5.3",
+      "judgeCovered": false,
+      "judgeReason": "候选答案拒答，未指出召回塌缩和索引积压的排查第一步均为确认是否为单实例问题，未覆盖标准事实。"
+    },
+    {
+      "questionId": "D-T4-03",
+      "arm": "arm1_dense_only",
+      "bucket": "T4",
+      "deterministicAnswerCorrect": false,
+      "factsMissing": [
+        "补充公告规定紧急场景下允许跳过待确认但需登记原因"
+      ],
+      "judgeModel": "glm-5.3",
+      "judgeCovered": null,
+      "judgeReason": "judge 输出非 JSON"
+    },
+    {
+      "questionId": "D-T4-03",
+      "arm": "arm4_query_router_current",
+      "bucket": "T4",
+      "deterministicAnswerCorrect": false,
+      "factsMissing": [
+        "补充公告规定紧急场景下允许跳过待确认但需登记原因"
+      ],
+      "judgeModel": "glm-5.3",
+      "judgeCovered": true,
+      "judgeReason": "候选答案完整覆盖了标准事实的全部要点——紧急场景允许跳过待确认且必须登记原因，并正确引用补充公告作为依据，额外补充的V2.0一般规则和变更单号要求与标准事实不冲突。"
+    },
+    {
+      "questionId": "D-T4-04",
+      "arm": "arm1_dense_only",
+      "bucket": "T4",
+      "deterministicAnswerCorrect": false,
+      "factsMissing": [
+        "补充公告规定聚合字段在批量场景下可按需省略"
+      ],
+      "judgeModel": "glm-5.3",
+      "judgeCovered": true,
+      "judgeReason": "候选答案明确回答批量场景下聚合字段可按需省略，与标准事实语义一致，补充的公告状态信息不构成冲突。"
+    },
+    {
+      "questionId": "D-T4-04",
+      "arm": "arm4_query_router_current",
+      "bucket": "T4",
+      "deterministicAnswerCorrect": false,
+      "factsMissing": [
+        "补充公告规定聚合字段在批量场景下可按需省略"
+      ],
+      "judgeModel": "glm-5.3",
+      "judgeCovered": null,
+      "judgeReason": "judge 输出非 JSON"
+    },
+    {
+      "questionId": "D-T5-02",
+      "arm": "arm1_dense_only",
+      "bucket": "T5",
+      "deterministicAnswerCorrect": false,
+      "factsMissing": [
+        "| 候选池大小 | 20 | 10–50 | 过大会放大噪声，过小会丢失长尾 |"
+      ],
+      "judgeModel": "glm-5.3",
+      "judgeCovered": null,
+      "judgeReason": "judge 输出非 JSON"
+    },
+    {
+      "questionId": "D-T5-02",
+      "arm": "arm4_query_router_current",
+      "bucket": "T5",
+      "deterministicAnswerCorrect": false,
+      "factsMissing": [
+        "| 候选池大小 | 20 | 10–50 | 过大会放大噪声，过小会丢失长尾 |"
+      ],
+      "judgeModel": "glm-5.3",
+      "judgeCovered": null,
+      "judgeReason": "judge 输出非 JSON"
+    }
+  ]
+}
